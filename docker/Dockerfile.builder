@@ -18,6 +18,8 @@ RUN printf 'Server = https://mirrors.aliyun.com/archlinux/$repo/os/$arch\nServer
         vte4 \
         wayland-protocols \
         wlr-protocols \
+        labwc \
+        python \
         git \
     && pacman -Scc --noconfirm
 

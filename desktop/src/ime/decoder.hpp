@@ -20,6 +20,7 @@ struct Candidate {
 class Decoder {
 public:
     explicit Decoder(const Dictionary &dictionary, const UserDictionary *user = nullptr) : dictionary_(dictionary), user_(user) {}
+    void set_user_dictionary(const UserDictionary *user) { user_ = user; }
     std::vector<Candidate> decode(std::string_view input, std::size_t limit = 9) const;
     std::vector<Candidate> candidates(std::string_view input, std::size_t limit = max_candidates) const;
 

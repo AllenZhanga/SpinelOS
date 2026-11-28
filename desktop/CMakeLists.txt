@@ -377,12 +377,56 @@ add_executable(spinel-ime-benchmark tests/ime_benchmark.cpp)
 target_link_libraries(spinel-ime-benchmark PRIVATE spinel-ime-core)
 target_compile_options(spinel-ime-benchmark PRIVATE -Wall -Wextra)
 
+set(IME_XML "${CMAKE_CURRENT_SOURCE_DIR}/protocols/input-method-unstable-v2.xml")
+set(IME_HDR "${CMAKE_CURRENT_BINARY_DIR}/input-method-unstable-v2-client-protocol.h")
+set(IME_SRC "${CMAKE_CURRENT_BINARY_DIR}/input-method-unstable-v2-protocol.c")
+set(TEXT_INPUT_XML "${WAYLAND_PROTOCOLS_DATADIR}/unstable/text-input/text-input-unstable-v3.xml")
+set(TEXT_INPUT_HDR "${CMAKE_CURRENT_BINARY_DIR}/text-input-unstable-v3-client-protocol.h")
+set(TEXT_INPUT_SRC "${CMAKE_CURRENT_BINARY_DIR}/text-input-unstable-v3-protocol.c")
+add_custom_command(OUTPUT "${IME_HDR}" "${IME_SRC}"
+    COMMAND "${WAYLAND_SCANNER}" client-header "${IME_XML}" "${IME_HDR}"
+    COMMAND "${WAYLAND_SCANNER}" private-code "${IME_XML}" "${IME_SRC}"
+    DEPENDS "${IME_XML}")
+add_custom_command(OUTPUT "${TEXT_INPUT_HDR}" "${TEXT_INPUT_SRC}"
+    COMMAND "${WAYLAND_SCANNER}" client-header "${TEXT_INPUT_XML}" "${TEXT_INPUT_HDR}"
+    COMMAND "${WAYLAND_SCANNER}" private-code "${TEXT_INPUT_XML}" "${TEXT_INPUT_SRC}"
+    DEPENDS "${TEXT_INPUT_XML}")
+
+add_executable(spinel-ime src/ime/main.cpp src/ime/wayland_frontend.cpp
+    "${IME_HDR}" "${IME_SRC}" "${VKEYBOARD_HDR}" "${VKEYBOARD_SRC}" "${TEXT_INPUT_HDR}")
+target_include_directories(spinel-ime PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(spinel-ime PRIVATE spinel-ime-core PkgConfig::WAYLAND_CLIENT PkgConfig::XKBCOMMON PkgConfig::GIO_UNIX)
+target_compile_options(spinel-ime PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
+
+set(XDG_SHELL_XML "${WAYLAND_PROTOCOLS_DATADIR}/stable/xdg-shell/xdg-shell.xml")
+set(XDG_SHELL_HDR "${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-client-protocol.h")
+set(XDG_SHELL_SRC "${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-protocol.c")
+add_custom_command(OUTPUT "${XDG_SHELL_HDR}" "${XDG_SHELL_SRC}"
+    COMMAND "${WAYLAND_SCANNER}" client-header "${XDG_SHELL_XML}" "${XDG_SHELL_HDR}"
+    COMMAND "${WAYLAND_SCANNER}" private-code "${XDG_SHELL_XML}" "${XDG_SHELL_SRC}"
+    DEPENDS "${XDG_SHELL_XML}")
+add_executable(spinel-ime-wayland-tests tests/test_ime_wayland.cpp
+    "${XDG_SHELL_HDR}" "${XDG_SHELL_SRC}" "${TEXT_INPUT_HDR}" "${TEXT_INPUT_SRC}" "${VKEYBOARD_HDR}" "${VKEYBOARD_SRC}")
+target_include_directories(spinel-ime-wayland-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(spinel-ime-wayland-tests PRIVATE spinel-ime-core PkgConfig::WAYLAND_CLIENT PkgConfig::XKBCOMMON)
+target_compile_options(spinel-ime-wayland-tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
+
 add_executable(spinel-ime-tests tests/test_ime.cpp)
 target_link_libraries(spinel-ime-tests PRIVATE spinel-ime-core)
 target_compile_options(spinel-ime-tests PRIVATE -Wall -Wextra)
 
 enable_testing()
 add_test(NAME spinel_unit_tests_ime COMMAND spinel-ime-tests)
+find_program(LABWC_EXECUTABLE labwc)
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(LABWC_EXECUTABLE AND Python3_Interpreter_FOUND)
+    add_test(NAME spinel_ime_wayland COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_ime_wayland.py"
+        --labwc "${LABWC_EXECUTABLE}" --service "$<TARGET_FILE:spinel-ime>"
+        --client "$<TARGET_FILE:spinel-ime-wayland-tests>" --compiler "$<TARGET_FILE:spinel-ime-query>"
+        --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/ime_wayland_fixture.tsv")
+    set_tests_properties(spinel_ime_wayland PROPERTIES TIMEOUT 40)
+endif()
 configure_file(../archiso/airootfs/usr/local/bin/spinel-wine spinel-wine COPYONLY)
 configure_file(../archiso/airootfs/usr/local/bin/spinel-pkg spinel-pkg COPYONLY)
 

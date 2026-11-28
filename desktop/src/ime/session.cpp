@@ -61,6 +61,7 @@ void Session::unselect() {
 KeyResult Session::select(std::size_t index) {
     const auto candidate = candidates_.at(index);
     if (candidate.consumed == 0 || candidate.consumed > input_.size()) return {true, {}, true};
+    if (converted_.size() + candidate.text.size() + input_.size() - candidate.consumed > max_text_bytes) return {true, {}, true};
     if (candidate.consumed < input_.size()) {
         segments_.push_back({candidate.text, input_.substr(0, candidate.consumed)});
         converted_ += candidate.text;
@@ -89,6 +90,7 @@ KeyResult Session::handle(Key key, char character) {
         if (raw_input().size() >= max_input_bytes) return {true, {}, true};
         std::string next = input_;
         next.insert(cursor_, 1, character);
+        if (converted_.size() + next.size() > max_text_bytes) return {true, {}, true};
         if (!parse_pinyin_input(next)) return {true, {}, true};
         input_ = std::move(next);
         ++cursor_;

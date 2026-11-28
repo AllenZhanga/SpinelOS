@@ -324,6 +324,17 @@ void test_segment_selection() {
     EXPECT(session.raw_input().size() == max_input_bytes);
     session.handle(Key::Escape);
     EXPECT(session.preedit().empty());
+
+    Dictionary oversized;
+    std::istringstream long_words(std::string(256, 'x') + "\ta\t1\n");
+    EXPECT(oversized.load(long_words).ok);
+    const Decoder long_decoder(oversized);
+    Session bounded(long_decoder);
+    type(bounded, std::string(max_input_bytes, 'a'));
+    for (int word = 0; word < 15; ++word) EXPECT(!bounded.handle(Key::Space).rejected);
+    EXPECT(bounded.handle(Key::Space).rejected);
+    EXPECT(bounded.preedit().size() <= max_text_bytes);
+    EXPECT(bounded.handle(Key::Enter).committed == std::string(max_input_bytes, 'a'));
 }
 
 void test_binary_dictionary() {

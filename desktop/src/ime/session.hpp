@@ -18,6 +18,7 @@ struct KeyResult {
     std::string committed;
     bool rejected = false;
     std::string learning_query{};
+    std::string learning_text{};
 };
 
 class Session {

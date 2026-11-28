@@ -8,7 +8,6 @@ namespace spinel::ime {
 namespace {
 
 constexpr std::size_t beam_width = 64;
-constexpr std::size_t max_output_bytes = 4096;
 
 bool better_candidate(const Candidate &lhs, const Candidate &rhs) {
     if (lhs.completion != rhs.completion) return !lhs.completion;
@@ -50,7 +49,7 @@ std::vector<Candidate> Decoder::decode(std::string_view raw, std::size_t limit) 
                 score -= 2.0 + static_cast<double>(missing_letters) * 0.25;
             }
             for (const auto &prefix : paths[start]) {
-                if (prefix.text.size() + word.text.size() > max_output_bytes) continue;
+                if (prefix.text.size() + word.text.size() > max_text_bytes) continue;
                 offer_candidate(paths[match.end],
                                 {prefix.text + std::string(word.text), prefix.score + score, match.completion});
             }

@@ -16,6 +16,7 @@ namespace spinel::ime {
 
 inline constexpr std::size_t max_input_bytes = 128;
 inline constexpr std::size_t max_candidates = 32;
+inline constexpr std::size_t max_text_bytes = 4000;
 
 struct PinyinInput {
     std::string letters;
