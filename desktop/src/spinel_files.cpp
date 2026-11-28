@@ -123,6 +123,7 @@ struct DirectoryColumn {
         g_signal_handlers_disconnect_by_data(selection, this);
         g_clear_object(&selection);
     }
+    bool keyboard_focus_pending = false;
 };
 
 struct FilesWin {
@@ -2699,6 +2700,30 @@ void activate_column(DirectoryColumn *column) {
     update_status_bar(fw);
 }
 
+// Focus and selection travel together, including columns that finish loading later.
+void focus_directory_column(DirectoryColumn *column) {
+    auto *fw = column->window;
+    activate_column(column);
+    gtk_widget_grab_focus(column->view);
+    column->keyboard_focus_pending = column->loading;
+    if (!column->loading && g_list_model_get_n_items(G_LIST_MODEL(column->store)) > 0) {
+        GtkBitset *selected = gtk_selection_model_get_selection(GTK_SELECTION_MODEL(column->selection));
+        guint position = gtk_bitset_is_empty(selected) ? 0 : gtk_bitset_get_minimum(selected);
+        gtk_bitset_unref(selected);
+#if GTK_CHECK_VERSION(4, 12, 0)
+        gtk_list_view_scroll_to(GTK_LIST_VIEW(column->view), position,
+            static_cast<GtkListScrollFlags>(GTK_LIST_SCROLL_FOCUS | GTK_LIST_SCROLL_SELECT), nullptr);
+#else
+        gtk_selection_model_select_item(GTK_SELECTION_MODEL(column->selection), position, TRUE);
+#endif
+    }
+    graphene_rect_t bounds;
+    if (gtk_widget_compute_bounds(column->box, fw->columns_box, &bounds)) {
+        GtkAdjustment *adjustment = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(fw->columns_scroll));
+        gtk_adjustment_clamp_page(adjustment, bounds.origin.x, bounds.origin.x + bounds.size.width);
+    }
+}
+
 void trim_columns(FilesWin *fw, size_t keep) {
     while (fw->columns.size() > keep) {
         auto column = fw->columns.back();
@@ -2801,6 +2826,10 @@ void load_column(const std::shared_ptr<DirectoryColumn> &column) {
                         }
                     }
                 }
+            }
+            if (column->keyboard_focus_pending && fw->active_column == column) {
+                column->keyboard_focus_pending = false;
+                focus_directory_column(column);
             }
             return G_SOURCE_REMOVE;
         }, result);
@@ -2965,21 +2994,38 @@ void refresh_columns(FilesWin *fw) {
     update_status_bar(fw);
 }
 
+GtkWidget *file_tool_button(const char *icon, const char *label) {
+    GtkWidget *button = gtk_button_new_from_icon_name(icon);
+    gtk_widget_add_css_class(button, "sf-tool-btn");
+    gtk_widget_set_tooltip_text(button, label);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_PROPERTY_LABEL, label, -1);
+    return button;
+}
+
 gboolean on_key_pressed(GtkEventControllerKey *, guint keyval, guint, GdkModifierType state, gpointer d) {
     auto *fw = static_cast<FilesWin *>(d);
     bool ctrl = (state & GDK_CONTROL_MASK) != 0;
     bool shift = (state & GDK_SHIFT_MASK) != 0;
 
-    if (fw->column_mode && fw->active_column && !ctrl && !(state & GDK_ALT_MASK) &&
-        !gtk_widget_has_focus(fw->search_entry) && !gtk_widget_has_focus(fw->path_entry) &&
+    GtkWidget *focus = gtk_window_get_focus(fw->win);
+    bool column_focused = fw->active_column && focus &&
+        (focus == fw->active_column->view || gtk_widget_is_ancestor(focus, fw->active_column->view));
+    if (fw->column_mode && column_focused && !ctrl && !shift &&
+        !(state & (GDK_ALT_MASK | GDK_SUPER_MASK)) &&
         (keyval == GDK_KEY_Left || keyval == GDK_KEY_Right)) {
         auto it = std::find_if(fw->columns.begin(), fw->columns.end(), [fw](const auto &column) {
             return column.get() == fw->active_column;
         });
         if (it != fw->columns.end()) {
-            if (keyval == GDK_KEY_Left && it != fw->columns.begin()) --it;
-            else if (keyval == GDK_KEY_Right && it + 1 != fw->columns.end()) ++it;
-            gtk_widget_grab_focus((*it)->view);
+            if (keyval == GDK_KEY_Left) {
+                if (it != fw->columns.begin()) focus_directory_column((*(it - 1)).get());
+            } else {
+                // Reconcile the selected folder before entering its child column.
+                auto current = *it;
+                size_t next = static_cast<size_t>(it - fw->columns.begin()) + 1;
+                column_selection_changed(current.get());
+                if (next < fw->columns.size()) focus_directory_column(fw->columns[next].get());
+            }
             return TRUE;
         }
     }
@@ -3084,9 +3130,9 @@ void build_files_window(GtkApplication *app,
     GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_widget_add_css_class(bar, "sf-toolbar");
 
-    fw->btn_back = gtk_button_new_from_icon_name("go-previous-symbolic");
-    fw->btn_fwd = gtk_button_new_from_icon_name("go-next-symbolic");
-    fw->btn_up = gtk_button_new_from_icon_name("go-up-symbolic");
+    fw->btn_back = file_tool_button("go-previous-symbolic", "后退");
+    fw->btn_fwd = file_tool_button("go-next-symbolic", "前进");
+    fw->btn_up = file_tool_button("go-up-symbolic", "上一级");
     for (GtkWidget *b : {fw->btn_back, fw->btn_fwd, fw->btn_up}) {
         gtk_widget_add_css_class(b, "sf-tool-btn");
     }
@@ -3148,13 +3194,13 @@ void build_files_window(GtkApplication *app,
         }, w);
     }), fw);
 
-    fw->btn_new_dir = gtk_button_new_with_label("+ 文件夹");
+    fw->btn_new_dir = file_tool_button("folder-new-symbolic", "新建文件夹 (Ctrl+Shift+N)");
     gtk_widget_add_css_class(fw->btn_new_dir, "sf-tool-btn");
     g_signal_connect(fw->btn_new_dir, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
         do_create_folder(static_cast<FilesWin *>(d));
     }), fw);
 
-    fw->btn_hidden = gtk_button_new_with_label("隐藏文件");
+    fw->btn_hidden = file_tool_button("view-reveal-symbolic", "显示或隐藏隐藏文件 (Ctrl+H)");
     gtk_widget_add_css_class(fw->btn_hidden, "sf-tool-btn");
     g_signal_connect(fw->btn_hidden, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
         auto *w = static_cast<FilesWin *>(d);
@@ -3164,21 +3210,35 @@ void build_files_window(GtkApplication *app,
         apply_visible_filter(w);
     }), fw);
 
-    const char *view_names[] = {"列表视图", "网格视图", "分栏视图", nullptr};
-    fw->btn_view_mode = gtk_drop_down_new_from_strings(view_names);
-    gtk_drop_down_set_selected(GTK_DROP_DOWN(fw->btn_view_mode), 2);
-    gtk_widget_set_tooltip_text(fw->btn_view_mode, "切换文件夹显示方式");
-    g_signal_connect(fw->btn_view_mode, "notify::selected", G_CALLBACK(+[](GObject *obj, GParamSpec *, gpointer d) {
-        auto *w = static_cast<FilesWin *>(d);
-        guint selected = gtk_drop_down_get_selected(GTK_DROP_DOWN(obj));
-        w->grid_mode = selected == 1;
-        w->column_mode = selected == 2;
-        if (w->column_mode && !is_computer_home(w->current_dir)) navigate_columns(w, w->current_dir);
-        else trim_columns(w, 0);
-        refresh_current_dir(w);
-    }), fw);
+    fw->btn_view_mode = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_add_css_class(fw->btn_view_mode, "linked");
+    const char *view_icons[] = {"view-list-symbolic", "view-grid-symbolic", "view-dual-symbolic"};
+    const char *view_labels[] = {"列表视图", "网格视图", "分栏视图"};
+    GtkToggleButton *first_view = nullptr;
+    for (guint i = 0; i < 3; ++i) {
+        GtkWidget *button = gtk_toggle_button_new();
+        gtk_button_set_icon_name(GTK_BUTTON(button), view_icons[i]);
+        gtk_widget_add_css_class(button, "sf-tool-btn");
+        gtk_widget_set_tooltip_text(button, view_labels[i]);
+        gtk_accessible_update_property(GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_PROPERTY_LABEL, view_labels[i], -1);
+        if (first_view) gtk_toggle_button_set_group(GTK_TOGGLE_BUTTON(button), first_view);
+        else first_view = GTK_TOGGLE_BUTTON(button);
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(button), i == 2);
+        g_object_set_data(G_OBJECT(button), "sf-view-index", GUINT_TO_POINTER(i));
+        g_signal_connect(button, "toggled", G_CALLBACK(+[](GtkToggleButton *button, gpointer data) {
+            if (!gtk_toggle_button_get_active(button)) return;
+            auto *w = static_cast<FilesWin *>(data);
+            guint selected = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "sf-view-index"));
+            w->grid_mode = selected == 1;
+            w->column_mode = selected == 2;
+            if (w->column_mode && !is_computer_home(w->current_dir)) navigate_columns(w, w->current_dir);
+            else trim_columns(w, 0);
+            refresh_current_dir(w);
+        }), fw);
+        gtk_box_append(GTK_BOX(fw->btn_view_mode), button);
+    }
 
-    fw->btn_restore_trash = gtk_button_new_with_label("还原选中项");
+    fw->btn_restore_trash = file_tool_button("edit-undo-symbolic", "还原选中的回收站项目");
     gtk_widget_add_css_class(fw->btn_restore_trash, "sf-tool-btn");
     gtk_widget_set_visible(fw->btn_restore_trash, FALSE);
     g_signal_connect(fw->btn_restore_trash, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
@@ -3186,14 +3246,14 @@ void build_files_window(GtkApplication *app,
         do_restore_from_trash(w, get_selected_paths(w));
     }), fw);
 
-    fw->btn_empty_trash = gtk_button_new_with_label("清空回收站");
+    fw->btn_empty_trash = file_tool_button("user-trash-symbolic", "清空回收站");
     gtk_widget_add_css_class(fw->btn_empty_trash, "sf-tool-danger");
     gtk_widget_set_visible(fw->btn_empty_trash, FALSE);
     g_signal_connect(fw->btn_empty_trash, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
         do_empty_trash(static_cast<FilesWin *>(d));
     }), fw);
 
-    GtkWidget *term_btn = gtk_button_new_with_label("打开终端");
+    GtkWidget *term_btn = file_tool_button("utilities-terminal-symbolic", "在当前文件夹打开终端");
     gtk_widget_add_css_class(term_btn, "sf-tool-btn");
     g_signal_connect(term_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
         open_terminal_at(static_cast<FilesWin *>(d)->current_dir);
