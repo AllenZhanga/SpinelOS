@@ -33,6 +33,7 @@ if "--check-environment" in sys.argv: sys.exit(0)
 assert "--supervise" in sys.argv
 event("worker-start")
 if os.environ.get("TRIAL_TEST_FAIL"): sys.exit(1)
+time.sleep(float(os.environ.get("TRIAL_TEST_DELAY", "0")))
 (root/"ready").touch()
 def terminate(*args): (root/"stop").touch()
 signal.signal(signal.SIGTERM, terminate)
@@ -57,15 +58,15 @@ event("worker-stop")
         for path in (events, ready, stop): path.unlink(missing_ok=True)
 
     def wait_ready():
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
             if ready.exists(): return
             time.sleep(.01)
         raise AssertionError("private trial worker did not start")
 
-    for terminate in (False, True):
+    for terminate, delay in ((False, "0"), (True, "0"), (False, "5.5")):
         reset()
-        process = subprocess.Popen(["/bin/sh", script, "--from-fcitx"], env=env,
+        process = subprocess.Popen(["/bin/sh", script, "--from-fcitx"], env=dict(env, TRIAL_TEST_DELAY=delay),
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         try:
             wait_ready()

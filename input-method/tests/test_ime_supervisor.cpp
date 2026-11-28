@@ -35,7 +35,7 @@ int worker(int argc, char **argv) {
     const auto attempt = entries(journal).size();
     { std::ofstream stream(journal, std::ios::app); stream << (recovery ? "recovery" : "fresh") << '\n'; }
     if (scenario.starts_with("fatal-")) return std::stoi(scenario.substr(6));
-    if (scenario == "budget" || (scenario == "transient" && attempt == 0)) return spinel::ime::temporary_start_failure;
+    if (scenario == "budget" || ((scenario == "transient" || scenario == "transient-crash") && attempt == 0)) return spinel::ime::temporary_start_failure;
     if (scenario == "deadline" && attempt == 0) { close(fd); sleep(10); return 1; }
     require(fd >= 3 && write(fd, "R", 1) == 1, "mock worker readiness failed");
     close(fd);
@@ -43,7 +43,8 @@ int worker(int argc, char **argv) {
         std::cerr << std::string(spinel::ime::SessionLog::limit * 3 + 137, 'x') << "\nWORKER-TAIL\n";
         std::cout << "STDOUT-TAIL\n";
     }
-    return scenario == "crash" && attempt == 0 ? 1 : 0;
+    return (scenario == "runtime-budget" || (scenario == "crash" && attempt == 0) ||
+            (scenario == "transient-crash" && attempt == 1)) ? 1 : 0;
 }
 struct Temporary {
     fs::path path;
@@ -71,6 +72,23 @@ void runtime_checks(const fs::path &root, const std::string &executable) {
     bool rejected = false;
     try { spinel::ime::SessionLog linked(root / "linked.log"); } catch (...) { rejected = true; }
     require(rejected && content(target) == "preserve", "log followed a symlink");
+    {
+        const auto recovery = root / "rotation-recovery.log";
+        spinel::ime::SessionLog output(recovery);
+        std::ostream stream(&output);
+        stream << std::string(spinel::ime::SessionLog::limit, 'a');
+        { std::ofstream history(recovery.string() + ".1"); history << "history"; }
+        fs::create_directory(recovery.string() + ".2");
+        stream << "AFTER-ROTATION-FAILURE\n";
+        require(stream.good() && content(recovery).ends_with("AFTER-ROTATION-FAILURE\n"),
+                "rotation failure poisoned the log stream");
+        require(fs::is_directory(recovery.string() + ".2"), "rotation replaced an unrelated directory");
+        fs::remove(recovery.string() + ".2");
+        stream << std::string(spinel::ime::SessionLog::limit, 'b') << "RECOVERED\n";
+        require(stream.good() && content(recovery).ends_with("RECOVERED\n"), "logging did not recover after rotation failure");
+        for (const auto &file : {recovery, fs::path(recovery.string()+".1"), fs::path(recovery.string()+".2")})
+            require(fs::file_size(file) <= spinel::ime::SessionLog::limit, "degraded logging exceeded its cap");
+    }
 
     // Real freedesktop protocol on a private bus, never the desktop bus.
     g_autoptr(GTestDBus) test_bus = g_test_dbus_new(G_TEST_DBUS_NONE);
@@ -143,7 +161,9 @@ int main(int argc, char **argv) {
         run("transient", 0, {"fresh", "fresh"});
         for (int code : {1, 2, 3, 4}) run("fatal-" + std::to_string(code), 1, {"fresh"});
         run("crash", 0, {"fresh", "recovery"});
-        run("budget", 1, {"fresh", "fresh", "fresh", "fresh"});
+        run("transient-crash", 0, {"fresh", "fresh", "recovery"});
+        run("budget", 1, {"fresh", "fresh", "fresh", "fresh", "fresh", "fresh"});
+        run("runtime-budget", 1, {"fresh", "recovery", "recovery", "recovery"});
         run("deadline", 0, {"fresh", "fresh"});
         runtime_checks(temporary.path, executable);
         std::cout << "PASS temporary startup retries, permanent errors, bounded retries, deadline and recovery ownership\n";

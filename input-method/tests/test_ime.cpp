@@ -15,6 +15,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 #include <unistd.h>
 
 namespace {
@@ -151,6 +152,19 @@ void test_decoder() {
     }) == 1);
     const auto prefix = std::find_if(prefix_choices.begin(), prefix_choices.end(), [](const auto &value) { return value.text == "输入"; });
     EXPECT(prefix != prefix_choices.end() && prefix->consumed == 5);
+    {
+        std::istringstream source("安\tan\t1\n阿你\ta ni\t100000\n长\tchang\t1\n长安国\tchang an guo\t100000\n");
+        Dictionary alternatives;
+        EXPECT(alternatives.load(source).ok);
+        for (const auto &[raw, full, abbreviated] : std::vector<std::tuple<std::string,std::string,std::string>>{
+                 {"anzzz","安","阿你"}, {"changzzz","长","长安国"}}) {
+            const auto choices = Decoder(alternatives).candidates(raw);
+            const auto exact = std::find_if(choices.begin(),choices.end(),[&](const auto &value) { return value.text == full; });
+            const auto alias = std::find_if(choices.begin(),choices.end(),[&](const auto &value) { return value.text == abbreviated; });
+            EXPECT(exact != choices.end() && alias != choices.end());
+            EXPECT(exact < alias);
+        }
+    }
     EXPECT(decoder.decode("zhongwenshurufa")[0].text == "中文输入法");
     for (const auto &[raw, expected] : std::vector<std::pair<std::string, std::string>>{
              {"nh", "你好"}, {"n'h", "你好"}, {"srf", "输入法"}, {"zg", "中国"},

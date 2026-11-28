@@ -45,7 +45,8 @@ struct Application {
     wl_buffer *buffer = nullptr;
     void *pixels = MAP_FAILED;
     bool text_focus = false, keyboard_focus = false, configured = false, surrounding_dirty = false;
-    bool edit_raw = false, hold_reports = false;
+    bool edit_raw = false, hold_reports = false, reject_commits = false;
+    std::size_t commit_batches = 0;
     std::uint32_t purpose = 0, hints = 0, serial = 0;
     std::string preedit, pending_preedit, pending_commit, committed;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> raw_keys;
@@ -145,7 +146,9 @@ struct Application {
                 auto &self=*static_cast<Application *>(data);
                 self.preedit=std::move(self.pending_preedit); self.pending_preedit.clear();
                 self.surrounding_dirty |= !self.pending_commit.empty();
-                self.committed += self.pending_commit; self.pending_commit.clear();
+                if (!self.pending_commit.empty()) ++self.commit_batches;
+                if (!self.reject_commits) self.committed += self.pending_commit;
+                self.pending_commit.clear();
                 if (!self.hold_reports && serial == self.serial && self.surrounding_dirty) {
                     self.report_surrounding(ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_INPUT_METHOD);
                 }
@@ -324,6 +327,32 @@ int main(int argc,char **argv) {
         }
         app.edit_raw = false; app.raw_keys.clear();
         std::cout<<"PASS delayed raw-edit reports and shifted context windows preserve composition\n";
+
+        for (const bool unchanged_other : {false, true}) {
+            app.committed = "x";
+            app.report_surrounding(ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER);
+            pump(app,injector,30);
+            app.hold_reports = app.reject_commits = true;
+            const auto previous_batches = app.commit_batches;
+            injector.type("shurufa"); injector.tap(KEY_SPACE);
+            until(app,injector,[&] { return app.commit_batches > previous_batches; }, "rejected commit was not offered to client");
+            if (unchanged_other) app.report_surrounding(ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER);
+            app.raw_keys.clear();
+            injector.toggle(); injector.type("abc");
+            injector.tap(KEY_BACKSPACE); injector.tap(KEY_ENTER); injector.tap(KEY_ESC);
+            until(app,injector,[&] {
+                for (const auto code : {KEY_A, KEY_B, KEY_C, KEY_BACKSPACE, KEY_ENTER, KEY_ESC}) {
+                    if (std::find(app.raw_keys.begin(),app.raw_keys.end(),std::pair<std::uint32_t,std::uint32_t>{code,1}) == app.raw_keys.end()) return false;
+                }
+                return true;
+            }, "client rejected commit permanently blocked English or editing keys");
+            require(app.committed == "x" && app.commit_batches == previous_batches + 1,
+                    "unconfirmed commit was retried or altered client text");
+            app.hold_reports = app.reject_commits = false;
+            app.report_surrounding(ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER);
+            injector.toggle(); pump(app,injector,150); app.raw_keys.clear();
+        }
+        std::cout<<"PASS rejected commits and unchanged OTHER reports release keyboard without focus change\n";
 
         app.committed.clear();injector.type("shurufa");
         until(app,injector,[&] { return app.preedit=="shurufa"; },"composition failed before pointer selection");

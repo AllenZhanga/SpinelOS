@@ -73,7 +73,8 @@ fi
 worker=$!
 attempt=0
 ready=false
-while [ "$attempt" -lt 50 ] && kill -0 "$worker" 2>/dev/null; do
+# Cover the supervisor's ten-second startup budget before rolling back a trial.
+while [ "$attempt" -lt 120 ] && kill -0 "$worker" 2>/dev/null; do
     if "$control" status >/dev/null 2>&1; then ready=true; break; fi
     sleep 0.1
     attempt=$((attempt + 1))

@@ -14,7 +14,7 @@ add_executable(spinel-ime-supervisor-tests tests/test_ime_supervisor.cpp src/ime
 target_include_directories(spinel-ime-supervisor-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(spinel-ime-supervisor-tests PRIVATE PkgConfig::IME_GIO)
 add_test(NAME spinel_ime_supervisor COMMAND spinel-ime-supervisor-tests)
-set_tests_properties(spinel_ime_supervisor PROPERTIES TIMEOUT 15)
+set_tests_properties(spinel_ime_supervisor PROPERTIES TIMEOUT 30)
 
 ime_protocol(xdg-shell "${WAYLAND_PROTOCOLS_DATADIR}/stable/xdg-shell/xdg-shell.xml")
 ime_protocol(wlr-virtual-pointer-unstable-v1 "${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-virtual-pointer-unstable-v1.xml")

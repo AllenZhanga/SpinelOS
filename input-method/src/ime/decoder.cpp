@@ -82,7 +82,11 @@ std::vector<Candidate> Decoder::candidates(std::string_view raw, std::size_t lim
     auto result = decode(raw, limit);
     const auto input = parse_pinyin_input(raw);
     if (!input || limit == 0) return result;
-    std::vector<Candidate> prefixes;
+    struct Prefix {
+        Candidate candidate;
+        bool abbreviated;
+    };
+    std::vector<Prefix> prefixes;
     for (const auto &match : dictionary_.matches(*input, 0)) {
         if (match.completion || match.end == input->letters.size()) continue;
         const auto word = dictionary_.word(match.word_index);
@@ -92,25 +96,30 @@ std::vector<Candidate> Decoder::candidates(std::string_view raw, std::size_t lim
             ++consumed;
         }
         while (consumed < raw.size() && (raw[consumed] == ' ' || raw[consumed] == '\'')) ++consumed;
-        const auto duplicate = std::find_if(prefixes.begin(), prefixes.end(), [&](const Candidate &candidate) {
-            return candidate.text == word.text;
+        const auto duplicate = std::find_if(prefixes.begin(), prefixes.end(), [&](const Prefix &prefix) {
+            return prefix.candidate.text == word.text;
         });
-        if (duplicate == prefixes.end()) prefixes.push_back({std::string(word.text), static_cast<double>(word.frequency), false, consumed});
-        else if (consumed > duplicate->consumed || (consumed == duplicate->consumed && word.frequency > duplicate->score)) {
+        if (duplicate == prefixes.end()) prefixes.push_back({{std::string(word.text), static_cast<double>(word.frequency), false, consumed}, match.abbreviated});
+        else if (consumed > duplicate->candidate.consumed ||
+                 (consumed == duplicate->candidate.consumed &&
+                  ((duplicate->abbreviated && !match.abbreviated) ||
+                   (duplicate->abbreviated == match.abbreviated && word.frequency > duplicate->candidate.score)))) {
             // Mixed and full spellings can reach the same visible prefix. The
             // longest match avoids duplicate rows that silently consume less.
-            duplicate->consumed = consumed;
-            duplicate->score = word.frequency;
+            duplicate->candidate.consumed = consumed;
+            duplicate->candidate.score = word.frequency;
+            duplicate->abbreviated = match.abbreviated;
         }
     }
-    std::sort(prefixes.begin(), prefixes.end(), [](const Candidate &a, const Candidate &b) {
-        if (a.consumed != b.consumed) return a.consumed > b.consumed;
-        return better_candidate(a, b);
+    std::sort(prefixes.begin(), prefixes.end(), [](const Prefix &a, const Prefix &b) {
+        if (a.candidate.consumed != b.candidate.consumed) return a.candidate.consumed > b.candidate.consumed;
+        if (a.abbreviated != b.abbreviated) return !a.abbreviated;
+        return better_candidate(a.candidate, b.candidate);
     });
     const auto reserve = result.empty() ? limit : std::min({prefixes.size(), std::size_t{8}, limit / 3});
     if (result.size() > limit - reserve) result.resize(limit - reserve);
     const auto available = std::min(prefixes.size(), limit - result.size());
-    result.insert(result.end(), prefixes.begin(), prefixes.begin() + available);
+    for (std::size_t i = 0; i < available; ++i) result.push_back(std::move(prefixes[i].candidate));
     return result;
 }
 

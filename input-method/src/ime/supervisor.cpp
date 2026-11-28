@@ -11,6 +11,7 @@
 #include <iostream>
 #include <memory>
 #include <limits>
+#include <algorithm>
 #include <sys/prctl.h>
 #include <unistd.h>
 
@@ -31,6 +32,8 @@ struct Supervisor {
     int output_fd = -1;
     bool ready = false, ever_ready = false, startup_timeout = false, stopping = false;
     int result = 1;
+    gint64 startup_end = 0;
+    unsigned startup_failures = 0;
     std::deque<gint64> failures;
 
     Supervisor(const std::vector<std::string> &command, int notify_fd, const SupervisorOptions &options)
@@ -102,6 +105,13 @@ struct Supervisor {
     bool launch() {
         ready = false;
         startup_timeout = false;
+        if (!ever_ready) {
+            if (!startup_end) startup_end = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+            if (g_get_monotonic_time() >= startup_end) {
+                diagnostic << "Input worker startup time budget exhausted\n";
+                return false;
+            }
+        }
         int descriptors[2];
         if (pipe2(descriptors, O_CLOEXEC | O_NONBLOCK) != 0) return false;
         pipe_fd = descriptors[0];
@@ -151,11 +161,13 @@ struct Supervisor {
                 self.read_ready();
                 return self.pipe_source ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
             }, this);
-        deadline = g_timeout_add(5000, +[](void *data) -> gboolean {
+        const auto readiness_ms = ever_ready ? 5000u : static_cast<guint>(std::clamp<gint64>(
+            (startup_end - g_get_monotonic_time() + 999) / 1000, 1, 5000));
+        deadline = g_timeout_add(readiness_ms, +[](void *data) -> gboolean {
             auto &self = *static_cast<Supervisor *>(data);
             self.deadline = 0;
             self.startup_timeout = true;
-            self.diagnostic << "Input worker did not become ready within five seconds\n";
+            self.diagnostic << "Input worker readiness deadline expired\n";
             g_subprocess_force_exit(self.child);
             return G_SOURCE_REMOVE;
         }, this);
@@ -177,13 +189,23 @@ struct Supervisor {
                 g_main_loop_quit(self.loop); return;
             }
             const auto now = g_get_monotonic_time();
-            while (!self.failures.empty() && now - self.failures.front() > 30 * G_USEC_PER_SEC) self.failures.pop_front();
-            self.failures.push_back(now);
-            if (self.failures.size() > 3) {
-                self.diagnostic << "Input worker restart limit reached; leaving input released\n";
-                g_main_loop_quit(self.loop); return;
+            unsigned delay;
+            if (!self.ever_ready) {
+                if (++self.startup_failures > 5 || now >= self.startup_end) {
+                    self.diagnostic << "Input worker startup retry limit reached; leaving input released\n";
+                    g_main_loop_quit(self.loop); return;
+                }
+                const auto remaining = static_cast<unsigned>((self.startup_end - now + 999) / 1000);
+                delay = std::min(200u << (self.startup_failures - 1), remaining);
+            } else {
+                while (!self.failures.empty() && now - self.failures.front() > 30 * G_USEC_PER_SEC) self.failures.pop_front();
+                self.failures.push_back(now);
+                if (self.failures.size() > 3) {
+                    self.diagnostic << "Input worker restart limit reached; leaving input released\n";
+                    g_main_loop_quit(self.loop); return;
+                }
+                delay = 200u << (self.failures.size() - 1);
             }
-            const unsigned delay = 200u << (self.failures.size() - 1);
             self.diagnostic << "Input worker failed; restarting in " << delay << " ms\n";
             self.retry = g_timeout_add(delay, +[](void *data) -> gboolean {
                 auto &self = *static_cast<Supervisor *>(data);

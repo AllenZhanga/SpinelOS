@@ -82,7 +82,7 @@ spinel-ime-query --binary /path/to/old.spindict --compile /path/to/new.spindict
 
 ## 本机日用试用与恢复
 
-0.4.0 优先完善 labwc 上的原生 Wayland 日用路径。词库准备完成后，以桌面普通用户在终端运行：
+0.4.1 优先完善 labwc 上的原生 Wayland 日用路径。词库准备完成后，以桌面普通用户在终端运行：
 
 ```bash
 "$HOME/.local/bin/spinel-ime-try" --from-fcitx
@@ -108,7 +108,7 @@ Codex 位于 Distrobox 等应用环境时，在该环境中运行安装的控制
 "$HOME/.local/bin/spinel-ime-ctl" stop
 ```
 
-`--supervise` 恢复成功就绪后的异常退出，也重试返回临时故障状态 75 的连接初始化失败和 5 秒就绪超时：30 秒内最多重启 3 次，退避为 200/400/800ms；无效配置、缺少协议、席位占用、正常停止或超出预算会退出。首次就绪前的重试不清理应用已有组合；只有成功运行后的重启才使用组合恢复逻辑。新 worker 重新加载已保存偏好与个人词库，语言回到启动值，不恢复或学习崩溃时未确认的组合。父监护进程退出时会请求其 worker 退出；不能把它描述为所有硬件/内核故障下的输入恢复保证。`--no-control` 下使用前台 Ctrl+C 或终止监护进程。
+`--supervise` 恢复成功就绪后的异常退出，也重试返回临时故障状态 75 的连接初始化失败和 5 秒就绪超时：首次就绪前最多 6 次尝试，间隔为 200/400/800/1600/3200ms，全部初始化共用 10 秒期限，单次就绪等待不超过 5 秒；成功就绪后的崩溃独立使用 30 秒内最多 3 次重启和 200/400/800ms 退避。无效配置、缺少协议、席位占用、正常停止或超出预算会退出。首次就绪前的重试不清理应用已有组合；只有成功运行后的重启才使用组合恢复逻辑。新 worker 重新加载已保存偏好与个人词库，语言回到启动值，不恢复或学习崩溃时未确认的组合。父监护进程退出时会请求其 worker 退出；不能把它描述为所有硬件/内核故障下的输入恢复保证。`--no-control` 下使用前台 Ctrl+C 或终止监护进程。
 
 `--log-file FILE` 和 `--notify-failure` 是 `--supervise` 的可选参数。日志由父进程汇总并在写入时轮转，不轮询、不调用外部守护程序；当前与两份历史各最多 1 MiB，迁移旧大文件保留末尾。通知使用标准 freedesktop 接口，最终失败时提醒一次，正常停止不提醒；没有通知服务也可以独立运行。默认不创建日志文件或发送通知。
 
@@ -139,7 +139,7 @@ cmake --build build --target package_source
 
 ```bash
 python3 tests/check_source_package.py \
-  --archive build/spinel-ime-0.4.0-Source.tar.gz --labwc /usr/bin/labwc
+  --archive build/spinel-ime-0.4.1-Source.tar.gz --labwc /usr/bin/labwc
 ```
 
 该检查在临时目录解包、构建及安装到含空格的前缀，检查基础服务未链接 GTK/Qt/WebKit/VTE，并在私有 headless 合成器中启动已安装服务；不访问真实桌面的输入会话。
@@ -148,7 +148,7 @@ Arch 构建机上可将上述本地源码包制作为原生开发预览包：
 
 ```bash
 python3 packaging/package_arch.py \
-  --archive build/spinel-ime-0.4.0-Source.tar.gz --output build/packages
+  --archive build/spinel-ime-0.4.1-Source.tar.gz --output build/packages
 ```
 
 此命令需要 `makepkg` 及配方列出的构建依赖，只生成包，不安装依赖、不安装软件，也不修改系统输入法。生成的 PKGBUILD 固定本次源码包的 SHA-256。包默认包含上述授权词库及来源文件，不附带可选 GTK/Qt 模块，仍需按本说明配置应用接入。发行版的包管理器只负责文件安装，桌面协议要求保持不变。
@@ -164,3 +164,5 @@ cmake --build build --target uninstall
 ## SpinelOS 系统默认集成
 
 SpinelOS 已切换为唯一自研后端：系统会话通过 `spinel-ime-session` 启动受监护服务，使用系统分发的授权默认词库；升级会卸载旧 Fcitx 后端，并删除旧桌面双轨配置与 yaml-cpp 构建依赖。独立软件安装仍不修改其他桌面的全局配置。系统升级、日用检查与问题反馈参见 [SpinelOS 日用说明](docs/DAILY_USE.md)。
+
+0.4.1 为应用提交确认保留 500ms 看门狗（无周边状态时仍为 100ms），防止输入框拒收文字或不回报状态时永久阻塞后续输入。超时仅放行待处理队列，不重发可能已经处理的文字，也不证明提交已被应用接受。正常报告仍立即解除等待。

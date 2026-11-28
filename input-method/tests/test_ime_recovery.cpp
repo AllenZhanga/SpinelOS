@@ -48,7 +48,7 @@ int main(int argc, char **argv) {
         std::filesystem::rename(socket_path, delayed);
         std::error_code restored;
         std::jthread restore([&] {
-            std::this_thread::sleep_for(std::chrono::milliseconds(350));
+            std::this_thread::sleep_for(std::chrono::milliseconds(2000));
             std::filesystem::rename(delayed, socket_path, restored);
         });
         Child startup;

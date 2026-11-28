@@ -68,12 +68,31 @@ void SessionLog::open() {
     size_ = static_cast<std::size_t>(status.st_size);
 }
 void SessionLog::rotate() {
-    close(fd_); fd_ = -1;
-    std::error_code error;
     const fs::path first = path_.string() + ".1", second = path_.string() + ".2";
-    if (fs::exists(first, error)) fs::rename(first, second);
-    fs::rename(path_, first);
-    open();
+    bool moved = false;
+    try {
+        if (fs::exists(first)) fs::rename(first, second);
+        if (fs::exists(path_)) { fs::rename(path_, first); moved = true; }
+        const int next = open_log(path_);
+        struct stat status{};
+        if (fstat(next, &status) != 0 || status.st_size != 0) {
+            close(next);
+            throw std::runtime_error("replacement input log is not empty");
+        }
+        // Keep the working descriptor until its replacement is usable.
+        close(fd_); fd_ = next; size_ = 0;
+    } catch (...) {
+        std::error_code error;
+        if (moved && !fs::exists(path_, error)) fs::rename(first, path_, error);
+        // A failed history rename must not poison ostream or grow the log
+        // without bound. Degrade to the still-open current inode; a later full
+        // log will try normal rotation again. Real write errors still surface.
+        if (ftruncate(fd_, 0) != 0) throw;
+        size_ = 0;
+        constexpr char warning[] = "Input log rotation failed; restarting the current log in place\n";
+        write_all(fd_, warning, sizeof(warning) - 1);
+        size_ = sizeof(warning) - 1;
+    }
 }
 std::streamsize SessionLog::xsputn(const char *data, std::streamsize size) {
     std::streamsize done = 0;
