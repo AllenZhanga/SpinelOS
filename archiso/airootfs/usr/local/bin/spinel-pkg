@@ -253,13 +253,17 @@ pkg_name="$(dpkg-deb -f "$tmp_pkg" Package | tr -d ' \t\r\n')"
 ls -1 /usr/share/applications/*.desktop 2>/dev/null | sort > "$before_list" || true
 
 sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
-if [ ! -f /var/tmp/.spinel-desktop-deps-v1 ]; then
-  # Pre-install common Electron/GTK desktop libs often omitted by third-party .deb Depends (e.g. libasound2t64 for Feishu).
+if [ ! -f /var/tmp/.spinel-desktop-deps-v2 ]; then
+  # Pre-install common Electron/GTK desktop libs often omitted by third-party .deb Depends (e.g. libasound2t64 for Feishu),
+  # and bridge `gsettings` to the host via distrobox-host-exec so container apps can update SpinelOS system proxy/theme state.
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     libasound2t64 libgtk-3-0t64 libgbm1 libdrm2 libcups2t64 libnspr4 libnss3 \
     libxcomposite1 libxdamage1 libxfixes3 libxkbcommon0 libxrandr2 libxshmfence1 \
-    libxtst6 libxss1 fonts-noto-cjk >/dev/null 2>&1 || true
-  sudo touch /var/tmp/.spinel-desktop-deps-v1 || true
+    libxtst6 libxss1 libglib2.0-bin fonts-noto-cjk >/dev/null 2>&1 || true
+  if [ -x /usr/bin/distrobox-host-exec ] && [ ! -e /usr/local/bin/gsettings ]; then
+    sudo ln -sf /usr/bin/distrobox-host-exec /usr/local/bin/gsettings || true
+  fi
+  sudo touch /var/tmp/.spinel-desktop-deps-v2 || true
 fi
 if ! sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades "$tmp_pkg"; then
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -f -y
@@ -299,11 +303,14 @@ chmod 0644 "$tmp_pkg"
 pkg_name="$(rpm -qp --queryformat '%{NAME}' "$tmp_pkg" 2>/dev/null | tr -d ' \t\r\n')"
 ls -1 /usr/share/applications/*.desktop 2>/dev/null | sort > "$before_list" || true
 
-if [ ! -f /var/tmp/.spinel-desktop-deps-v1 ]; then
+if [ ! -f /var/tmp/.spinel-desktop-deps-v2 ]; then
   sudo dnf install -y alsa-lib gtk3 mesa-libgbm libdrm cups-libs nspr nss \
     libXcomposite libXdamage libXfixes libxkbcommon libXrandr libxshmfence \
-    libXtst libXScrnSaver google-noto-sans-cjk-fonts >/dev/null 2>&1 || true
-  sudo touch /var/tmp/.spinel-desktop-deps-v1 || true
+    libXtst libXScrnSaver glib2 google-noto-sans-cjk-fonts >/dev/null 2>&1 || true
+  if [ -x /usr/bin/distrobox-host-exec ] && [ ! -e /usr/local/bin/gsettings ]; then
+    sudo ln -sf /usr/bin/distrobox-host-exec /usr/local/bin/gsettings || true
+  fi
+  sudo touch /var/tmp/.spinel-desktop-deps-v2 || true
 fi
 sudo dnf install -y "$tmp_pkg"
 
