@@ -17,13 +17,14 @@ int main(int argc, char **argv) {
         if (option == "--help") {
             std::cout << "Usage: spinel-ime --dictionary FILE.spindict [--user-dictionary FILE]\n"
                          "                  [--english] [--dark] [--no-learning] [--no-shift-switch] [--page-size 3..9]\n"
-                         "                  [--config FILE] [--no-control] [--ready-fd FD]\n"
+                         "                  [--config FILE] [--no-control] [--xim] [--ready-fd FD]\n"
                          "Readiness writes R after input and control registration.\n";
             return 0;
         }
         if (option == "--english") { options.chinese = false; continue; }
         if (option == "--dark") { options.light = false; theme_override = true; continue; }
         if (option == "--no-control") { options.control_bus = false; continue; }
+        if (option == "--xim") { options.xim = true; continue; }
         if (option == "--no-learning") { options.learning = false; continue; }
         if (option == "--no-shift-switch") { options.shift_switch = false; shift_override = true; continue; }
         if (i + 1 == argc) { std::cerr << "Missing option value\n"; return 2; }

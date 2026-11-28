@@ -3,6 +3,9 @@
 #include "user_dictionary.hpp"
 #include "candidate_window.hpp"
 #include "control_server.hpp"
+#if SPINEL_HAS_XIM
+#include "xim_frontend.hpp"
+#endif
 
 #include "input-method-unstable-v2-client-protocol.h"
 #include "text-input-unstable-v3-client-protocol.h"
@@ -189,6 +192,9 @@ struct Frontend {
     xkb_context *context = nullptr;
     GMainLoop *loop = nullptr;
     std::unique_ptr<ControlServer> control;
+#if SPINEL_HAS_XIM
+    std::unique_ptr<XimFrontend> xim;
+#endif
     bool reported_mode = true;
     std::vector<std::unique_ptr<Seat>> seats;
     struct Learning { std::string query, text; std::uint32_t count = 1; };
@@ -230,6 +236,9 @@ struct Frontend {
         : options(settings), personal(user), dictionary(dictionary) {}
     ~Frontend() {
         control.reset();
+#if SPINEL_HAS_XIM
+        xim.reset();
+#endif
         if (loop) {
             for (const auto id : sources) remove_source(id);
             remove_source(input_source);
@@ -303,6 +312,9 @@ struct Frontend {
         result.chinese = seats.empty() ? options.chinese : seats.front()->session.chinese();
         for (const auto &seat : seats) if (seat->active) { result.active = true; result.chinese = seat->session.chinese(); break; }
         result.learning = personal && options.learning;
+#if SPINEL_HAS_XIM
+        if (!result.active && xim && xim->active()) { result.active = true; result.chinese = xim->chinese(); result.learning = false; }
+#endif
         result.preferences = {options.page_size, options.shift_switch, options.light};
         result.dictionary_entries = dictionary.size();
         return result;
@@ -1052,14 +1064,29 @@ int Frontend::run() {
     for (auto &seat : seats) seat->initialize();
     if (wl_display_roundtrip(display) < 0 || exit_code) return exit_code ? exit_code : 1;
     for (auto &seat : seats) seat->setup_popup();
+    if (options.xim) {
+#if SPINEL_HAS_XIM
+        xim = std::make_unique<XimFrontend>(dictionary, Preferences{options.page_size, options.shift_switch, options.light}, options.chinese, [&] { control_changed(); });
+        std::string error;
+        if (!xim->start(error)) { std::cerr << "Cannot start XIM: " << error << '\n'; return 1; }
+#else
+        std::cerr << "XIM is not enabled in this build\n"; return 1;
+#endif
+    }
     if (options.control_bus) {
         control = std::make_unique<ControlServer>([&] { return control_state(); }, [&](bool chinese) {
             options.chinese = chinese;
+#if SPINEL_HAS_XIM
+            if (xim) xim->set_chinese(chinese);
+#endif
             for (const auto &seat : seats) seat->publish(seat->session.set_chinese(chinese));
             control_changed();
         }, [&](const Preferences &preferences, std::string &error) {
             if (!save_preferences(options.preferences_path, preferences, error)) return false;
             options.page_size = preferences.page_size; options.shift_switch = preferences.shift_switch; options.light = preferences.light;
+#if SPINEL_HAS_XIM
+            if (xim) xim->set_preferences(preferences);
+#endif
             for (const auto &seat : seats) {
                 seat->shift_tap = false;
                 seat->session.set_page_size(preferences.page_size);

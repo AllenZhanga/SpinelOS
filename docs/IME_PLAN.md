@@ -120,7 +120,7 @@ M2 以约 54 万词条作为固定内存基线，初始预算为服务加载峰�
 | M1 转换核心 | 词库导入、前缀索引、整句解码、基础编辑会话、查询工具 | 独立 CTest 通过，实际词库可查询 `shurufa`，转换核心链接依赖可审计 | 已完成 |
 | M2 数据与学习 | 二进制索引、只读映射、学习记录、数据恢复、分段选词 | 损坏数据、更新中断、学习撤销和并发查询回归通过 | 已完成 |
 | M3 原生 Wayland | 输入服务、键盘路由、候选窗、顶栏与设置接入 | 嵌套合成器连续输入、焦点切换和崩溃恢复通过 | 开发中，候选窗、GTK4、顶栏与设置控制已验证 |
-| M4 应用兼容 | GTK/Qt 模块、XIM、容器接入 | 首批应用矩阵逐项验收 | 开发中，GTK3/4、Qt6 自研适配、Electron 及实际 Spinel 终端已回归 |
+| M4 应用兼容 | GTK/Qt 模块、XIM、容器接入 | 首批应用矩阵逐项验收 | 开发中，GTK3/4、Qt6 自研适配、Electron、实际 Spinel 终端及 Xlib/XIM 探针已回归 |
 | M5 日用与交付 | 首选质量、性能优化、生产切换与发布 | 固定语料评测、长时输入、六处部署一致性及回滚演练通过 | 待开发 |
 
 ## M1 开发记录（2026-11-28）
@@ -279,6 +279,22 @@ Qt6 原生适配测试发现，正常字段之间切换后再修改密码提示�
 本轮宿主机全目标构建及 14 个 CTest 套件通过。自研服务与驱动的 ASan/UBSan 检查通过；Qt6 模块及探针也使用 sanitizer 编译，Qt GUI 进程关闭 LSan 的全局字体缓存检查，服务与驱动仍开启泄漏检查。终端使用实际 Release 构建，sanitizer 检查覆盖自研服务与终端测试驱动。Qt 适配当前在本机 Qt 6.12.1 上验证，依赖匹配的 QPA 私有接口，不能将本机模块复制到不同 Qt ABI 的应用中。
 
 开发阶段可显式打开 `-DSPINEL_IME_TEST_GTK3=ON -DSPINEL_IME_TEST_QT6=ON`，需要对应开发库及 Qt 私有头文件。模块和服务仍只交付在构建目录。Qt5/XIM、真实 Codex、其他首批应用矩阵、六处生产部署及日用发布继续推进。
+
+### M4 自研 XIM 前端（2026-11-28）
+
+新增自研 XIM 协议与 XCB 前端，与 Wayland 前端运行在同一服务内，共用词库和转换核心。运行时只使用系统 XCB、xkbcommon-x11、Cairo/Pango 库，不调用其他输入法程序或转换引擎。支持连接、输入风格及编码协商、预编辑回调、光标位置、提交、同步按键、焦点、重置和候选窗鼠标选择。Compound Text 使用 UTF-8 扩展，可提交四字节汉字及表情；同时实现 UTF8_STRING 协商分支，当前真实 Xlib 探针验证的是 Compound Text 路径。[XIM 协议](https://xorg.freedesktop.org/archive/current/doc/libX11/XIM/xim.html)、[XIM 传输](https://xorg.freedesktop.org/archive/current/doc/libX11/i18n/trans/trans.html)、[Compound Text 扩展](https://www.xfree86.org/current/ctext.html)
+
+协议编解码分别处理大小端，限制包长度、属性数量、嵌套层级、分片缓存和同步队列；服务最多接受 64 条连接及 256 个输入上下文。注册和退出只增删自身的 XIM_SERVERS 项，保留其他服务；已被占用的 Spinel selection 会让启动明确失败，不夺取所有权。候选窗复用原生渲染器，并用上下文、候选版本及 X 请求序号拒绝过期鼠标选择。
+
+标准 XIM 不提供与 Wayland 等价的可靠密码类型提示。因此此适配不读写个人学习数据，客户端通过 preeditState 禁用组合时直接转发按键。禁用组合的回归通过不等于所有旧工具包都会正确报告密码字段，实际 GTK/Qt X11 应用仍需逐项验收。
+
+新增真实 Xlib 探针，通过 XOpenIM、XCreateIC、Xutf8LookupString 和 Xutf8ResetIC 与服务交互，在私有 headless labwc/XWayland 中验证 callbacks、root、position 三种输入风格。覆盖完整 shurufa 预编辑与中文确认、鼠标选词、𠮷与表情、英文标点、3.14、连续 100 词、中文与退格顺序、中英文切换、重置、字段切换、禁用组合，以及其他 XIM 注册保留和同名 selection 冲突。服务、协议、驱动及 Xlib 探针通过 ASan/UBSan 和泄漏检查。检查发现同步重置期间提前发送回调会使 libX11 留下待处理队列，调整为先回复重置、再发送最终回调后通过。
+
+开发时开启 `-DSPINEL_IME_BUILD_XIM=ON`，运行服务时追加 `--xim`。该选项默认关闭，当前没有更改生产自启、系统包或六处部署清单。XWayland 服务器要求可用的 X11 socket 目录；在映射 root 的用户命名空间中跑全部测试时，需同时提供私有 `/tmp` 与 `/dev/shm`，不能借用真实桌面的 X11 socket。
+
+最终全目标宿主机构建与 16 个 CTest 套件通过，日志为 `build/ime-xim-reviewed-{build,test}.log`；sanitizer 专项日志为 `build/ime-xim-latest-asan-test.log`。首次使用私有 `/tmp` 的全量运行中 Qt 探针曾启动超时，单独运行及最终全量重跑均通过，尚未确定该次超时原因，不将重跑通过描述为修复。
+
+实际 GTK3 X11、Qt XCB、服务失联恢复和真实 Codex 验收尚未完成；上述探针不代替这些应用的兼容性结论。
 
 转换核心测试使用自有的小型词库，覆盖整句组词、隔音符、末音节补全、同音候选、排序去重、无匹配输入和无效词库。会话测试覆盖输入、删除、光标、翻页、选择、提交、取消和焦点结束。
 
