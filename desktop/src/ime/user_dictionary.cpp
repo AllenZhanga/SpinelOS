@@ -188,9 +188,9 @@ std::vector<LearnedWord> UserDictionary::lookup(std::string_view query) const {
     return result;
 }
 
-bool UserDictionary::change(std::string_view raw, std::string_view text, bool remove, std::string &error) {
+bool UserDictionary::change(std::string_view raw, std::string_view text, bool remove, std::uint32_t count, std::string &error) {
     const auto query = normalized_query(raw);
-    if (query.empty() || query.size() > max_input_bytes || !valid_dictionary_text(text)) { error = "invalid learning input"; return false; }
+    if (!count || query.empty() || query.size() > max_input_bytes || !valid_dictionary_text(text)) { error = "invalid learning input"; return false; }
     const std::string word(text);
     const auto found = words_.find(query);
     Usage usage{};
@@ -203,7 +203,8 @@ bool UserDictionary::change(std::string_view raw, std::string_view text, bool re
         (found != words_.end() && found->second.size() >= max_words_per_query))) { error = "personal dictionary is full"; return false; }
     if (sequence_ == std::numeric_limits<std::uint64_t>::max()) { error = "personal dictionary sequence exhausted"; return false; }
     if (remove) --usage.count;
-    else if (usage.count < std::numeric_limits<std::uint32_t>::max()) ++usage.count;
+    else usage.count = static_cast<std::uint32_t>(std::min<std::uint64_t>(std::numeric_limits<std::uint32_t>::max(),
+        static_cast<std::uint64_t>(usage.count) + count));
     usage.sequence = sequence_ + 1;
     const auto record = record_bytes(query, text, usage.count, usage.sequence);
     if (!path_.empty()) {
@@ -239,8 +240,9 @@ bool UserDictionary::change(std::string_view raw, std::string_view text, bool re
     return true;
 }
 
-bool UserDictionary::record(std::string_view query, std::string_view text, std::string &error) { return change(query, text, false, error); }
-bool UserDictionary::undo(std::string_view query, std::string_view text, std::string &error) { return change(query, text, true, error); }
+bool UserDictionary::record(std::string_view query, std::string_view text, std::string &error) { return change(query, text, false, 1, error); }
+bool UserDictionary::record_many(std::string_view query, std::string_view text, std::uint32_t count, std::string &error) { return change(query, text, false, count, error); }
+bool UserDictionary::undo(std::string_view query, std::string_view text, std::string &error) { return change(query, text, true, 1, error); }
 
 bool UserDictionary::compact(std::string &error) {
     if (path_.empty()) return true;

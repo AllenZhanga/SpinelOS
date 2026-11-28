@@ -530,6 +530,23 @@ void test_user_dictionary() {
         UserDictionary user;
         EXPECT(user.open(path).ok);
         EXPECT(user.size() == 0);
+        EXPECT(user.record_many("shi", "时", 600, error));
+        EXPECT(user.lookup("shi")[0].count == 600);
+        EXPECT(user.undo("shi", "时", error));
+        EXPECT(user.lookup("shi")[0].count == 599);
+        EXPECT(!user.record_many("shi", "时", 0, error));
+        EXPECT(user.lookup("shi")[0].count == 599);
+        EXPECT(user.record_many("shi", "时", std::numeric_limits<std::uint32_t>::max(), error));
+        EXPECT(user.record("shi", "时", error));
+        EXPECT(user.lookup("shi")[0].count == std::numeric_limits<std::uint32_t>::max());
+        EXPECT(user.compact(error));
+    }
+    {
+        UserDictionary user;
+        EXPECT(user.open(path).ok);
+        EXPECT(user.lookup("shi")[0].count == std::numeric_limits<std::uint32_t>::max());
+        EXPECT(user.undo("shi", "时", error));
+        EXPECT(user.lookup("shi")[0].count == std::numeric_limits<std::uint32_t>::max() - 1);
     }
     std::error_code ignored;
     std::filesystem::remove_all(directory, ignored);

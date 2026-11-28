@@ -22,6 +22,7 @@ public:
     UserDictionary &operator=(const UserDictionary &) = delete;
     UserDictionaryLoad open(const std::filesystem::path &path);
     bool record(std::string_view query, std::string_view text, std::string &error);
+    bool record_many(std::string_view query, std::string_view text, std::uint32_t count, std::string &error);
     bool undo(std::string_view query, std::string_view text, std::string &error);
     bool compact(std::string &error);
     bool clear(std::string &error);
@@ -32,7 +33,7 @@ private:
     struct Usage { std::uint32_t count; std::uint64_t sequence; };
     using Words = std::unordered_map<std::string, Usage>;
     using Entries = std::unordered_map<std::string, Words>;
-    bool change(std::string_view query, std::string_view text, bool remove, std::string &error);
+    bool change(std::string_view query, std::string_view text, bool remove, std::uint32_t count, std::string &error);
     void apply(const std::string &query, const std::string &text, Usage usage);
     void swap(UserDictionary &other);
     bool identify_file(std::string &error);

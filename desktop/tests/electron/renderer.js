@@ -32,7 +32,8 @@ window.probe = command => {
   if (command === 'ready') return document.hasFocus() && document.activeElement === active ? '1' : '0';
   if (command === 'text') return value(active);
   if (command === 'preedit') return compositions.get(active);
-  if (command === 'events') return JSON.stringify(events.slice(-32));
+  if (command === 'events') return JSON.stringify(events.slice(-16).map(event => ({ ...event,
+    data: event.data.slice(0, 40), value: event.value.slice(-80) })));
   if (command.startsWith('value:')) {
     const field = fields.find(field => field.id === command.slice(6));
     return field ? value(field) : 'ERROR';

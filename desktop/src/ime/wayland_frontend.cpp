@@ -20,9 +20,11 @@
 #include <fcntl.h>
 #include <iostream>
 #include <linux/input-event-codes.h>
+#include <limits>
 #include <memory>
 #include <set>
 #include <sys/mman.h>
+#include <tuple>
 #include <unordered_map>
 #include <unistd.h>
 
@@ -38,6 +40,40 @@ struct Output {
     int scale = 1, width = 1280, height = 720, transform = 0;
 };
 
+// Transient, bounded context used only to recognize application acknowledgments.
+// It never supplies text to an application, a log, or the learning dictionary.
+struct TextState {
+    std::string text;
+    std::size_t cursor = 0, anchor = 0;
+    bool known = false;
+
+    void clear() { std::fill(text.begin(), text.end(), '\0'); text.clear(); cursor = anchor = 0; known = false; }
+    void assign(std::string_view value, std::size_t next_cursor, std::size_t next_anchor) {
+        const auto boundary = [&](std::size_t offset) {
+            return offset <= value.size() && (offset == value.size() || (static_cast<unsigned char>(value[offset]) & 0xc0) != 0x80);
+        };
+        if (value.size() > max_text_bytes || !boundary(next_cursor) || !boundary(next_anchor) ||
+            !g_utf8_validate(value.data(), static_cast<gssize>(value.size()), nullptr)) { clear(); return; }
+        text = value; cursor = next_cursor; anchor = next_anchor; known = true;
+    }
+    bool matches(const TextState &other) const {
+        return known && other.known && cursor == other.cursor && anchor == other.anchor && text == other.text;
+    }
+    void insert(std::string_view value) {
+        if (!known) return;
+        const auto first = std::min(cursor, anchor), last = std::max(cursor, anchor);
+        if (text.size() - (last - first) + value.size() > max_text_bytes) { clear(); return; }
+        text.replace(first, last - first, value);
+        cursor = anchor = first + value.size();
+    }
+    std::size_t previous() const {
+        return cursor ? static_cast<std::size_t>(g_utf8_find_prev_char(text.data(), text.data() + cursor) - text.data()) : 0;
+    }
+    std::size_t next() const {
+        return cursor < text.size() ? static_cast<std::size_t>(g_utf8_next_char(text.data() + cursor) - text.data()) : text.size();
+    }
+};
+
 struct Seat {
     struct KeymapFile {
         int fd = -1;
@@ -45,7 +81,10 @@ struct Seat {
     };
     struct Packet {
         enum class Kind { Keymap, Modifiers, Key, Commit } kind;
+        enum class Edit { Unknown, Insert, Backspace, Delete, Left, Right, Home, End } edit = Edit::Unknown;
         std::uint32_t a = 0, b = 0, c = 0, d = 0;
+        std::string literal{};
+        bool extend = false;
         std::shared_ptr<KeymapFile> file{};
         KeyResult result{};
     };
@@ -84,6 +123,14 @@ struct Seat {
     bool last_digit = false, pending_digit = false, have_surrounding = false, pending_surrounding = false;
     std::size_t surrounding_hash = 0, pending_hash = 0;
     std::uint32_t surrounding_cursor = 0, surrounding_anchor = 0, pending_cursor = 0, pending_anchor = 0;
+    std::string pending_text;
+    TextState observed_text, expected_text;
+    TextState raw_baseline;
+    std::string raw_insertions;
+    std::size_t first_insertion = 0;
+    bool only_insertions = false, rebased_insertions = false;
+    bool raw_final_unique = false;
+    std::set<std::tuple<std::size_t, std::size_t, std::size_t>> raw_states;
     std::uint32_t registry_id = 0, serial = 0, hints = 0, purpose = 0;
     std::uint32_t pending_hints = 0, pending_purpose = 0;
     bool active = false, pending_active = false, pending_reset = false, pending_external = false;
@@ -113,6 +160,7 @@ struct Seat {
     void clear_state_wait();
     void flush_packets();
     void forward_key(std::uint32_t time, std::uint32_t code, std::uint32_t pressed);
+    void predict_key(const Packet &packet);
     bool bypass() const;
     bool private_input() const;
     std::string punctuation(std::uint32_t character);
@@ -132,12 +180,40 @@ struct Frontend {
     xkb_context *context = nullptr;
     GMainLoop *loop = nullptr;
     std::vector<std::unique_ptr<Seat>> seats;
-    std::deque<std::pair<std::string, std::string>> learning;
+    struct Learning { std::string query, text; std::uint32_t count = 1; };
+    std::deque<Learning> learning;
     guint input_source = 0, output_source = 0, learning_source = 0;
     std::vector<guint> sources;
     bool running = false;
     int exit_code = 0;
-    std::size_t consumed = 0, forwarded = 0, commits = 0, retries = 0, state_timeouts = 0;
+    std::size_t consumed = 0, forwarded = 0, commits = 0, retries = 0, state_timeouts = 0, learning_dropped = 0;
+    std::size_t external_resets = 0, canceled_commits = 0;
+    std::size_t context_resets = 0, context_canceled_commits = 0;
+    struct Flow {
+        gint64 time;
+        const char *event;
+        std::uint32_t serial, queued, records, input, wait, detail;
+    };
+    bool trace_flow = g_strcmp0(g_getenv("SPINEL_IME_TRACE_FLOW"), "1") == 0;
+    std::array<Flow, 256> flow{};
+    std::size_t flow_count = 0;
+
+    void trace(const Seat &seat, const char *event, std::uint32_t detail = 0) {
+        if (!trace_flow) return;
+        flow[flow_count++ % flow.size()] = {g_get_monotonic_time(), event, seat.serial,
+            static_cast<std::uint32_t>(seat.outgoing.size()), static_cast<std::uint32_t>(seat.frame ? seat.frame->records.size() : 0),
+            static_cast<std::uint32_t>(seat.session.input().size()), static_cast<std::uint32_t>(seat.state_wait), detail};
+    }
+    void dump_flow() {
+        // Opt-in diagnostic contains event categories and counts, never text,
+        // key values, surrounding contents, dictionary words, or client names.
+        const auto begin = flow_count > flow.size() ? flow_count - flow.size() : 0;
+        for (auto i = begin; i < flow_count; ++i) {
+            const auto &entry = flow[i % flow.size()];
+            std::cerr << "IME_FLOW " << entry.time << ' ' << entry.event << " serial=" << entry.serial << " queue=" << entry.queued
+                      << " records=" << entry.records << " input_bytes=" << entry.input << " wait=" << entry.wait << " detail=" << entry.detail << '\n';
+        }
+    }
 
     Frontend(const Dictionary &dictionary, UserDictionary *user, const WaylandOptions &settings)
         : options(settings), personal(user), dictionary(dictionary) {}
@@ -187,15 +263,22 @@ struct Frontend {
         const auto &text = result.learning_text.empty() ? result.committed : result.learning_text;
         // Longer phrases can be committed, but do not fit a personal word record.
         if (!valid_dictionary_text(text)) return;
-        if (learning.size() >= 256) { std::cerr << "Learning queue is full\n"; return; }
-        learning.emplace_back(result.learning_query, text);
+        if (!learning.empty() && learning.back().query == result.learning_query && learning.back().text == text) {
+            if (learning.back().count < std::numeric_limits<std::uint32_t>::max()) ++learning.back().count;
+            return;
+        }
+        if (learning.size() >= 4096) {
+            if (!learning_dropped++) std::cerr << "Learning queue capacity exceeded\n";
+            return;
+        }
+        learning.push_back({result.learning_query, text});
         if (learning_source) return;
         learning_source = g_idle_add(+[](gpointer data) -> gboolean {
             auto &self = *static_cast<Frontend *>(data);
             auto entry = std::move(self.learning.front());
             self.learning.pop_front();
             std::string error;
-            if (!self.personal->record(entry.first, entry.second, error)) std::cerr << "Cannot save learning: " << error << '\n';
+            if (!self.personal->record_many(entry.query, entry.text, entry.count, error)) std::cerr << "Cannot save learning: " << error << '\n';
             if (!self.learning.empty()) return G_SOURCE_CONTINUE;
             self.learning_source = 0;
             return G_SOURCE_REMOVE;
@@ -319,6 +402,11 @@ bool Seat::bypass() const {
 void Seat::stop_repeat() { Frontend::remove_source(repeat_source); repeat_source = 0; }
 
 void Seat::cancel_text() {
+    owner.trace(*this, "external_cancel");
+    ++owner.external_resets;
+    owner.canceled_commits += frame ? frame->records.size() : 0;
+    for (const auto &packet : outgoing) if (packet.kind == Packet::Kind::Commit) ++owner.canceled_commits;
+    clear_state_wait();
     Frontend::remove_source(flush_source); flush_source = 0;
     if (ack) { wl_callback_destroy(ack); ack = nullptr; }
     frame.reset();
@@ -327,6 +415,7 @@ void Seat::cancel_text() {
 }
 
 void Seat::release_grab() {
+    owner.trace(*this, "release_context");
     stop_repeat();
     clear_state_wait();
     Frontend::remove_source(focus_source); focus_source = 0;
@@ -334,6 +423,7 @@ void Seat::release_grab() {
     if (ack) { wl_callback_destroy(ack); ack = nullptr; }
     frame.reset(); outgoing.clear(); dirty = false;
     modifiers_known = false;
+    observed_text.clear(); expected_text.clear(); raw_baseline.clear(); raw_insertions.clear(); raw_states.clear();
     if (keyboard && virtual_ready) {
         const auto now = static_cast<std::uint32_t>(g_get_monotonic_time() / 1000);
         for (const auto code : emulated_down) zwp_virtual_keyboard_v1_key(keyboard, now, code, WL_KEYBOARD_KEY_STATE_RELEASED);
@@ -387,6 +477,7 @@ void Seat::initialize() {
             auto &self = *static_cast<Seat *>(data);
             const std::string_view surrounding(text ? text : "");
             self.pending_hash = std::hash<std::string_view>{}(surrounding);
+            self.pending_text.assign(surrounding.substr(0, max_text_bytes + 1));
             self.pending_cursor = cursor; self.pending_anchor = anchor;
             self.pending_digit = cursor > 0 && cursor <= surrounding.size() && surrounding[cursor - 1] >= '0' && surrounding[cursor - 1] <= '9';
             self.pending_surrounding = true;
@@ -407,8 +498,8 @@ void Seat::initialize() {
 
 void Seat::done() {
     ++serial;
+    owner.trace(*this, "state", pending_reset | (pending_active << 1) | (pending_external << 2) | (pending_surrounding << 3));
     const bool own_key_change = state_wait == StateWait::Key && pending_surrounding;
-    if (pending_surrounding) clear_state_wait();
     const bool was_private = private_input();
     hints = pending_hints;
     purpose = pending_purpose;
@@ -417,6 +508,9 @@ void Seat::done() {
         pending_hash != surrounding_hash || pending_cursor != surrounding_cursor || pending_anchor != surrounding_anchor);
     bool cleared = false;
     if (pending_reset || !pending_active || bypass()) {
+        ++owner.context_resets;
+        owner.context_canceled_commits += frame ? frame->records.size() : 0;
+        for (const auto &packet : outgoing) if (packet.kind == Packet::Kind::Commit) ++owner.context_canceled_commits;
         // Chromium suppresses non-key IM updates for 100 ms when resetting an
         // open composition. Keep new text queued through that interval instead
         // of losing it after a field switch. Raw keys still pass normally.
@@ -435,8 +529,31 @@ void Seat::done() {
     if (pending_surrounding) {
         surrounding_hash = pending_hash; surrounding_cursor = pending_cursor; surrounding_anchor = pending_anchor;
         have_surrounding = !private_input();
+        if (!private_input()) {
+            observed_text.assign(pending_text, pending_cursor, pending_anchor);
+            if (state_wait == StateWait::Key && !expected_text.matches(observed_text) && only_insertions && !rebased_insertions &&
+                observed_text.known && !observed_text.matches(raw_baseline) &&
+                observed_text.cursor == observed_text.anchor && observed_text.cursor >= first_insertion &&
+                std::string_view(observed_text.text).substr(observed_text.cursor - first_insertion, first_insertion) ==
+                    std::string_view(raw_insertions).substr(0, first_insertion)) {
+                // An application may clear its field without sending context
+                // until its first raw edit. Treat this report as at least one
+                // insertion, then replay the rest for acknowledgment matching.
+                // Coalesced reports overestimate remaining edits and fall back
+                // to the bounded wait, rather than acknowledging too early.
+                expected_text = observed_text;
+                expected_text.insert(std::string_view(raw_insertions).substr(first_insertion));
+                rebased_insertions = true;
+                raw_final_unique = true;
+            }
+            if (observed_text.known && (state_wait == StateWait::Commit ||
+                (raw_final_unique && expected_text.matches(observed_text)))) clear_state_wait();
+            if (state_wait == StateWait::None) expected_text = observed_text;
+        }
+        std::fill(pending_text.begin(), pending_text.end(), '\0'); pending_text.clear();
         pending_surrounding = false;
     }
+    if (private_input()) { observed_text.clear(); expected_text.clear(); raw_baseline.clear(); raw_insertions.clear(); raw_states.clear(); }
     active = pending_active;
     pending_reset = false;
     pending_external = false;
@@ -478,6 +595,7 @@ void Seat::done() {
 
 void Seat::publish(const KeyResult &result) {
     if (!active || !method || bypass()) return;
+    owner.trace(*this, "publish", static_cast<std::uint32_t>(result.committed.size()));
     if (!result.committed.empty()) {
         last_digit = result.committed.back() >= '0' && result.committed.back() <= '9';
         Packet packet{Packet::Kind::Commit};
@@ -501,13 +619,70 @@ void Seat::forward_key(std::uint32_t time, std::uint32_t code, std::uint32_t pre
     if (state && pressed == WL_KEYBOARD_KEY_STATE_PRESSED) {
         const auto symbol = xkb_state_key_get_one_sym(state, code + 8);
         const auto character = xkb_state_key_get_utf32(state, code + 8);
-        // These keys can change the application's text or selection. Native
-        // toolkits may defer key dispatch while processing IM callbacks eagerly.
+        // Only a boundary between raw editing and IM text needs an application
+        // acknowledgment. Raw keys remain ordered on the same output stream.
         packet.d = character >= 0x20 || symbol == XKB_KEY_BackSpace || symbol == XKB_KEY_Delete ||
             symbol == XKB_KEY_Left || symbol == XKB_KEY_Right || symbol == XKB_KEY_Up || symbol == XKB_KEY_Down ||
             symbol == XKB_KEY_Home || symbol == XKB_KEY_End || symbol == XKB_KEY_Return || symbol == XKB_KEY_Tab;
+        const auto modified = [&](const char *name) { return xkb_state_mod_name_is_active(state, name, XKB_STATE_MODS_EFFECTIVE) > 0; };
+        packet.extend = modified(XKB_MOD_NAME_SHIFT);
+        if (!modified(XKB_MOD_NAME_CTRL) && !modified(XKB_MOD_NAME_ALT) && !modified(XKB_MOD_NAME_LOGO)) {
+            if (character >= 0x20 && character != 0x7f) {
+                char value[16]{};
+                const auto size = xkb_state_key_get_utf8(state, code + 8, value, sizeof(value));
+                if (size > 0 && size < static_cast<int>(sizeof(value))) { packet.edit = Packet::Edit::Insert; packet.literal.assign(value, size); }
+            } else switch (symbol) {
+                case XKB_KEY_BackSpace: packet.edit = Packet::Edit::Backspace; break;
+                case XKB_KEY_Delete: packet.edit = Packet::Edit::Delete; break;
+                case XKB_KEY_Left: packet.edit = Packet::Edit::Left; break;
+                case XKB_KEY_Right: packet.edit = Packet::Edit::Right; break;
+                case XKB_KEY_Home: packet.edit = Packet::Edit::Home; break;
+                case XKB_KEY_End: packet.edit = Packet::Edit::End; break;
+                default: break;
+            }
+        }
     }
     enqueue(std::move(packet));
+}
+
+void Seat::predict_key(const Packet &packet) {
+    if (state_wait != StateWait::Key) {
+        raw_baseline = observed_text;
+        raw_insertions.clear(); first_insertion = 0;
+        only_insertions = !private_input(); rebased_insertions = false;
+        raw_states.clear();
+        if (expected_text.known) raw_states.emplace(std::hash<std::string_view>{}(expected_text.text), expected_text.cursor, expected_text.anchor);
+    }
+    if (only_insertions && packet.edit == Packet::Edit::Insert && raw_insertions.size() + packet.literal.size() <= max_text_bytes) {
+        if (raw_insertions.empty()) first_insertion = packet.literal.size();
+        raw_insertions += packet.literal;
+    } else { only_insertions = false; raw_insertions.clear(); }
+    auto &text = expected_text;
+    if (!text.known) return;
+    const auto first = std::min(text.cursor, text.anchor), last = std::max(text.cursor, text.anchor);
+    auto position = text.cursor;
+    switch (packet.edit) {
+        case Packet::Edit::Insert: text.insert(packet.literal); return;
+        case Packet::Edit::Backspace:
+            if (first == last) text.anchor = text.previous();
+            text.insert({}); return;
+        case Packet::Edit::Delete:
+            if (first == last) text.anchor = text.next();
+            text.insert({}); return;
+        case Packet::Edit::Left: position = !packet.extend && first != last ? first : text.previous(); break;
+        case Packet::Edit::Right: position = !packet.extend && first != last ? last : text.next(); break;
+        case Packet::Edit::Home: {
+            const auto newline = position ? text.text.rfind('\n', position - 1) : std::string::npos;
+            position = newline == std::string::npos ? 0 : newline + 1; break;
+        }
+        case Packet::Edit::End: {
+            const auto newline = text.text.find('\n', position);
+            position = newline == std::string::npos ? text.text.size() : newline; break;
+        }
+        case Packet::Edit::Unknown: text.clear(); return;
+    }
+    text.cursor = position;
+    if (!packet.extend) text.anchor = position;
 }
 
 void Seat::clear_state_wait() {
@@ -521,6 +696,8 @@ void Seat::await_application(StateWait kind) {
     state_timeout = g_timeout_add(100, +[](gpointer data) -> gboolean {
         auto &self = *static_cast<Seat *>(data);
         self.state_timeout = 0; self.state_wait = StateWait::None;
+        self.owner.trace(self, "state_timeout");
+        self.expected_text = self.observed_text;
         ++self.owner.state_timeouts;
         self.schedule_flush();
         return G_SOURCE_REMOVE;
@@ -541,7 +718,7 @@ void Seat::flush_packets() {
     if (ack || !active || bypass()) return;
     if (!frame) {
         while (!outgoing.empty() && outgoing.front().kind != Packet::Kind::Commit) {
-            if (outgoing.front().kind == Packet::Kind::Key && outgoing.front().d && state_wait != StateWait::None) {
+            if (outgoing.front().kind == Packet::Kind::Key && outgoing.front().d && state_wait == StateWait::Commit) {
                 owner.flush(); return;
             }
             auto packet = std::move(outgoing.front()); outgoing.pop_front();
@@ -557,7 +734,16 @@ void Seat::flush_packets() {
                         zwp_virtual_keyboard_v1_key(keyboard, packet.a, packet.b, packet.c);
                         if (packet.c == WL_KEYBOARD_KEY_STATE_PRESSED) emulated_down.insert(packet.b);
                         else emulated_down.erase(packet.b);
-                        if (packet.d) await_application(StateWait::Key);
+                        if (packet.d) {
+                            owner.trace(*this, "raw_edit", static_cast<std::uint32_t>(packet.edit));
+                            predict_key(packet);
+                            // An edit sequence can return to an earlier value
+                            // (e.g. Backspace then reinsertion). Such metadata
+                            // cannot prove that all queued edits were applied.
+                            raw_final_unique = expected_text.known && raw_states.size() < max_text_bytes &&
+                                raw_states.emplace(std::hash<std::string_view>{}(expected_text.text), expected_text.cursor, expected_text.anchor).second;
+                            await_application(StateWait::Key);
+                        }
                     }
                     break;
                 case Packet::Kind::Commit: break;
@@ -589,6 +775,7 @@ void Seat::flush_packets() {
         frame = std::move(next);
     }
     frame->serial = serial;
+    owner.trace(*this, "frame_send", static_cast<std::uint32_t>(frame->text.size()));
     if (!frame->text.empty()) zwp_input_method_v2_commit_string(method, frame->text.c_str());
     zwp_input_method_v2_set_preedit_string(method, frame->preedit.c_str(), frame->cursor, frame->cursor);
     zwp_input_method_v2_commit(method, frame->serial);
@@ -601,11 +788,15 @@ void Seat::flush_packets() {
         wl_callback_destroy(callback); self.ack = nullptr;
         if (!self.frame) return;
         if (self.frame->serial != self.serial) {
+            self.owner.trace(self, "frame_retry");
             ++self.owner.retries;
         } else {
+            self.owner.trace(self, "frame_accepted");
             self.owner.commits += self.frame->records.size();
             for (const auto &record : self.frame->records) self.owner.learn(record);
-            if (!self.frame->text.empty()) self.await_application(StateWait::Commit);
+            if (!self.frame->text.empty()) {
+                self.await_application(StateWait::Commit);
+            }
             self.frame.reset();
         }
         if (self.frame || self.dirty || !self.outgoing.empty()) self.schedule_flush();
@@ -821,12 +1012,16 @@ int Frontend::run() {
         if (result != 1) { std::cerr << "Cannot notify input service readiness\n"; return 1; }
     }
     g_main_loop_run(loop);
+    for (const auto &seat : seats) trace(*seat, "stopped");
+    if (trace_flow) dump_flow();
     while (!learning.empty()) {
         const auto entry = std::move(learning.front()); learning.pop_front();
         std::string error;
-        if (personal && !personal->record(entry.first, entry.second, error)) std::cerr << "Cannot save learning: " << error << '\n';
+        if (personal && !personal->record_many(entry.query, entry.text, entry.count, error)) std::cerr << "Cannot save learning: " << error << '\n';
     }
-    std::cerr << "Input service stopped: consumed=" << consumed << " forwarded=" << forwarded << " commits=" << commits << " serial_retries=" << retries << " state_timeouts=" << state_timeouts << '\n';
+    std::cerr << "Input service stopped: consumed=" << consumed << " forwarded=" << forwarded << " commits=" << commits << " serial_retries=" << retries << " state_timeouts=" << state_timeouts << " learning_dropped=" << learning_dropped
+              << " external_resets=" << external_resets << " canceled_commits=" << canceled_commits
+              << " context_resets=" << context_resets << " context_canceled_commits=" << context_canceled_commits << '\n';
     return exit_code;
 }
 

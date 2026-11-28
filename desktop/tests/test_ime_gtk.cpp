@@ -1,4 +1,5 @@
 #include "ime_editor_test_support.hpp"
+#include "ime/user_dictionary.hpp"
 
 using namespace spinel::ime::testing;
 
@@ -31,6 +32,14 @@ int main(int argc, char **argv) {
         std::cout << "PASS real GTK4 continuous 100-word input\n";
 
         request(socket, "clear"); pump(injector, 30);
+        std::string large;
+        for (int i = 0; i < 600; ++i) { injector.type("shurufa"); injector.tap(KEY_SPACE); large += "输入法"; }
+        injector.tap(KEY_BACKSPACE); injector.type("shurufa"); injector.tap(KEY_SPACE);
+        large.resize(large.size() - std::string("法").size()); large += "输入法";
+        expect(injector, socket, "text", large, "GTK multi-frame burst or subsequent editing lost text");
+        std::cout << "PASS real GTK4 burst beyond the protocol context limit and immediate editing\n";
+
+        request(socket, "clear"); pump(injector, 30);
         injector.toggle(); injector.type("abc");
         expect(injector, socket, "text", "abc", "GTK English passthrough failed");
         injector.toggle(); injector.type("shurufa"); injector.tap(KEY_SPACE);
@@ -55,6 +64,21 @@ int main(int argc, char **argv) {
         std::cout << "PASS real GTK4 rapid mode transitions\n";
 
         request(socket, "clear"); pump(injector, 30);
+        injector.toggle(); injector.type("abc");
+        injector.key(KEY_LEFTSHIFT, true); injector.tap(KEY_LEFT); injector.tap(KEY_LEFT); injector.key(KEY_LEFTSHIFT, false);
+        injector.type("x"); injector.toggle(); injector.type("shurufa"); injector.tap(KEY_SPACE);
+        expect(injector, socket, "text", "ax输入法", "GTK raw selection replacement crossed Chinese output");
+        std::cout << "PASS real GTK4 raw selection replacement and Chinese transition\n";
+
+        request(socket, "clear"); pump(injector, 30);
+        injector.toggle(); injector.type("ab");
+        expect(injector, socket, "text", "ab", "GTK did not receive baseline raw text");
+        injector.tap(KEY_BACKSPACE); injector.type("b"); injector.toggle();
+        injector.type("shurufa"); injector.tap(KEY_SPACE);
+        expect(injector, socket, "text", "ab输入法", "GTK state-restoring edits crossed Chinese output");
+        std::cout << "PASS real GTK4 state-restoring raw edits\n";
+
+        request(socket, "clear"); pump(injector, 30);
         injector.type("shu"); expect(injector, socket, "preedit", "shu", "GTK composition failed before focus change");
         request(socket, "focus2"); pump(injector, 30);
         injector.type("shurufa"); injector.tap(KEY_SPACE);
@@ -70,6 +94,12 @@ int main(int argc, char **argv) {
         const auto application_status = application.stop(0), service_status = service.stop();
         require(WIFEXITED(application_status) && WEXITSTATUS(application_status) == 0, "GTK probe did not exit cleanly");
         require(WIFEXITED(service_status) && WEXITSTATUS(service_status) == 0, "input service did not exit cleanly");
+        spinel::ime::UserDictionary learned;
+        require(learned.open(personal).ok, "cannot reopen GTK learning log");
+        const auto words = learned.lookup("shurufa");
+        require(words.size() == 1 && words[0].text == "输入法" && words[0].count == 709,
+                "GTK confirmed input was lost or duplicated in persistent learning");
+        require(learned.lookup("mimaceshi").empty(), "GTK password input entered personal learning data");
         std::cout << "Real GTK4 input integration tests passed\n";
         return 0;
     } catch (const std::exception &error) { std::cerr << "[FAIL] " << error.what() << '\n'; return 1; }

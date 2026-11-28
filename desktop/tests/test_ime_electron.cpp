@@ -40,6 +40,16 @@ void verify_editor(Injector &injector, const std::string &socket, const std::str
     require(request(socket, "leaked") == "0", "continuous Chinese input leaked raw Latin text");
     std::cout << "PASS " << name << " continuous 100-word input\n";
 
+    if (name == "plain") {
+        clear(injector, socket);
+        std::string large;
+        for (int i = 0; i < 600; ++i) { injector.type("shurufa"); injector.tap(KEY_SPACE); large += "输入法"; }
+        injector.tap(KEY_BACKSPACE); injector.type("shurufa"); injector.tap(KEY_SPACE);
+        large.resize(large.size() - std::string("法").size()); large += "输入法";
+        expect(injector, socket, "text", large, "Electron multi-frame burst or subsequent editing lost text");
+        std::cout << "PASS Electron burst beyond the protocol context limit and immediate editing\n";
+    }
+
     clear(injector, socket);
     injector.type("shurufa"); injector.tap(KEY_SPACE); injector.tap(KEY_BACKSPACE);
     injector.type("shurufa"); injector.tap(KEY_SPACE);
@@ -51,6 +61,34 @@ void verify_editor(Injector &injector, const std::string &socket, const std::str
     injector.type("shurufa"); injector.tap(KEY_SPACE);
     expect(injector, socket, "text", "abc输入法", "Electron rapid mode switch reordered text");
     std::cout << "PASS " << name << " rapid mode transitions\n";
+
+    clear(injector, socket);
+    injector.toggle();
+    const std::string english = "thequickbrownfoxjumpsoverthelazydog";
+    const auto start = Clock::now();
+    injector.type(english);
+    expect(injector, socket, "text", english, "Electron English burst did not arrive");
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
+    std::cout << "English burst latency " << name << ": " << elapsed << " ms\n";
+    require(elapsed < 500, "Electron English burst was serialized through per-key timeouts");
+    injector.toggle();
+    std::cout << "PASS " << name << " English burst latency\n";
+
+    clear(injector, socket);
+    injector.toggle(); injector.type("abc");
+    injector.key(KEY_LEFTSHIFT, true); injector.tap(KEY_LEFT); injector.tap(KEY_LEFT); injector.key(KEY_LEFTSHIFT, false);
+    injector.type("x"); injector.toggle();
+    injector.type("shurufa"); injector.tap(KEY_SPACE);
+    expect(injector, socket, "text", "ax输入法", "Electron raw selection replacement crossed Chinese output");
+    std::cout << "PASS " << name << " raw selection replacement and Chinese transition\n";
+
+    clear(injector, socket);
+    injector.toggle(); injector.type("ab");
+    expect(injector, socket, "text", "ab", "Electron did not receive baseline raw text");
+    injector.tap(KEY_BACKSPACE); injector.type("b"); injector.toggle();
+    injector.type("shurufa"); injector.tap(KEY_SPACE);
+    expect(injector, socket, "text", "ab输入法", "Electron state-restoring edits crossed Chinese output");
+    std::cout << "PASS " << name << " state-restoring raw edits\n";
 
     clear(injector, socket);
     injector.tap(KEY_3); injector.tap(KEY_DOT); injector.tap(KEY_1); injector.tap(KEY_4); injector.tap(KEY_COMMA);
@@ -102,7 +140,9 @@ int main(int argc, char **argv) {
         require(WIFEXITED(service_status) && WEXITSTATUS(service_status) == 0, "input service did not exit cleanly");
         spinel::ime::UserDictionary learned;
         require(learned.open(personal).ok, "cannot reopen Electron learning log");
-        require(!learned.lookup("shurufa").empty(), "Electron normal commits were not learned");
+        const auto words = learned.lookup("shurufa");
+        require(words.size() == 1 && words[0].text == "输入法" && words[0].count == 932,
+                "Electron confirmed input was lost or duplicated in persistent learning");
         require(learned.lookup("mimaceshi").empty(), "Electron password input entered personal learning data");
         std::cout << "Real Electron editor input integration tests passed\n";
         return 0;

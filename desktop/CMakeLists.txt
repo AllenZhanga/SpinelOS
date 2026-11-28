@@ -424,7 +424,7 @@ target_link_libraries(spinel-ime-gtk-probe PRIVATE PkgConfig::GTK4 PkgConfig::GI
 target_compile_options(spinel-ime-gtk-probe PRIVATE -Wall -Wextra)
 add_executable(spinel-ime-gtk-tests tests/test_ime_gtk.cpp "${VKEYBOARD_HDR}" "${VKEYBOARD_SRC}" "${VPOINTER_HDR}" "${VPOINTER_SRC}")
 target_include_directories(spinel-ime-gtk-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(spinel-ime-gtk-tests PRIVATE PkgConfig::WAYLAND_CLIENT PkgConfig::XKBCOMMON)
+target_link_libraries(spinel-ime-gtk-tests PRIVATE spinel-ime-core PkgConfig::WAYLAND_CLIENT PkgConfig::XKBCOMMON)
 target_compile_options(spinel-ime-gtk-tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
 
 add_executable(spinel-ime-electron-tests tests/test_ime_electron.cpp "${VKEYBOARD_HDR}" "${VKEYBOARD_SRC}" "${VPOINTER_HDR}" "${VPOINTER_SRC}")
@@ -432,6 +432,7 @@ target_include_directories(spinel-ime-electron-tests PRIVATE "${CMAKE_CURRENT_BI
 target_link_libraries(spinel-ime-electron-tests PRIVATE spinel-ime-core PkgConfig::WAYLAND_CLIENT PkgConfig::XKBCOMMON)
 target_compile_options(spinel-ime-electron-tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
 set(SPINEL_IME_ELECTRON_PROBE "" CACHE FILEPATH "Launcher produced by tests/prepare_ime_electron.py")
+set(SPINEL_IME_TEST_DICTIONARY "" CACHE FILEPATH "Optional full compiled dictionary for input integration regression")
 
 add_executable(spinel-ime-tests tests/test_ime.cpp)
 target_link_libraries(spinel-ime-tests PRIVATE spinel-ime-core)
@@ -467,6 +468,18 @@ if(LABWC_EXECUTABLE AND Python3_Interpreter_FOUND)
             --client "$<TARGET_FILE:spinel-ime-electron-tests>" --probe "${SPINEL_IME_ELECTRON_PROBE}"
             --compiler "$<TARGET_FILE:spinel-ime-query>" --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/ime_wayland_fixture.tsv")
         set_tests_properties(spinel_ime_electron PROPERTIES TIMEOUT 40)
+        if(SPINEL_IME_TEST_DICTIONARY)
+            if(NOT EXISTS "${SPINEL_IME_TEST_DICTIONARY}")
+                message(FATAL_ERROR "SPINEL_IME_TEST_DICTIONARY does not exist")
+            endif()
+            add_test(NAME spinel_ime_electron_dictionary COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_ime_wayland.py"
+                --labwc "${LABWC_EXECUTABLE}" --service "$<TARGET_FILE:spinel-ime>"
+                --client "$<TARGET_FILE:spinel-ime-electron-tests>" --probe "${SPINEL_IME_ELECTRON_PROBE}"
+                --compiler "$<TARGET_FILE:spinel-ime-query>" --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/ime_wayland_fixture.tsv"
+                --dictionary "${SPINEL_IME_TEST_DICTIONARY}")
+            set_tests_properties(spinel_ime_electron_dictionary PROPERTIES TIMEOUT 40)
+        endif()
     endif()
 endif()
 configure_file(../archiso/airootfs/usr/local/bin/spinel-wine spinel-wine COPYONLY)
