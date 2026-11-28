@@ -32,6 +32,7 @@ std::uint32_t narrow(std::size_t value) {
 struct MappedDictionary {
     const std::uint8_t *data = nullptr;
     std::size_t length = 0;
+    std::uint32_t initial_root = 0;
     std::array<std::uint32_t, 5> counts{};
     std::array<std::uint64_t, 6> offsets{};
     ~MappedDictionary() { if (data) munmap(const_cast<std::uint8_t *>(data), length); }
@@ -57,9 +58,23 @@ WordView Dictionary::word(std::size_t index) const {
 }
 
 bool Dictionary::save_binary(const std::filesystem::path &path, std::string &error) const {
-    if (mapping_) return atomic_write(path, {mapping_->data, mapping_->length}, error);
-    if (words_.empty() || nodes_.empty()) { error = "cannot write an empty dictionary"; return false; }
     try {
+        if (mapping_) {
+            if (mapping_->initial_root != 0) return atomic_write(path, {mapping_->data, mapping_->length}, error);
+            // Reindex legacy v1 data offline, without requiring its original TSV.
+            // Queries keep their small mapped working set; only compilation copies.
+            Dictionary upgraded;
+            upgraded.words_.reserve(size());
+            for (std::size_t i = 0; i < size(); ++i) {
+                const auto view = word(i);
+                upgraded.words_.push_back({std::string(view.text), std::string(view.pronunciation),
+                    std::string(view.letters), {view.boundaries.begin(), view.boundaries.end()}, view.frequency});
+            }
+            upgraded.word_count_ = size();
+            upgraded.build_index();
+            return upgraded.save_binary(path, error);
+        }
+        if (words_.empty() || nodes_.empty()) { error = "cannot write an empty dictionary"; return false; }
         std::array<Bytes, 6> sections;
         const auto append_string = [&](std::string_view value) {
             const auto offset = narrow(sections[5].size());
@@ -82,7 +97,7 @@ bool Dictionary::save_binary(const std::filesystem::path &path, std::string &err
         std::vector<std::size_t> kept;
         std::vector<std::uint32_t> remap(nodes_.size());
         for (std::size_t i = 0; i < nodes_.size(); ++i) {
-            if (i == 0 || nodes_[i].children.size() != 1 || !nodes_[i].words.empty() || !nodes_[i].completions.empty()) {
+            if (i <= 1 || nodes_[i].children.size() != 1 || !nodes_[i].words.empty() || !nodes_[i].completions.empty()) {
                 remap[i] = narrow(kept.size());
                 kept.push_back(i);
             }
@@ -113,7 +128,8 @@ bool Dictionary::save_binary(const std::filesystem::path &path, std::string &err
         }
         Bytes output(header_size);
         std::copy(magic.begin(), magic.end(), output.begin());
-        put32(output, 8, 1);
+        put32(output, 8, 2);
+        put32(output, 104, remap[1]);
         put32(output, 12, header_size);
         for (std::size_t i = 0; i < 5; ++i) {
             const std::array<std::size_t, 5> strides = {word_size, node_size, edge_size, 4, 4};
@@ -150,10 +166,14 @@ DictionaryLoadResult Dictionary::load_binary(const std::filesystem::path &path) 
     if (address == MAP_FAILED) return fail(std::strerror(map_error));
     mapping->data = static_cast<const std::uint8_t *>(address);
     const auto *data = mapping->data;
-    if (!std::equal(magic.begin(), magic.end(), data) || get32(data + 8) != 1 ||
+    if (!std::equal(magic.begin(), magic.end(), data) || (get32(data + 8) != 1 && get32(data + 8) != 2) ||
         get32(data + 12) != header_size || get64(data + 16) != mapping->length) return fail("unsupported dictionary header");
     for (std::size_t i = 0; i < mapping->counts.size(); ++i) mapping->counts[i] = get32(data + 24 + i * 4);
     if (mapping->counts[0] == 0 || mapping->counts[0] > 2000000 || mapping->counts[1] == 0) return fail("invalid dictionary counts");
+    if (get32(data + 8) == 2) {
+        mapping->initial_root = get32(data + 104);
+        if (mapping->initial_root == 0 || mapping->initial_root >= mapping->counts[1]) return fail("invalid initial index root");
+    }
     std::uint64_t expected = header_size;
     const std::array<std::size_t, 5> strides = {word_size, node_size, edge_size, 4, 4};
     for (std::size_t i = 0; i < mapping->offsets.size(); ++i) {
@@ -228,32 +248,35 @@ std::vector<DictionaryMatch> Dictionary::mapped_matches(const PinyinInput &input
     std::vector<DictionaryMatch> result;
     if (start >= input.letters.size()) return result;
     const auto &map = *mapping_;
-    std::size_t node = 0;
-    for (std::size_t pos = start; pos < input.letters.size();) {
-        const auto *parent = map.record(1, node, node_size);
-        std::optional<std::size_t> target;
-        std::size_t advance = 0;
-        for (std::size_t i = 0; i < get32(parent + 4); ++i) {
-            const auto *edge = map.record(2, get32(parent) + i, edge_size);
-            const auto label = map.string(get32(edge), get32(edge + 4));
-            if (std::string_view(input.letters).substr(pos).starts_with(label)) {
-                target = get32(edge + 8);
-                advance = label.size();
-                break;
+    for (const bool abbreviated : {false, true}) {
+        if (abbreviated && map.initial_root == 0) continue; // Legacy v1: full pinyin remains readable.
+        std::size_t node = abbreviated ? map.initial_root : 0;
+        for (std::size_t pos = start; pos < input.letters.size();) {
+            const auto *parent = map.record(1, node, node_size);
+            std::optional<std::size_t> target;
+            std::size_t advance = 0;
+            for (std::size_t i = 0; i < get32(parent + 4); ++i) {
+                const auto *edge = map.record(2, get32(parent) + i, edge_size);
+                const auto label = map.string(get32(edge), get32(edge + 4));
+                if (std::string_view(input.letters).substr(pos).starts_with(label)) {
+                    target = get32(edge + 8);
+                    advance = label.size();
+                    break;
+                }
             }
-        }
-        if (!target) break;
-        node = *target;
-        pos += advance;
-        const auto *entry = map.record(1, node, node_size);
-        for (std::size_t group : {1, 2}) {
-            if (group == 2 && pos != input.letters.size()) continue;
-            std::size_t accepted = 0;
-            for (std::size_t i = 0; i < get32(entry + group * 8 + 4); ++i) {
-                const auto index = get32(map.record(group + 2, get32(entry + group * 8) + i, 4));
-                if (matches_boundaries(word(index), input, start, pos)) {
-                    result.push_back({index, pos, group == 2});
-                    if (group == 2 && ++accepted == 128) break;
+            if (!target) break;
+            node = *target;
+            pos += advance;
+            const auto *entry = map.record(1, node, node_size);
+            for (std::size_t group : {1, 2}) {
+                if (group == 2 && (abbreviated || pos != input.letters.size())) continue;
+                std::size_t accepted = 0;
+                for (std::size_t i = 0; i < get32(entry + group * 8 + 4); ++i) {
+                    const auto index = get32(map.record(group + 2, get32(entry + group * 8) + i, 4));
+                    if (abbreviated || matches_boundaries(word(index), input, start, pos)) {
+                        result.push_back({index, pos, group == 2, abbreviated});
+                        if ((abbreviated || group == 2) && ++accepted == 128) break;
+                    }
                 }
             }
         }

@@ -78,7 +78,10 @@ struct TempHomeGuard {
         setenv("XDG_DATA_HOME", (tmp_dir / "data").c_str(), 1);
         setenv("XDG_CONFIG_HOME", (tmp_dir / "config").c_str(), 1);
         setenv("SPINEL_TEST_ISOLATED", "1", 1);
-        if (!preserve_test_bus) unsetenv("DBUS_SESSION_BUS_ADDRESS");
+        // An unset address is rediscovered from XDG_RUNTIME_DIR by desktop
+        // helpers. Use an explicit disconnected address so unit tests neither
+        // discover nor change a developer's real input service.
+        if (!preserve_test_bus) setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/dev/null", 1);
         unsetenv("WAYLAND_DISPLAY");
         unsetenv("DISPLAY");
         unsetenv("SPINEL_INPUT_BACKEND");

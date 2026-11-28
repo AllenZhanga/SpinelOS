@@ -256,7 +256,7 @@ std::optional<std::size_t> Dictionary::child(std::size_t node, char letter) cons
 }
 
 void Dictionary::build_index() {
-    nodes_.emplace_back();
+    nodes_.resize(2); // Full spelling root 0, multi-syllable initials root 1.
     for (std::size_t index = 0; index < words_.size(); ++index) {
         const auto &word = words_[index];
         total_frequency_ += word.frequency;
@@ -275,13 +275,30 @@ void Dictionary::build_index() {
             }
         }
         nodes_[node].words.push_back(index);
+        if (word.boundaries.size() < 2) continue;
+        node = 1;
+        std::size_t begin = 0;
+        for (const auto end : word.boundaries) {
+            const char initial = word.letters[begin];
+            auto next = child(node, initial);
+            if (!next) {
+                next = nodes_.size();
+                nodes_[node].children.emplace_back(initial, *next);
+                nodes_.emplace_back();
+            }
+            node = *next;
+            begin = end;
+        }
+        nodes_[node].words.push_back(index);
     }
     for (auto &node : nodes_) {
-        std::sort(node.completions.begin(), node.completions.end(), [&](std::size_t lhs, std::size_t rhs) {
+        const auto better_word = [&](std::size_t lhs, std::size_t rhs) {
             if (words_[lhs].frequency != words_[rhs].frequency) return words_[lhs].frequency > words_[rhs].frequency;
             if (words_[lhs].text != words_[rhs].text) return words_[lhs].text < words_[rhs].text;
             return words_[lhs].pronunciation < words_[rhs].pronunciation;
-        });
+        };
+        std::sort(node.words.begin(), node.words.end(), better_word);
+        std::sort(node.completions.begin(), node.completions.end(), better_word);
     }
 }
 
@@ -294,10 +311,30 @@ bool Dictionary::matches_boundaries(WordView word, const PinyinInput &input,
     return true;
 }
 
+// Initial spellings consume one input letter per syllable; explicit separators
+// therefore always fall on a syllable boundary. No one-letter aliases or final
+// initial completion: those would flood ordinary full-pinyin prefixes.
+void Dictionary::append_initial_matches(const PinyinInput &input, std::size_t start,
+                                        std::vector<DictionaryMatch> &result) const {
+    if (nodes_.size() < 2) return;
+    std::size_t node = 1;
+    for (std::size_t pos = start; pos < input.letters.size(); ++pos) {
+        const auto next = child(node, input.letters[pos]);
+        if (!next) break;
+        node = *next;
+        std::size_t accepted = 0;
+        for (const auto index : nodes_[node].words) {
+            result.push_back({index, pos + 1, false, true});
+            if (++accepted == 128) break;
+        }
+    }
+}
+
 std::vector<DictionaryMatch> Dictionary::matches(const PinyinInput &input, std::size_t start) const {
     if (mapping_) return mapped_matches(input, start);
     std::vector<DictionaryMatch> result;
     if (nodes_.empty() || start >= input.letters.size()) return result;
+    append_initial_matches(input, start, result);
     std::size_t node = 0;
     for (std::size_t pos = start; pos < input.letters.size(); ++pos) {
         const auto next = child(node, input.letters[pos]);

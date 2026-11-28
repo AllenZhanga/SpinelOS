@@ -7,6 +7,8 @@ Key composition_key(std::uint32_t symbol, std::uint32_t character, bool composin
     if ((character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') ||
         (character == '\'' && composing)) return Key::Character;
     if (character >= '0' && character <= '9') return Key::Digit;
+    if (composing && character == '-') return Key::PreviousPage;
+    if (composing && character == '=') return Key::NextPage;
     switch (symbol) {
         case XKB_KEY_BackSpace: return Key::Backspace;
         case XKB_KEY_Delete: return Key::Delete;

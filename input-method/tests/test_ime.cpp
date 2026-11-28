@@ -2,6 +2,7 @@
 #include "ime/storage.hpp"
 #include "ime/user_dictionary.hpp"
 #include "ime/preferences.hpp"
+#include "ime/input_rules.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -32,6 +33,8 @@ using namespace spinel::ime;
 
 Dictionary fixture() {
     std::istringstream input(
+        "你好\tni hao\t100000\n"
+        "中国\tzhong guo\t100000\n"
         "输入法\tshu ru fa\t100000\n"
         "输入\tshu ru\t90000\n"
         "输\tshu\t30000\n"
@@ -142,6 +145,31 @@ void test_decoder() {
     EXPECT(input_method[0].text == "输入法");
     EXPECT(!input_method[0].completion);
     EXPECT(decoder.decode("zhongwenshurufa")[0].text == "中文输入法");
+    for (const auto &[raw, expected] : std::vector<std::pair<std::string, std::string>>{
+             {"nh", "你好"}, {"n'h", "你好"}, {"srf", "输入法"}, {"zg", "中国"},
+             {"zwsrf", "中文输入法"}, {"srfnihao", "输入法你好"}}) {
+        const auto abbreviated = decoder.decode(raw);
+        EXPECT(!abbreviated.empty());
+        if (!abbreviated.empty()) {
+            EXPECT(abbreviated[0].text == expected);
+            EXPECT(abbreviated[0].consumed == raw.size());
+            EXPECT(!abbreviated[0].completion);
+        }
+    }
+    // Page shortcuts act only on an active composition; literal English and
+    // non-composing mathematical expressions must still reach the application.
+    Session pages(decoder, 3);
+    type(pages, "shi");
+    pages.handle(composition_key(0, '=', true));
+    EXPECT(pages.page() == 1);
+    pages.handle(composition_key(0, '-', true));
+    EXPECT(pages.page() == 0);
+    EXPECT(composition_key(0, '=', false) == Key::Other);
+    EXPECT(composition_key(0, '-', false) == Key::Other);
+    EXPECT(composition_key(0, '_', true) == Key::Other);
+    pages.handle(Key::Escape);
+    type(pages, "srf");
+    EXPECT(pages.handle(Key::Space).committed == "输入法");
     EXPECT(decoder.decode("SHUR UFA").empty());
     EXPECT(decoder.decode("SHU RU FA")[0].text == "输入法");
     EXPECT(decoder.decode("xian")[0].text == "先");
@@ -290,6 +318,20 @@ void test_segment_selection() {
         EXPECT(false);
         return KeyResult{};
     };
+    type(session, "s'r'fzzz");
+    EXPECT(select("输入法").committed.empty());
+    EXPECT(session.converted() == "输入法");
+    EXPECT(session.input() == "zzz");
+    session.handle(Key::Home);
+    session.handle(Key::Backspace);
+    EXPECT(session.converted().empty());
+    EXPECT(session.input() == "s'r'fzzz");
+    EXPECT(session.cursor() == 5);
+    session.handle(Key::Escape);
+    type(session, "srf");
+    const auto initials = session.handle(Key::Space);
+    EXPECT(initials.committed == "输入法");
+    EXPECT(initials.learning_query == "srf");
     type(session, "zhongwenshurufa");
     EXPECT(select("中文").committed.empty());
     EXPECT(session.converted() == "中文");
@@ -365,7 +407,7 @@ void test_binary_dictionary() {
     EXPECT(mapped.mapped());
     EXPECT(mapped.size() == original.size());
     EXPECT(mapped.total_frequency() == original.total_frequency());
-    for (const auto query : {"s", "sh", "shi", "shur", "shuruf", "shurufa", "zhongwenshurufa", "xi'an", "xian", "xi'", "shuruf'", "nv", "lve"}) {
+    for (const auto query : {"s", "sh", "shi", "shur", "shuruf", "shurufa", "nh", "n'h", "srf", "zg", "zwsrf", "srfnihao", "zhongwenshurufa", "xi'an", "xian", "xi'", "shuruf'", "nv", "lve"}) {
         const auto expected = Decoder(original).decode(query, max_candidates);
         const auto actual = Decoder(mapped).decode(query, max_candidates);
         EXPECT(actual.size() == expected.size());
@@ -391,7 +433,7 @@ void test_binary_dictionary() {
     auto bad = bytes;
     bad.back() ^= 1;
     reject(bad, false);
-    for (const auto offset : {8u, 12u, 16u, 24u, 48u, 56u, 64u, 96u}) {
+    for (const auto offset : {8u, 12u, 16u, 24u, 48u, 56u, 64u, 96u, 104u}) {
         bad = bytes;
         storage::put32(bad, offset, 0xffffffffu);
         reject(bad, false);
@@ -414,6 +456,19 @@ void test_binary_dictionary() {
     const auto words = storage::get64(bytes.data() + 80);
     storage::put32(bad, words, static_cast<std::uint32_t>(original.size()));
     reject(bad, true);
+
+    bad = bytes;
+    storage::put32(bad, 8, 1);
+    storage::put32(bad, 104, 0);
+    EXPECT(storage::atomic_write(path, bad, error));
+    Dictionary legacy;
+    EXPECT(legacy.load_binary(path).ok);
+    EXPECT(Decoder(legacy).decode("shurufa")[0].text == "输入法");
+    EXPECT(Decoder(legacy).decode("srf").empty());
+    EXPECT(legacy.save_binary(path, error));
+    Dictionary upgraded;
+    EXPECT(upgraded.load_binary(path).ok);
+    EXPECT(Decoder(upgraded).decode("srf")[0].text == "输入法");
 
     // Atomic replacement keeps already published mappings valid.
     const Dictionary retained = mapped;

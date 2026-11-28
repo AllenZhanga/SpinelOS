@@ -46,6 +46,7 @@ struct DictionaryMatch {
     std::size_t word_index;
     std::size_t end;
     bool completion;
+    bool abbreviated = false;
 };
 
 struct DictionaryLoadResult {
@@ -81,6 +82,8 @@ private:
     bool matches_boundaries(WordView word, const PinyinInput &input,
                             std::size_t start, std::size_t end) const;
     std::vector<DictionaryMatch> mapped_matches(const PinyinInput &input, std::size_t start) const;
+    void append_initial_matches(const PinyinInput &input, std::size_t start,
+                                std::vector<DictionaryMatch> &result) const;
 
     std::vector<Word> words_;
     std::vector<Node> nodes_;

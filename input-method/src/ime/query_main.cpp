@@ -17,6 +17,7 @@ int main(int argc, char **argv) {
         if (option == "--help") {
             std::cout << "Usage: spinel-ime-query (--dictionary TSV | --binary SPINDICT) --query PINYIN [--limit 1..32]\n"
                          "       spinel-ime-query --dictionary TSV --compile SPINDICT\n"
+                         "       spinel-ime-query --binary OLD_SPINDICT --compile NEW_SPINDICT\n"
                          "Dictionary rows contain word, spaced pinyin and optional integer frequency, separated by tabs.\n";
             return 0;
         }

@@ -16,6 +16,10 @@ bool better_candidate(const Candidate &lhs, const Candidate &rhs) {
 }
 
 void offer_candidate(std::vector<Candidate> &paths, Candidate candidate) {
+    // Ambiguous initials produce many low-score paths. A sorted full beam
+    // cannot improve with a candidate no better than its last entry, including
+    // any duplicate already in that beam. Avoid scanning all 64 texts for it.
+    if (paths.size() == beam_width && !better_candidate(candidate, paths.back())) return;
     auto duplicate = std::find_if(paths.begin(), paths.end(), [&](const Candidate &path) {
         return path.text == candidate.text;
     });
@@ -44,6 +48,7 @@ std::vector<Candidate> Decoder::decode(std::string_view raw, std::size_t limit) 
         for (const auto &match : matches) {
             const auto &word = dictionary_.word(match.word_index);
             double score = std::log(static_cast<double>(word.frequency) + 1.0) - log_mass;
+            if (match.abbreviated) score -= 2.0;
             if (match.completion) {
                 const auto missing_letters = word.letters.size() - (match.end - start);
                 score -= 2.0 + static_cast<double>(missing_letters) * 0.25;

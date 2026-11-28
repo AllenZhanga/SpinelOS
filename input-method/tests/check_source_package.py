@@ -37,9 +37,11 @@ with tempfile.TemporaryDirectory(prefix="spinel-ime-source-") as temporary:
     print("PASS standalone runtime has no GTK, Qt, WebKit, VTE or desktop-component dependency", flush=True)
     subprocess.run([str(service), "--version"], check=True)
     dictionary = prefix / "share/spinel-ime/system.spindict"
-    dictionary.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run([str(prefix / "bin/spinel-ime-query"), "--dictionary", str(source / "tests/data/ime_wayland_fixture.tsv"),
-                    "--compile", str(dictionary)], check=True)
+    assert dictionary.is_file(), "default package lacks its dictionary"
+    for spelling, expected in (("nh", "你好"), ("srf", "输入法"), ("zg", "中国")):
+        output = subprocess.check_output([str(prefix / "bin/spinel-ime-query"), "--binary", str(dictionary),
+                                          "--query", spelling], text=True)
+        assert expected in output, (spelling, output)
     env = os.environ.copy()
     for name in ("HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
         directory = root / name.lower()
@@ -64,6 +66,10 @@ with tempfile.TemporaryDirectory(prefix="spinel-ime-source-") as temporary:
                                  capture_output=True, text=True, timeout=10)
         assert started.returncode == 0 and "Spinel input service ready" in started.stderr, (started.stdout, started.stderr)
         print("PASS installed service starts with prefix-relative data, no session D-Bus and no Spinel desktop", flush=True)
+    personal = Path(env["XDG_DATA_HOME"]) / "spinel-ime/keep.txt"
+    personal.parent.mkdir(parents=True)
+    personal.write_text("unmanaged personal data")
     subprocess.run([cmake, "--build", str(build), "--target", "uninstall"], check=True)
-    assert not service.exists() and dictionary.is_file(), "uninstall removed external dictionary data or left the executable"
+    assert not service.exists() and not dictionary.exists(), "uninstall left managed runtime data"
+    assert personal.read_text() == "unmanaged personal data", "uninstall removed external personal data"
     print("PASS source archive builds, installs and uninstalls outside the repository", flush=True)

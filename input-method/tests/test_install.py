@@ -26,6 +26,15 @@ with tempfile.TemporaryDirectory(prefix="spinel-ime-install-") as temporary:
         assert (install_root / adapter).is_file(), ("adapter escaped installation prefix", adapter)
     # Resolve the installed data directory without connecting to any desktop.
     dictionary = stage / datadir.lstrip("/") / "spinel-ime/system.spindict"
+    if dictionary.is_file():
+        # Verify the real shipped data before substituting the small fixture.
+        for spelling, expected in (("nh", "你好"), ("srf", "输入法"), ("zg", "中国")):
+            output = subprocess.run([str(stage / bindir.lstrip("/") / "spinel-ime-query"),
+                                     "--binary", str(dictionary), "--query", spelling],
+                                    check=True, capture_output=True, text=True, timeout=5)
+            assert expected in output.stdout, (spelling, output.stdout)
+        sources = dictionary.parent / "sources/pinyin-simp"
+        assert all((sources / name).is_file() for name in ("LICENSE", "AUTHORS", "PROVENANCE.md", "pinyin_simp.dict.yaml"))
     dictionary.parent.mkdir(parents=True, exist_ok=True)
     query = stage / bindir.lstrip("/") / "spinel-ime-query"
     subprocess.run([str(query), "--dictionary", str(Path(__file__).parent / "data/ime_wayland_fixture.tsv"),

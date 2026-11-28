@@ -86,7 +86,7 @@ XIM 客户端通过 `XMODIFIERS=@im=spinel` 选择服务。协议本身缺少可
 
 ### Electron / Chromium
 
-已在隔离的本机 Electron 运行时中验证 Wayland 与 XWayland/GTK3 两条路径的 textarea、contenteditable 及受控编辑器。测试运行时与当前 Codex 的 Electron 可执行文件一致，但应用代码替换成自有测试编辑器，并使用宿主机图形库；**这不代替真实 Codex 界面及其 Ubuntu 应用环境的日用验收**。
+已在隔离的本机 Electron 运行时中验证 Wayland 与 XWayland/GTK3 两条路径的 textarea、contenteditable 及受控编辑器。测试运行时与当前 Codex 的 Electron 可执行文件一致，但应用代码替换成自有测试编辑器，并使用宿主机图形库；**这些测试不代替真实应用界面验收**。2026-11-28，用户确认本机 Codex 原生 Wayland 日用输入正常，也确认飞书完全退出并改用同一路径后能够输入中文；具体入口及覆盖边界见 [本机日用验收](DAILY_USE.md)。
 
 原生 Wayland 路径需要应用启用可用的文本输入支持，具体启动参数取决于其 Chromium/Electron 版本。XWayland 路径需要启用 XIM 的服务、可选 GTK3 模块与模块缓存，并对该应用设置：
 
@@ -125,3 +125,12 @@ SpinelOS 可以将本目录作为 CMake 子项目构建，并链接小型控制�
 `spinel-ime-ctl launch gtk-wayland|electron-wayland|electron-x11 -- PROGRAM [ARGS...]` 按参数数组启动程序，不执行 shell 拼接。Wayland 模式只影响所启动的进程，Electron 平台参数统一由启动器提供；不注入关闭沙箱或替换资料目录的参数。X11 模式要求服务启用 XIM，并提供目标应用环境中的 GTK3 缓存，可用 `--gtk-cache FILE` 显式选择。Qt 模块仍按上文要求单独配置，GTK/Electron 启动模式不代表对 Qt 的通用适配。
 
 `spinel-ime-try` 是 POSIX shell 前台试用工具，使用 `id`、`dirname`、`mktemp`、`sleep` 等常规 Unix 工具（Arch 中由 bash/coreutils 提供）。只有显式使用 `--from-fcitx` 时才需要当前系统的 `pgrep`、`fcitx5-remote` 和 `fcitx5` 来切换及恢复原后端；这些程序不参与自研引擎的输入转换。已有服务、无效词库和不满足协议要求时，不会先退出原后端。被 SIGKILL、系统断电或原后端自身启动失败时无法保证自动恢复，用户可以按原桌面方式重新启用旧后端。
+
+
+## 0.3.0 默认数据与简拼
+
+构建默认在本地编译随源码固定的 `pinyin-simp` 词库，使用自研 `spinel-ime-query`，无需联网、Rime 编译器或第三方输入引擎。Apache-2.0 许可、AUTHORS、原始词库和来源记录均随独立安装与 CPack/Arch 包分发。可显式关闭 `SPINEL_IME_DEFAULT_DICTIONARY`，不影响自定义词库。
+
+v2 编译文件增加独立的首字母 trie 根，复用已校验、可 mmap 的节点和词条区，不在每次输入时扫描词库或展开所有全拼／简拼组合。每个音节取一个字母，只对至少两个音节的词生成别名；每个简拼终端按词频和稳定顺序最多返回 128 个匹配，仍受解码 beam 64 和候选 32 上限限制。全拼与简拼的消费长度分开计算，保留分隔符和分段回退时的原始拼音。旧 v1 可继续查询全拼，通过 `--binary OLD --compile NEW` 离线重建为 v2 后才支持简拼。
+
+`-`／`=` 仅在中文组合中作为前／后页，沿用 PageUp／PageDown 的页边界行为。英文、空组合和应用的 Ctrl／Alt／Super 快捷键不会改成翻页。

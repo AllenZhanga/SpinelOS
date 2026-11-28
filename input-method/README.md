@@ -30,7 +30,9 @@ cmake --install build
 
 ## 准备词库
 
-基础软件包不附带未经确认授权的第三方词库。请自行取得有权使用的 UTF-8 词库；支持 `词条<TAB>空格分隔的拼音<TAB>整数词频` 的 TSV，以及符合这一列顺序的 Rime 文本词库。仅导入数据，不运行第三方输入引擎。
+默认软件包附带 65,125 条 `pinyin-simp` 词条（Apache-2.0），构建时由自研编译器预编译，安装后无需联网下载或手动导入。保留了上游原始数据、LICENSE、AUTHORS 与 [固定版本及 SHA-256](data/pinyin-simp/PROVENANCE.md)，安装在 `share/spinel-ime/sources/pinyin-simp/`。仅使用词库数据，不运行 Rime 或 Android 的输入程序。词汇覆盖属于基础规模，后续继续改进排序和覆盖。
+
+`SPINEL_IME_DEFAULT_DICTIONARY=OFF` 可构建不含词库的软件包。也可以替换成自己有权使用的 UTF-8 数据；支持 `词条<TAB>空格分隔的拼音<TAB>整数词频` 的 TSV，以及符合这一列顺序的 Rime 文本词库。仅导入数据，不运行第三方输入引擎。
 
 ```bash
 mkdir -p "${XDG_DATA_HOME:-$HOME/.local/share}/spinel-ime"
@@ -39,6 +41,14 @@ mkdir -p "${XDG_DATA_HOME:-$HOME/.local/share}/spinel-ime"
 ```
 
 请将 `/path/to/words.tsv` 替换为实际文件。重新分发词库前需随数据保留来源、版本、授权与要求的署名。测试目录内的人工小词库只用于回归，不代表日用词汇覆盖。
+
+0.3.0 编译词库格式为 v2，含独立的 mmap 简拼索引；查询不逐次遍历全词库。旧 v1 文件仍可读取全拼，但需要重新编译后才能使用简拼，不必重新取得原始 TSV：
+
+```bash
+spinel-ime-query --binary /path/to/old.spindict --compile /path/to/new.spindict
+```
+
+确认新词库查询正常后再替换自定义词库；操作不合并或修改个人学习日志。
 
 服务优先寻找 `$XDG_DATA_HOME/spinel-ime/system.spindict`，默认 `~/.local/share/spinel-ime/system.spindict`；然后寻找程序安装前缀下的 `share/spinel-ime/system.spindict`，最后查找构建时配置的数据目录。也可以显式传入 `--dictionary FILE.spindict`。
 
@@ -52,7 +62,7 @@ mkdir -p "${XDG_DATA_HOME:-$HOME/.local/share}/spinel-ime"
 
 每个 seat 同时只能由一个输入法注册占用。试用前需通过现有桌面的输入法管理方式退出原后端；本程序不会自动结束其他输入法、修改桌面身份或重写全局环境。已经启动的应用可能需要重新打开并使用其原生 Wayland 输入路径。以 `Ctrl+C` 结束前台服务，再按原方式启动此前的输入法。
 
-默认中文全拼，空格确认，数字选词，方向键编辑，Page Up/Down 翻页，Enter 提交原始输入，Esc 取消，Ctrl+空格切换中英文。默认也支持轻按 Shift 切换。
+默认中文全拼，支持多音节词的首字母简拼，例如 `nh` → 你好、`srf` → 输入法、`zg` 可选中国。歧义按词频和个人学习排序，`zg` 也可能优先显示“这个”。当前每个音节取一个字母（`zh/ch/sh` 取 `z/c/s`），不支持词内任意混合全拼与简拼。空格确认，数字选词，方向键编辑，Page Up/Down 或 `-`/`=` 翻页，Enter 提交原始输入，Esc 取消，Ctrl+空格切换中英文。默认也支持轻按 Shift 切换。没有组合或处于英文模式时，`-` 和 `=` 正常输入符号；Ctrl/Alt/Super 组合键仍交给应用。
 
 服务运行后，另一终端可以执行：
 
@@ -72,7 +82,7 @@ mkdir -p "${XDG_DATA_HOME:-$HOME/.local/share}/spinel-ime"
 
 ## 本机日用试用与恢复
 
-0.2.0 优先完善 labwc 上的原生 Wayland 日用路径。词库准备完成后，以桌面普通用户在终端运行：
+0.3.0 优先完善 labwc 上的原生 Wayland 日用路径。词库准备完成后，以桌面普通用户在终端运行：
 
 ```bash
 "$HOME/.local/bin/spinel-ime-try" --from-fcitx
@@ -127,7 +137,7 @@ cmake --build build --target package_source
 
 ```bash
 python3 tests/check_source_package.py \
-  --archive build/spinel-ime-0.2.0-Source.tar.gz --labwc /usr/bin/labwc
+  --archive build/spinel-ime-0.3.0-Source.tar.gz --labwc /usr/bin/labwc
 ```
 
 该检查在临时目录解包、构建及安装到含空格的前缀，检查基础服务未链接 GTK/Qt/WebKit/VTE，并在私有 headless 合成器中启动已安装服务；不访问真实桌面的输入会话。
@@ -136,10 +146,10 @@ Arch 构建机上可将上述本地源码包制作为原生开发预览包：
 
 ```bash
 python3 packaging/package_arch.py \
-  --archive build/spinel-ime-0.2.0-Source.tar.gz --output build/packages
+  --archive build/spinel-ime-0.3.0-Source.tar.gz --output build/packages
 ```
 
-此命令需要 `makepkg` 及配方列出的构建依赖，只生成包，不安装依赖、不安装软件，也不修改系统输入法。生成的 PKGBUILD 固定本次源码包的 SHA-256。包不附带第三方词库或可选 GTK/Qt 模块，仍需按本说明准备数据和应用接入。发行版的包管理器只负责文件安装，桌面协议要求保持不变。
+此命令需要 `makepkg` 及配方列出的构建依赖，只生成包，不安装依赖、不安装软件，也不修改系统输入法。生成的 PKGBUILD 固定本次源码包的 SHA-256。包默认包含上述授权词库及来源文件，不附带可选 GTK/Qt 模块，仍需按本说明配置应用接入。发行版的包管理器只负责文件安装，桌面协议要求保持不变。
 
 使用原构建目录卸载：
 
