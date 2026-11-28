@@ -898,7 +898,9 @@
     document.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") closeLaunchpadMenu(true);
     });
-    document.querySelector("#app-store .app-scroll")?.addEventListener("scroll", () => closeLaunchpadMenu());
+    document.querySelector("#app-store .app-scroll")?.addEventListener("scroll", () => {
+      if (launchpadMenuApp) closeLaunchpadMenu();
+    }, { passive: true });
     window.addEventListener("blur", () => closeLaunchpadMenu());
     window.__spinelLaunchpadFeedback = (ok, message) => showFeedback("launchpad-feedback", message, !ok);
   }

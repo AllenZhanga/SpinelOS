@@ -72,12 +72,26 @@ struct AppWindowSlotCtx {
 };
 
 std::string resolve_ui_uri(const std::string &page_query) {
-    const char *env_dir = std::getenv("SPINEL_UI_DIR");
-    fs::path base = env_dir ? fs::path(env_dir) : fs::path("/usr/share/spinel-shell/ui");
-    if (!fs::exists(base / "index.html")) {
-        base = fs::current_path() / "ui";
+    std::error_code ec;
+    if (const char *env_dir = std::getenv("SPINEL_UI_DIR"); env_dir && *env_dir) {
+        fs::path p(env_dir);
+        if (fs::exists(p / "index.html", ec)) {
+            return "file://" + fs::absolute(p / "index.html").string() + page_query;
+        }
     }
-    return "file://" + fs::absolute(base / "index.html").string() + page_query;
+    std::vector<fs::path> candidates;
+    if (fs::path exe = fs::read_symlink("/proc/self/exe", ec); !ec && !exe.empty()) {
+        candidates.push_back(exe.parent_path().parent_path() / "share/spinel-shell/ui");
+    }
+    candidates.emplace_back("/usr/local/share/spinel-shell/ui");
+    candidates.emplace_back("/usr/share/spinel-shell/ui");
+    candidates.push_back(fs::current_path() / "ui");
+    for (const fs::path &cand : candidates) {
+        if (fs::exists(cand / "index.html", ec)) {
+            return "file://" + fs::absolute(cand / "index.html").string() + page_query;
+        }
+    }
+    return "file://" + fs::absolute(fs::path("/usr/share/spinel-shell/ui/index.html")).string() + page_query;
 }
 
 void on_script_message(WebKitUserContentManager *, JSCValue *value, gpointer user_data);
