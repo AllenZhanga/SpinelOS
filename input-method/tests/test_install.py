@@ -6,7 +6,9 @@ import subprocess
 import sys
 import tempfile
 
-cmake, build, prefix, bindir, datadir = sys.argv[1:]
+cmake, build, prefix, bindir, datadir = sys.argv[1:6]
+adapters = [Path(path) for path in sys.argv[6:]]
+assert all(not path.is_absolute() and ".." not in path.parts for path in adapters), adapters
 build = Path(build)
 with tempfile.TemporaryDirectory(prefix="spinel-ime-install-") as temporary:
     stage = Path(temporary)
@@ -19,6 +21,8 @@ with tempfile.TemporaryDirectory(prefix="spinel-ime-install-") as temporary:
         subprocess.run([str(executable), "--help"], env=env, check=True, capture_output=True, timeout=5)
     assert (stage / datadir.lstrip("/") / "licenses/spinel-ime/LICENSE").is_file()
     assert (stage / datadir.lstrip("/") / "doc/spinel-ime/docs/RUNTIME.md").is_file()
+    for adapter in adapters:
+        assert (install_root / adapter).is_file(), ("adapter escaped installation prefix", adapter)
     # Resolve the installed data directory without connecting to any desktop.
     dictionary = stage / datadir.lstrip("/") / "spinel-ime/system.spindict"
     dictionary.parent.mkdir(parents=True, exist_ok=True)
@@ -44,6 +48,8 @@ with tempfile.TemporaryDirectory(prefix="spinel-ime-install-") as temporary:
     subprocess.run([cmake, "-P", str(build / "uninstall.cmake")], env=env, check=True, timeout=15)
     for name in ("spinel-ime", "spinel-ime-query", "spinel-ime-ctl"):
         assert not (stage / bindir.lstrip("/") / name).exists(), name
+    for adapter in adapters:
+        assert not (install_root / adapter).exists(), ("adapter survived uninstall", adapter)
     assert user_data.read_text() == "preserve unrelated files"
     assert override.read_bytes() == b"invalid user dictionary", "uninstall removed user data"
 print("Staged independent installation and uninstall passed; unrelated data preserved")

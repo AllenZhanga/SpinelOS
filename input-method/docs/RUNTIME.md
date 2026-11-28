@@ -70,13 +70,13 @@ gtk-query-immodules-3.0 "$HOME/.local/lib/spinel-ime/gtk3/im-spinel.so" \
   > "${XDG_DATA_HOME:-$HOME/.local/share}/spinel-ime/gtk3-immodules.cache"
 ```
 
-`gtk-query-immodules-3.0` 若不在 PATH，使用目标发行版提供的工具路径。上例使用独立缓存，保留系统的 XIM 传输模块，未修改系统 GTK 缓存。应用通过 `GTK_IM_MODULE_FILE` 指向生成文件，并设置 `GTK_IM_MODULE=spinel XMODIFIERS=@im=spinel`。服务使用 `spinel-ime --xim`；词库及其他输入法退出方式仍遵循主说明。不要将宿主机库路径直接复制进不同容器中的应用，其模块和传输库必须能在应用自己的运行环境加载。
+`gtk-query-immodules-3.0` 若不在 PATH，使用目标发行版提供的工具路径。上例使用独立缓存，保留系统的 XIM 传输模块，未修改系统 GTK 缓存。`SPINEL_IME_GTK3_MODULE_DIR` 必须是安装前缀内的相对目录；绝对路径与 `..` 会被拒绝，防止安装或打包越出前缀。应用通过 `GTK_IM_MODULE_FILE` 指向生成文件，并设置 `GTK_IM_MODULE=spinel XMODIFIERS=@im=spinel`。服务使用 `spinel-ime --xim`；词库及其他输入法退出方式仍遵循主说明。不要将宿主机库路径直接复制进不同容器中的应用，其模块和传输库必须能在应用自己的运行环境加载。
 
 ### Qt6
 
 `SPINEL_IME_BUILD_QT6=ON` 构建可选的原生 Wayland 输入模块，需要 Qt6 GuiPrivate 开发文件。模块使用 QPA 私有接口，**必须按目标应用实际使用的 Qt 版本重新构建**，不可把本机 Qt 6.12.1 的模块复制给另一 Qt ABI 的应用。
 
-默认安装到安装前缀的 `lib/qt6/plugins/platforminputcontexts`，实际相对库目录由 GNUInstallDirs 决定；`SPINEL_IME_QT6_PLUGIN_DIR` 可调整。自定义前缀需让 Qt 的插件搜索路径包含对应 `qt6/plugins` 目录。应用通过 `QT_IM_MODULE=spinel` 选择模块，当前只支持 Wayland；Qt5、Qt XCB 尚未完成。
+默认安装到安装前缀的 `lib/qt6/plugins/platforminputcontexts`，实际相对库目录由 GNUInstallDirs 决定；`SPINEL_IME_QT6_PLUGIN_DIR` 可调整，但必须使用安装前缀内的相对目录。自定义前缀需让 Qt 的插件搜索路径包含对应 `qt6/plugins` 目录。应用通过 `QT_IM_MODULE=spinel` 选择模块，当前只支持 Wayland；Qt5、Qt XCB 尚未完成。
 
 ### XIM / XWayland
 
