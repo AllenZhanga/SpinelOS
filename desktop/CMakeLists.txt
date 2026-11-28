@@ -359,6 +359,9 @@ target_compile_options(spinel-os-mcp PRIVATE
 
 add_library(spinel-ime-core STATIC
     src/ime/dictionary.cpp
+    src/ime/dictionary_binary.cpp
+    src/ime/storage.cpp
+    src/ime/user_dictionary.cpp
     src/ime/decoder.cpp
     src/ime/session.cpp
 )
@@ -369,6 +372,10 @@ target_compile_options(spinel-ime-core PRIVATE -Wall -Wextra)
 add_executable(spinel-ime-query src/ime/query_main.cpp)
 target_link_libraries(spinel-ime-query PRIVATE spinel-ime-core)
 target_compile_options(spinel-ime-query PRIVATE -Wall -Wextra)
+
+add_executable(spinel-ime-benchmark tests/ime_benchmark.cpp)
+target_link_libraries(spinel-ime-benchmark PRIVATE spinel-ime-core)
+target_compile_options(spinel-ime-benchmark PRIVATE -Wall -Wextra)
 
 add_executable(spinel-ime-tests tests/test_ime.cpp)
 target_link_libraries(spinel-ime-tests PRIVATE spinel-ime-core)

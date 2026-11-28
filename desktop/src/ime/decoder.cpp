@@ -1,4 +1,5 @@
 #include "decoder.hpp"
+#include "user_dictionary.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -51,12 +52,55 @@ std::vector<Candidate> Decoder::decode(std::string_view raw, std::size_t limit) 
             for (const auto &prefix : paths[start]) {
                 if (prefix.text.size() + word.text.size() > max_output_bytes) continue;
                 offer_candidate(paths[match.end],
-                                {prefix.text + word.text, prefix.score + score, match.completion});
+                                {prefix.text + std::string(word.text), prefix.score + score, match.completion});
             }
         }
     }
     auto result = std::move(paths.back());
+    if (user_) {
+        for (const auto &learned : user_->lookup(raw)) {
+            const double bonus = 8.0 * std::log1p(static_cast<double>(learned.count));
+            const auto existing = std::find_if(result.begin(), result.end(), [&](const Candidate &candidate) {
+                return candidate.text == learned.text;
+            });
+            if (existing != result.end()) existing->score += bonus;
+            else result.push_back({learned.text, -6.0 + bonus, false});
+        }
+        std::sort(result.begin(), result.end(), better_candidate);
+    }
     if (result.size() > limit) result.resize(limit);
+    for (auto &candidate : result) candidate.consumed = raw.size();
+    return result;
+}
+
+std::vector<Candidate> Decoder::candidates(std::string_view raw, std::size_t limit) const {
+    limit = std::min(limit, max_candidates);
+    auto result = decode(raw, limit);
+    const auto input = parse_pinyin_input(raw);
+    if (!input || limit == 0) return result;
+    std::vector<Candidate> prefixes;
+    for (const auto &match : dictionary_.matches(*input, 0)) {
+        if (match.completion || match.end == input->letters.size()) continue;
+        const auto word = dictionary_.word(match.word_index);
+        std::size_t consumed = 0, letters = 0;
+        while (consumed < raw.size() && letters < match.end) {
+            if (raw[consumed] != ' ' && raw[consumed] != '\'') ++letters;
+            ++consumed;
+        }
+        while (consumed < raw.size() && (raw[consumed] == ' ' || raw[consumed] == '\'')) ++consumed;
+        const auto duplicate = std::find_if(prefixes.begin(), prefixes.end(), [&](const Candidate &candidate) {
+            return candidate.text == word.text && candidate.consumed == consumed;
+        });
+        if (duplicate == prefixes.end()) prefixes.push_back({std::string(word.text), static_cast<double>(word.frequency), false, consumed});
+    }
+    std::sort(prefixes.begin(), prefixes.end(), [](const Candidate &a, const Candidate &b) {
+        if (a.consumed != b.consumed) return a.consumed > b.consumed;
+        return better_candidate(a, b);
+    });
+    const auto reserve = result.empty() ? limit : std::min({prefixes.size(), std::size_t{8}, limit / 3});
+    if (result.size() > limit - reserve) result.resize(limit - reserve);
+    const auto available = std::min(prefixes.size(), limit - result.size());
+    result.insert(result.end(), prefixes.begin(), prefixes.begin() + available);
     return result;
 }
 

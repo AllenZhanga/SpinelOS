@@ -116,7 +116,8 @@ bool parse_pronunciation(std::string_view raw, Word &word) {
         if (!word.pronunciation.empty()) word.pronunciation += ' ';
         word.pronunciation += syllable;
         word.letters += syllable;
-        word.boundaries.push_back(word.letters.size());
+        if (word.letters.size() > max_input_bytes) return false;
+        word.boundaries.push_back(static_cast<std::uint8_t>(word.letters.size()));
         if (end == std::string::npos) break;
         start = normalized.find_first_not_of(" '\t", end);
         if (start == std::string::npos) break;
@@ -125,6 +126,8 @@ bool parse_pronunciation(std::string_view raw, Word &word) {
 }
 
 }  // namespace
+
+bool valid_dictionary_text(std::string_view text) { return valid_utf8_word(text); }
 
 std::optional<PinyinInput> parse_pinyin_input(std::string_view raw) {
     if (raw.empty() || raw.size() > max_input_bytes) return std::nullopt;
@@ -146,6 +149,11 @@ std::optional<PinyinInput> parse_pinyin_input(std::string_view raw) {
 }
 
 DictionaryLoadResult Dictionary::load(std::istream &input) {
+    std::istream *streams[] = {&input};
+    return load(streams);
+}
+
+DictionaryLoadResult Dictionary::load(std::span<std::istream *const> inputs) {
     Dictionary next;
     DictionaryLoadResult result;
     std::unordered_map<std::string, std::size_t> duplicates;
@@ -158,73 +166,82 @@ DictionaryLoadResult Dictionary::load(std::istream &input) {
         return result;
     };
     std::string line;
-    for (;;) {
-        line.clear();
-        char value = 0;
-        while (input.get(value)) {
-            if (value == '\n') break;
-            if (line.size() == 16384) {
-                ++line_number;
-                return fail("dictionary line exceeds 16384 bytes");
+    for (std::size_t source = 0; source < inputs.size(); ++source) {
+        result.error_source = source;
+        if (!inputs[source]) return fail("missing dictionary input stream");
+        auto &input = *inputs[source];
+        metadata = false;
+        saw_data = false;
+        line_number = 0;
+        for (;;) {
+            line.clear();
+            char value = 0;
+            while (input.get(value)) {
+                if (value == '\n') break;
+                if (line.size() == 16384) {
+                    ++line_number;
+                    return fail("dictionary line exceeds 16384 bytes");
+                }
+                line += value;
             }
-            line += value;
-        }
-        if (!input && line.empty()) break;
-        ++line_number;
-        std::string_view text(line);
-        if (line_number == 1 && text.starts_with("\xef\xbb\xbf")) text.remove_prefix(3);
-        text = trim(text);
-        if (text.empty() || text.front() == '#') continue;
-        if (!saw_data && text == "---" && !metadata) {
-            metadata = true;
-            continue;
-        }
-        if (metadata) {
-            if (text == "...") metadata = false;
-            continue;
-        }
-        saw_data = true;
-        const auto first_tab = text.find('\t');
-        if (first_tab == std::string_view::npos) return fail("expected word, pinyin and optional frequency separated by tabs");
-        const auto second_tab = text.find('\t', first_tab + 1);
-        if (second_tab != std::string_view::npos && text.find('\t', second_tab + 1) != std::string_view::npos) {
-            return fail("dictionary row has more than three columns");
-        }
-        Word word;
-        word.text = trim(text.substr(0, first_tab));
-        if (!valid_utf8_word(word.text)) return fail("word is empty, too long or contains invalid UTF-8/control characters");
-        const auto pronunciation = trim(text.substr(first_tab + 1, second_tab - first_tab - 1));
-        if (!parse_pronunciation(pronunciation, word)) return fail("invalid or unsupported pinyin syllable");
-        if (second_tab != std::string_view::npos) {
-            const auto weight = trim(text.substr(second_tab + 1));
-            if (!weight.empty()) {
-                const auto parsed = std::from_chars(weight.data(), weight.data() + weight.size(), word.frequency);
-                if (parsed.ec != std::errc{} || parsed.ptr != weight.data() + weight.size()) {
-                    return fail("frequency must be an unsigned 32-bit integer");
+            if (!input && line.empty()) break;
+            ++line_number;
+            std::string_view text(line);
+            if (line_number == 1 && text.starts_with("\xef\xbb\xbf")) text.remove_prefix(3);
+            text = trim(text);
+            if (text.empty() || text.front() == '#') continue;
+            if (!saw_data && text == "---" && !metadata) {
+                metadata = true;
+                continue;
+            }
+            if (metadata) {
+                if (text == "...") metadata = false;
+                continue;
+            }
+            saw_data = true;
+            const auto first_tab = text.find('\t');
+            if (first_tab == std::string_view::npos) return fail("expected word, pinyin and optional frequency separated by tabs");
+            const auto second_tab = text.find('\t', first_tab + 1);
+            if (second_tab != std::string_view::npos && text.find('\t', second_tab + 1) != std::string_view::npos) {
+                return fail("dictionary row has more than three columns");
+            }
+            Word word;
+            word.text = trim(text.substr(0, first_tab));
+            if (!valid_utf8_word(word.text)) return fail("word is empty, too long or contains invalid UTF-8/control characters");
+            const auto pronunciation = trim(text.substr(first_tab + 1, second_tab - first_tab - 1));
+            if (!parse_pronunciation(pronunciation, word)) return fail("invalid or unsupported pinyin syllable");
+            if (second_tab != std::string_view::npos) {
+                const auto weight = trim(text.substr(second_tab + 1));
+                if (!weight.empty()) {
+                    const auto parsed = std::from_chars(weight.data(), weight.data() + weight.size(), word.frequency);
+                    if (parsed.ec != std::errc{} || parsed.ptr != weight.data() + weight.size()) {
+                        return fail("frequency must be an unsigned 32-bit integer");
+                    }
                 }
             }
+            const std::string key = word.text + '\t' + word.pronunciation;
+            const auto existing = duplicates.find(key);
+            if (existing != duplicates.end()) {
+                auto &frequency = next.words_[existing->second].frequency;
+                const auto sum = static_cast<std::uint64_t>(frequency) + word.frequency;
+                frequency = static_cast<std::uint32_t>(std::min(sum, static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max())));
+                ++result.duplicates;
+            } else {
+                if (next.words_.size() >= 2000000) return fail("dictionary exceeds two million entries");
+                duplicates.emplace(key, next.words_.size());
+                next.words_.push_back(std::move(word));
+            }
         }
-        const std::string key = word.text + '\t' + word.pronunciation;
-        const auto existing = duplicates.find(key);
-        if (existing != duplicates.end()) {
-            auto &frequency = next.words_[existing->second].frequency;
-            const auto sum = static_cast<std::uint64_t>(frequency) + word.frequency;
-            frequency = static_cast<std::uint32_t>(std::min(sum, static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max())));
-            ++result.duplicates;
-        } else {
-            if (next.words_.size() >= 2000000) return fail("dictionary exceeds two million entries");
-            duplicates.emplace(key, next.words_.size());
-            next.words_.push_back(std::move(word));
-        }
+        if (input.bad()) return fail("failed to read dictionary");
+        if (metadata) return fail("unterminated dictionary metadata header");
     }
-    if (input.bad()) return fail("failed to read dictionary");
-    if (metadata) return fail("unterminated dictionary metadata header");
     if (next.words_.empty()) return fail("dictionary contains no entries");
     // The duplicate table is only needed during import. Reuse its allocations
     // while building the larger query index instead of retaining both tables.
     duplicates.clear();
     duplicates.rehash(0);
     next.build_index();
+    next.word_count_ = next.words_.size();
     result.entries = next.words_.size();
     result.ok = true;
     *this = std::move(next);
@@ -243,7 +260,7 @@ void Dictionary::build_index() {
     for (std::size_t index = 0; index < words_.size(); ++index) {
         const auto &word = words_[index];
         total_frequency_ += word.frequency;
-        const auto last_syllable_start = word.boundaries.size() > 1 ? word.boundaries[word.boundaries.size() - 2] : 0;
+        const std::size_t last_syllable_start = word.boundaries.size() > 1 ? word.boundaries[word.boundaries.size() - 2] : 0;
         std::size_t node = 0;
         for (std::size_t offset = 0; offset < word.letters.size(); ++offset) {
             auto next = child(node, word.letters[offset]);
@@ -268,7 +285,7 @@ void Dictionary::build_index() {
     }
 }
 
-bool Dictionary::matches_boundaries(const Word &word, const PinyinInput &input,
+bool Dictionary::matches_boundaries(WordView word, const PinyinInput &input,
                                      std::size_t start, std::size_t end) const {
     for (const auto boundary : input.boundaries) {
         if (boundary > start && boundary <= end &&
@@ -278,6 +295,7 @@ bool Dictionary::matches_boundaries(const Word &word, const PinyinInput &input,
 }
 
 std::vector<DictionaryMatch> Dictionary::matches(const PinyinInput &input, std::size_t start) const {
+    if (mapping_) return mapped_matches(input, start);
     std::vector<DictionaryMatch> result;
     if (nodes_.empty() || start >= input.letters.size()) return result;
     std::size_t node = 0;
@@ -286,12 +304,12 @@ std::vector<DictionaryMatch> Dictionary::matches(const PinyinInput &input, std::
         if (!next) return result;
         node = *next;
         for (const auto index : nodes_[node].words) {
-            if (matches_boundaries(words_[index], input, start, pos + 1)) result.push_back({index, pos + 1, false});
+            if (matches_boundaries(word(index), input, start, pos + 1)) result.push_back({index, pos + 1, false});
         }
         if (pos + 1 == input.letters.size()) {
             std::size_t completions = 0;
             for (const auto index : nodes_[node].completions) {
-                if (matches_boundaries(words_[index], input, start, pos + 1)) {
+                if (matches_boundaries(word(index), input, start, pos + 1)) {
                     result.push_back({index, pos + 1, true});
                     if (++completions == 128) break;
                 }

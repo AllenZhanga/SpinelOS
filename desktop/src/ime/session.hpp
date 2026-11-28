@@ -17,6 +17,7 @@ struct KeyResult {
     bool consumed = false;
     std::string committed;
     bool rejected = false;
+    std::string learning_query{};
 };
 
 class Session {
@@ -27,8 +28,11 @@ public:
     void focus_out();
 
     bool chinese() const { return chinese_; }
-    bool composing() const { return !input_.empty(); }
+    bool composing() const { return !input_.empty() || !segments_.empty(); }
     const std::string &input() const { return input_; }
+    const std::string &converted() const { return converted_; }
+    std::string raw_input() const;
+    std::string preedit() const { return converted_ + input_; }
     std::size_t cursor() const { return cursor_; }
     std::size_t selected() const { return selected_; }
     std::size_t page() const { return selected_ / page_size_; }
@@ -40,6 +44,8 @@ private:
     void refresh();
     void clear();
     KeyResult commit(std::string text);
+    KeyResult select(std::size_t index);
+    void unselect();
 
     const Decoder &decoder_;
     std::size_t page_size_;
@@ -49,6 +55,9 @@ private:
     std::uint64_t revision_ = 0;
     bool chinese_ = true;
     std::vector<Candidate> candidates_;
+    struct Segment { std::string text, raw; };
+    std::vector<Segment> segments_;
+    std::string converted_;
 };
 
 }  // namespace spinel::ime

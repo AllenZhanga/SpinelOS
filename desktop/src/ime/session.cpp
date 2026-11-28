@@ -15,6 +15,8 @@ void Session::clear() {
     cursor_ = 0;
     selected_ = 0;
     candidates_.clear();
+    segments_.clear();
+    converted_.clear();
     ++revision_;
 }
 
@@ -23,7 +25,7 @@ void Session::focus_out() {
 }
 
 void Session::refresh() {
-    candidates_ = decoder_.decode(input_, max_candidates);
+    candidates_ = decoder_.candidates(input_, max_candidates);
     selected_ = 0;
     ++revision_;
 }
@@ -36,7 +38,40 @@ KeyResult Session::commit(std::string text) {
 KeyResult Session::set_chinese(bool enabled) {
     if (enabled == chinese_) return {};
     chinese_ = enabled;
-    auto result = commit(input_);
+    auto result = commit(raw_input());
+    return result;
+}
+
+std::string Session::raw_input() const {
+    std::string result;
+    for (const auto &segment : segments_) result += segment.raw;
+    return result + input_;
+}
+
+void Session::unselect() {
+    if (segments_.empty()) return;
+    auto segment = std::move(segments_.back());
+    segments_.pop_back();
+    converted_.resize(converted_.size() - segment.text.size());
+    input_.insert(0, segment.raw);
+    cursor_ = segment.raw.size();
+    refresh();
+}
+
+KeyResult Session::select(std::size_t index) {
+    const auto candidate = candidates_.at(index);
+    if (candidate.consumed == 0 || candidate.consumed > input_.size()) return {true, {}, true};
+    if (candidate.consumed < input_.size()) {
+        segments_.push_back({candidate.text, input_.substr(0, candidate.consumed)});
+        converted_ += candidate.text;
+        input_.erase(0, candidate.consumed);
+        cursor_ = input_.size();
+        refresh();
+        return {true, {}, false};
+    }
+    const auto query = raw_input();
+    auto result = commit(converted_ + candidate.text);
+    result.learning_query = query;
     return result;
 }
 
@@ -51,7 +86,7 @@ KeyResult Session::handle(Key key, char character) {
     if (key == Key::Character) {
         const bool letter = (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z');
         if (!letter && character != '\'') return {};
-        if (input_.size() >= max_input_bytes) return {true, {}, true};
+        if (raw_input().size() >= max_input_bytes) return {true, {}, true};
         std::string next = input_;
         next.insert(cursor_, 1, character);
         if (!parse_pinyin_input(next)) return {true, {}, true};
@@ -66,7 +101,7 @@ KeyResult Session::handle(Key key, char character) {
             if (cursor_ > 0) {
                 input_.erase(--cursor_, 1);
                 refresh();
-            }
+            } else unselect();
             break;
         case Key::Delete:
             if (cursor_ < input_.size()) {
@@ -76,6 +111,7 @@ KeyResult Session::handle(Key key, char character) {
             break;
         case Key::Left:
             if (cursor_ > 0) --cursor_;
+            else unselect();
             break;
         case Key::Right:
             if (cursor_ < input_.size()) ++cursor_;
@@ -102,12 +138,12 @@ KeyResult Session::handle(Key key, char character) {
             if (character < '1' || character > '9') return {true, {}, true};
             const auto index = static_cast<std::size_t>(character - '1');
             if (index >= candidate_page().size()) return {true, {}, true};
-            return commit(candidates_[page() * page_size_ + index].text);
+            return select(page() * page_size_ + index);
         }
         case Key::Space:
-            return commit(candidates_.empty() ? input_ : candidates_[selected_].text);
+            return candidates_.empty() ? commit(converted_ + input_) : select(selected_);
         case Key::Enter:
-            return commit(input_);
+            return commit(raw_input());
         case Key::Escape:
             clear();
             break;

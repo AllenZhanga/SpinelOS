@@ -1,13 +1,19 @@
 #include "ime/session.hpp"
+#include "ime/storage.hpp"
+#include "ime/user_dictionary.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <fstream>
 #include <limits>
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
+#include <unistd.h>
 
 namespace {
 
@@ -112,6 +118,18 @@ void test_dictionary_import() {
     EXPECT(dictionary.load(rare).ok);
     EXPECT(Decoder(dictionary).decode("cei")[0].text == "𤭢");
     EXPECT(Decoder(dictionary).decode("nia")[0].text == "𲰹");
+
+    std::istringstream first("---\nname: first\n...\n输入法\tshu ru fa\t10\n");
+    std::istringstream second("---\nname: second\n...\n输入法\tshu ru fa\t20\n是\tshi\t5\n");
+    std::istream *sources[] = {&first, &second};
+    const auto combined = dictionary.load(sources);
+    EXPECT(combined.ok && combined.entries == 2 && combined.duplicates == 1);
+    EXPECT(dictionary.word(0).frequency == 30);
+    std::istringstream good("词\tci\t1\n"), broken("bad\n");
+    std::istream *failed_sources[] = {&good, &broken};
+    const auto failed = dictionary.load(failed_sources);
+    EXPECT(!failed.ok && failed.error_source == 1 && failed.error_line == 1);
+    EXPECT(dictionary.size() == 2);
 }
 
 void test_decoder() {
@@ -253,9 +271,244 @@ void test_input_sequences() {
         session.handle(key, character);
         EXPECT(session.cursor() <= session.input().size());
         EXPECT(session.input().size() <= max_input_bytes);
+        EXPECT(session.raw_input().size() <= max_input_bytes);
         EXPECT(session.candidates().size() <= max_candidates);
         EXPECT(session.candidates().empty() || session.selected() < session.candidates().size());
     }
+}
+
+void test_segment_selection() {
+    const auto dictionary = fixture();
+    const Decoder decoder(dictionary);
+    Session session(decoder);
+    const auto select = [&](std::string_view text) {
+        for (std::size_t i = 0; i < session.candidates().size(); ++i) {
+            if (session.candidates()[session.selected()].text == text) return session.handle(Key::Space);
+            session.handle(Key::NextCandidate);
+        }
+        EXPECT(false);
+        return KeyResult{};
+    };
+    type(session, "zhongwenshurufa");
+    EXPECT(select("中文").committed.empty());
+    EXPECT(session.converted() == "中文");
+    EXPECT(session.input() == "shurufa");
+    EXPECT(session.raw_input() == "zhongwenshurufa");
+    EXPECT(session.preedit() == "中文shurufa");
+    session.handle(Key::Home);
+    session.handle(Key::Backspace);
+    EXPECT(session.converted().empty());
+    EXPECT(session.input() == "zhongwenshurufa");
+    EXPECT(session.cursor() == 8);
+    select("中文");
+    EXPECT(select("输入").committed.empty());
+    EXPECT(session.converted() == "中文输入");
+    EXPECT(session.input() == "fa");
+    const auto committed = select("法");
+    EXPECT(committed.committed == "中文输入法");
+    EXPECT(committed.learning_query == "zhongwenshurufa");
+    EXPECT(!session.composing());
+    type(session, "zhongwenshurufa");
+    select("中文");
+    const auto raw = session.handle(Key::Enter);
+    EXPECT(raw.committed == "zhongwenshurufa");
+    EXPECT(raw.learning_query.empty());
+    type(session, "shurufazzz");
+    select("输入法");
+    EXPECT(session.preedit() == "输入法zzz");
+    EXPECT(session.set_chinese(false).committed == "shurufazzz");
+    session.set_chinese(true);
+    type(session, "shurufa" + std::string(max_input_bytes - 7, 'z'));
+    select("输入法");
+    EXPECT(session.handle(Key::Character, 'z').rejected);
+    EXPECT(session.raw_input().size() == max_input_bytes);
+    session.handle(Key::Escape);
+    EXPECT(session.preedit().empty());
+}
+
+void test_binary_dictionary() {
+    char name[] = "/tmp/spinel-ime-storage.XXXXXX";
+    const auto directory = mkdtemp(name);
+    EXPECT(directory != nullptr);
+    if (!directory) return;
+    const auto path = std::filesystem::path(directory) / "system.spindict";
+    const auto original = fixture();
+    std::string error;
+    EXPECT(original.save_binary(path, error));
+    Dictionary mapped;
+    EXPECT(mapped.load_binary(path).ok);
+    EXPECT(mapped.mapped());
+    EXPECT(mapped.size() == original.size());
+    EXPECT(mapped.total_frequency() == original.total_frequency());
+    for (const auto query : {"s", "sh", "shi", "shur", "shuruf", "shurufa", "zhongwenshurufa", "xi'an", "xian", "xi'", "shuruf'", "nv", "lve"}) {
+        const auto expected = Decoder(original).decode(query, max_candidates);
+        const auto actual = Decoder(mapped).decode(query, max_candidates);
+        EXPECT(actual.size() == expected.size());
+        for (std::size_t i = 0; i < std::min(actual.size(), expected.size()); ++i) {
+            EXPECT(actual[i].text == expected[i].text);
+            EXPECT(actual[i].score == expected[i].score);
+            EXPECT(actual[i].completion == expected[i].completion);
+        }
+    }
+    std::ifstream input(path, std::ios::binary);
+    const storage::Bytes bytes{std::istreambuf_iterator<char>(input), {}};
+    const auto reject = [&](storage::Bytes corrupted, bool checksum) {
+        if (checksum && corrupted.size() >= 128) {
+            storage::put32(corrupted, 44, storage::crc32(std::span(corrupted).subspan(128)));
+        }
+        EXPECT(storage::atomic_write(path, corrupted, error));
+        EXPECT(!mapped.load_binary(path).ok);
+        EXPECT(mapped.size() == original.size());
+        EXPECT(Decoder(mapped).decode("shurufa")[0].text == "输入法");
+    };
+    reject({}, false);
+    reject(storage::Bytes(bytes.begin(), bytes.begin() + 127), false);
+    auto bad = bytes;
+    bad.back() ^= 1;
+    reject(bad, false);
+    for (const auto offset : {8u, 12u, 16u, 24u, 48u, 56u, 64u, 96u}) {
+        bad = bytes;
+        storage::put32(bad, offset, 0xffffffffu);
+        reject(bad, false);
+    }
+    bad = bytes;
+    storage::put32(bad, 128 + 28, 0); // Empty boundary vector.
+    reject(bad, true);
+    bad = bytes;
+    storage::put32(bad, 128, 0xffffffffu); // Text outside the string section.
+    reject(bad, true);
+    bad = bytes;
+    const auto blob = storage::get64(bytes.data() + 96);
+    bad[blob + storage::get32(bytes.data() + 128)] = 0xff;
+    reject(bad, true);
+    bad = bytes;
+    const auto edges = storage::get64(bytes.data() + 72);
+    storage::put32(bad, edges + 8, 0); // A cycle back to the root.
+    reject(bad, true);
+    bad = bytes;
+    const auto words = storage::get64(bytes.data() + 80);
+    storage::put32(bad, words, static_cast<std::uint32_t>(original.size()));
+    reject(bad, true);
+
+    // Atomic replacement keeps already published mappings valid.
+    const Dictionary retained = mapped;
+    std::atomic<bool> query_ok{true};
+    std::vector<std::jthread> readers;
+    for (int reader = 0; reader < 4; ++reader) {
+        readers.emplace_back([retained, &query_ok] {
+            const Decoder decoder(retained);
+            for (int i = 0; i < 2000; ++i) {
+                const auto candidates = decoder.decode("zhongwenshurufa");
+                if (candidates.empty() || candidates[0].text != "中文输入法") query_ok = false;
+            }
+        });
+    }
+    Dictionary replacement;
+    std::istringstream changed("新词\tshu ru fa\t1\n");
+    EXPECT(replacement.load(changed).ok);
+    EXPECT(replacement.save_binary(path, error));
+    EXPECT(mapped.load_binary(path).ok);
+    EXPECT(Decoder(mapped).decode("shurufa")[0].text == "新词");
+    EXPECT(Decoder(retained).decode("shurufa")[0].text == "输入法");
+    readers.clear();
+    EXPECT(query_ok.load());
+    const std::string crc_fixture = "123456789";
+    EXPECT(storage::crc32({reinterpret_cast<const std::uint8_t *>(crc_fixture.data()), crc_fixture.size()}) == 0xcbf43926u);
+    std::error_code ignored;
+    std::filesystem::remove_all(directory, ignored);
+}
+
+void test_user_dictionary() {
+    char name[] = "/tmp/spinel-ime-learning.XXXXXX";
+    const auto directory = mkdtemp(name);
+    EXPECT(directory != nullptr);
+    if (!directory) return;
+    const auto path = std::filesystem::path(directory) / "personal.log";
+    const auto system = fixture();
+    std::string error;
+    {
+        UserDictionary user;
+        EXPECT(user.open(path).ok);
+        UserDictionary contender;
+        EXPECT(!contender.open(path).ok);
+        EXPECT(Decoder(system, &user).decode("shi")[0].text == "是");
+        EXPECT(user.record("SHI", "时", error));
+        EXPECT(Decoder(system, &user).decode("shi")[0].text == "时");
+        EXPECT(user.lookup("shi")[0].count == 1);
+        EXPECT(user.record("shi", "时", error));
+        EXPECT(user.undo("shi", "时", error));
+        EXPECT(user.lookup("shi")[0].count == 1);
+        EXPECT(user.undo("shi", "时", error));
+        EXPECT(user.lookup("shi").empty());
+        EXPECT(!user.undo("shi", "时", error));
+        EXPECT(Decoder(system, &user).decode("shi")[0].text == "是");
+        EXPECT(user.record("zi ding yi", "自定义", error));
+        EXPECT(user.lookup("zi'ding'yi")[0].text == "自定义");
+        EXPECT(user.lookup("zidingyi").empty());
+        EXPECT(user.record("zidingyi", "自定义", error));
+        EXPECT(Decoder(system, &user).decode("zidingyi")[0].text == "自定义");
+        EXPECT(!user.record("", "时", error));
+        EXPECT(!user.record("shi", "\xff", error));
+        EXPECT(user.record("shi", "事", error));
+        EXPECT(user.compact(error));
+    }
+    {
+        UserDictionary user;
+        const auto loaded = user.open(path);
+        EXPECT(loaded.ok && !loaded.recovered_tail);
+        EXPECT(user.size() == 3);
+        EXPECT(Decoder(system, &user).decode("shi")[0].text == "事");
+        EXPECT(user.record("shi", "事", error));
+    }
+    const auto intact_size = std::filesystem::file_size(path);
+    {
+        std::ofstream append(path, std::ios::binary | std::ios::app);
+        append << "truncated record";
+    }
+    {
+        UserDictionary user;
+        const auto loaded = user.open(path);
+        EXPECT(loaded.ok && loaded.recovered_tail);
+        EXPECT(user.lookup("shi")[0].count == 2);
+        EXPECT(std::filesystem::file_size(path) == intact_size);
+        EXPECT(std::filesystem::exists(path.string() + ".recovered"));
+        EXPECT(user.record("shi", "事", error));
+    }
+    // Corrupt the final record while retaining all prior complete learning.
+    {
+        std::fstream data(path, std::ios::in | std::ios::out | std::ios::binary);
+        data.seekp(-1, std::ios::end);
+        data.put('\xff');
+    }
+    {
+        UserDictionary user;
+        const auto loaded = user.open(path);
+        EXPECT(loaded.ok && loaded.recovered_tail);
+        EXPECT(user.lookup("shi")[0].count == 2);
+        // Simulate a failed save without applying the in-memory update.
+        std::filesystem::rename(path, path.string() + ".saved");
+        std::filesystem::create_directory(path);
+        EXPECT(!user.record("shi", "事", error));
+        EXPECT(user.lookup("shi")[0].count == 2);
+        std::filesystem::remove(path);
+        std::filesystem::rename(path.string() + ".saved", path);
+        std::filesystem::copy_file(path, path.string() + ".external");
+        std::filesystem::rename(path, path.string() + ".saved");
+        std::filesystem::rename(path.string() + ".external", path);
+        EXPECT(!user.record("shi", "事", error));
+        EXPECT(user.lookup("shi")[0].count == 2);
+        std::filesystem::remove(path);
+        std::filesystem::rename(path.string() + ".saved", path);
+        EXPECT(user.clear(error));
+        EXPECT(user.size() == 0);
+    }
+    {
+        UserDictionary user;
+        EXPECT(user.open(path).ok);
+        EXPECT(user.size() == 0);
+    }
+    std::error_code ignored;
+    std::filesystem::remove_all(directory, ignored);
 }
 
 }  // namespace
@@ -265,6 +518,9 @@ int main() {
     test_decoder();
     test_session();
     test_input_sequences();
+    test_segment_selection();
+    test_binary_dictionary();
+    test_user_dictionary();
     if (failures) {
         std::cerr << failures << " input method assertion(s) failed\n";
         return 1;

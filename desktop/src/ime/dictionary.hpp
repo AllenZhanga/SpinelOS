@@ -3,7 +3,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <istream>
+#include <filesystem>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -20,14 +23,23 @@ struct PinyinInput {
 };
 
 std::optional<PinyinInput> parse_pinyin_input(std::string_view input);
+bool valid_dictionary_text(std::string_view text);
 
 struct Word {
     std::string text;
     std::string pronunciation;
     std::string letters;
-    std::vector<std::size_t> boundaries;
+    std::vector<std::uint8_t> boundaries;
     std::uint32_t frequency = 1;
 };
+
+struct WordView {
+    std::string_view text, pronunciation, letters;
+    std::span<const std::uint8_t> boundaries;
+    std::uint32_t frequency;
+};
+
+struct MappedDictionary;
 
 struct DictionaryMatch {
     std::size_t word_index;
@@ -40,15 +52,20 @@ struct DictionaryLoadResult {
     std::size_t entries = 0;
     std::size_t duplicates = 0;
     std::size_t error_line = 0;
+    std::size_t error_source = 0;
     std::string error;
 };
 
 class Dictionary {
 public:
     DictionaryLoadResult load(std::istream &input);
-    std::size_t size() const { return words_.size(); }
+    DictionaryLoadResult load(std::span<std::istream *const> inputs);
+    DictionaryLoadResult load_binary(const std::filesystem::path &path);
+    bool save_binary(const std::filesystem::path &path, std::string &error) const;
+    bool mapped() const { return static_cast<bool>(mapping_); }
+    std::size_t size() const { return word_count_; }
     std::uint64_t total_frequency() const { return total_frequency_; }
-    const Word &word(std::size_t index) const { return words_.at(index); }
+    WordView word(std::size_t index) const;
     std::vector<DictionaryMatch> matches(const PinyinInput &input, std::size_t start) const;
 
 private:
@@ -60,12 +77,15 @@ private:
 
     void build_index();
     std::optional<std::size_t> child(std::size_t node, char letter) const;
-    bool matches_boundaries(const Word &word, const PinyinInput &input,
+    bool matches_boundaries(WordView word, const PinyinInput &input,
                             std::size_t start, std::size_t end) const;
+    std::vector<DictionaryMatch> mapped_matches(const PinyinInput &input, std::size_t start) const;
 
     std::vector<Word> words_;
     std::vector<Node> nodes_;
     std::uint64_t total_frequency_ = 0;
+    std::size_t word_count_ = 0;
+    std::shared_ptr<const MappedDictionary> mapping_;
 };
 
 }  // namespace spinel::ime
