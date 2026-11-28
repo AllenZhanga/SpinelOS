@@ -120,10 +120,8 @@ WebKitWebView *create_configured_webview(AppState *state) {
     webkit_settings_set_allow_file_access_from_file_urls(settings, TRUE);
 
     const char *wlr_renderer = std::getenv("WLR_RENDERER");
-    const char *no_dmabuf = std::getenv("WEBKIT_DISABLE_DMABUF_RENDERER");
     bool sw_mode = collect_telemetry().low_fx ||
-                   (wlr_renderer && std::string(wlr_renderer) == "pixman") ||
-                   (no_dmabuf && std::string(no_dmabuf) == "1");
+                   (wlr_renderer && std::string(wlr_renderer) == "pixman");
     webkit_settings_set_hardware_acceleration_policy(
         settings,
         sw_mode ? WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER
@@ -700,9 +698,15 @@ int main(int argc, char **argv) {
     const char *wlr = std::getenv("WLR_RENDERER");
     bool is_pixman = (wlr && std::string(wlr) == "pixman");
 #if !SPINEL_HAS_WEBKIT
-    // Native GTK4/Cairo shell avoids Mesa/LLVMpipe/GL shader bloat entirely
+    // Native GTK4/Cairo shell avoids Mesa/LLVMpipe/GL shader bloat for layer-shell surfaces,
+    // without leaking GSK_RENDERER=cairo into child GPU-accelerated apps (WebUI, Files, games).
+    const char *prev_gsk = std::getenv("GSK_RENDERER");
+    const bool had_gsk = (prev_gsk && *prev_gsk);
     setenv("GSK_RENDERER", "cairo", 0);
-    (void)is_pixman;
+    gtk_init();
+    if (!had_gsk && !is_pixman && !collect_telemetry().low_fx) {
+        unsetenv("GSK_RENDERER");
+    }
 #else
     if (is_pixman) {
         setenv("GSK_RENDERER", "cairo", 0);
@@ -713,6 +717,11 @@ int main(int argc, char **argv) {
         setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", 0);
         setenv("WEBKIT_DISABLE_COMPOSITING_MODE", "1", 0);
         setenv("LIBGL_ALWAYS_SOFTWARE", "1", 0);
+    } else {
+        const char *cur_gsk = std::getenv("GSK_RENDERER");
+        if (cur_gsk && std::string(cur_gsk) == "cairo") {
+            unsetenv("GSK_RENDERER");
+        }
     }
 #endif
 

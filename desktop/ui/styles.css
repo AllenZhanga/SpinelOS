@@ -917,9 +917,18 @@ body.low-fx .lg-orb {
   min-height: 0;
   padding: 20px 24px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  contain: layout style;
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+
+/* Inner window panels sit on opaque --win-bg, so backdrop-filter blur adds pure CPU cost with no visual gain. */
+.app-window .glass:not(.ctx-menu) {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--card-bg);
 }
 
 .win-toolbar {
@@ -1868,6 +1877,7 @@ body.low-fx .lg-orb {
 
 .launchpad-card {
   position: relative;
+  contain: layout style paint;
 }
 
 .launchpad-item {
@@ -2010,6 +2020,7 @@ body.low-fx .lg-orb {
   justify-content: space-between;
   gap: 12px;
   background: var(--card-bg);
+  contain: layout style paint;
 }
 
 .store-card-head {
