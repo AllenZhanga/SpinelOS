@@ -330,6 +330,19 @@ void test_trash_restore() {
 }
 
 void test_theme_and_wallpaper() {
+    g_autoptr(GSettingsSchema) schema = g_settings_schema_source_lookup(
+        g_settings_schema_source_get_default(), "org.gnome.desktop.wm.preferences", TRUE);
+    EXPECT(schema != nullptr);
+    if (schema) {
+        g_autoptr(GSettings) settings = g_settings_new_full(schema, nullptr, nullptr);
+        EXPECT(g_settings_set_string(settings, "button-layout", "appmenu:close"));
+        sync_labwc_window_theme(true);
+        g_autofree char *light_layout = g_settings_get_string(settings, "button-layout");
+        EXPECT(g_strcmp0(light_layout, "close,minimize,maximize:") == 0);
+        sync_labwc_window_theme(false);
+        g_autofree char *dark_layout = g_settings_get_string(settings, "button-layout");
+        EXPECT(g_strcmp0(dark_layout, "close,minimize,maximize:") == 0);
+    }
     auto themes = list_available_themes();
     EXPECT(themes.size() >= 4);
     EXPECT(get_active_theme_id() == "tahoe-light");

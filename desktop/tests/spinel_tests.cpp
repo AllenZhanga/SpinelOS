@@ -39,6 +39,8 @@ struct TempHomeGuard {
     bool had_display = false;
     std::string old_input_backend;
     bool had_input_backend = false;
+    std::string old_settings_backend;
+    bool had_settings_backend = false;
     fs::path tmp_dir;
 
     explicit TempHomeGuard(bool preserve_test_bus = false) {
@@ -70,6 +72,9 @@ struct TempHomeGuard {
         if (const char *backend = std::getenv("SPINEL_INPUT_BACKEND")) {
             had_input_backend = true; old_input_backend = backend;
         }
+        if (const char *backend = std::getenv("GSETTINGS_BACKEND")) {
+            had_settings_backend = true; old_settings_backend = backend;
+        }
         tmp_dir = fs::temp_directory_path() / ("spinel-test-" + std::to_string(::getpid()));
         std::error_code ec;
         fs::remove_all(tmp_dir, ec);
@@ -78,6 +83,8 @@ struct TempHomeGuard {
         setenv("XDG_DATA_HOME", (tmp_dir / "data").c_str(), 1);
         setenv("XDG_CONFIG_HOME", (tmp_dir / "config").c_str(), 1);
         setenv("SPINEL_TEST_ISOLATED", "1", 1);
+        // Theme tests must never write to the developer's real desktop settings.
+        setenv("GSETTINGS_BACKEND", "memory", 1);
         // An unset address is rediscovered from XDG_RUNTIME_DIR by desktop
         // helpers. Use an explicit disconnected address so unit tests neither
         // discover nor change a developer's real input service.
@@ -105,6 +112,8 @@ struct TempHomeGuard {
         else unsetenv("DISPLAY");
         if (had_input_backend) setenv("SPINEL_INPUT_BACKEND", old_input_backend.c_str(), 1);
         else unsetenv("SPINEL_INPUT_BACKEND");
+        if (had_settings_backend) setenv("GSETTINGS_BACKEND", old_settings_backend.c_str(), 1);
+        else unsetenv("GSETTINGS_BACKEND");
         unsetenv("SPINEL_TEST_ISOLATED");
         std::error_code ec;
         fs::remove_all(tmp_dir, ec);

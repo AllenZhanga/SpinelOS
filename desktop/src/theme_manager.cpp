@@ -308,6 +308,21 @@ ThemeSpec get_active_theme() {
 }
 
 void sync_labwc_window_theme(bool is_light) {
+    // Chromium/GTK client decorations read GNOME settings because SpinelOS
+    // advertises GNOME compatibility. Keep them aligned with labwc's three
+    // leading buttons instead of GNOME's default close-only layout.
+    if (auto *source = g_settings_schema_source_get_default()) {
+        g_autoptr(GSettingsSchema) schema = g_settings_schema_source_lookup(
+            source, "org.gnome.desktop.wm.preferences", TRUE);
+        if (schema && g_settings_schema_has_key(schema, "button-layout")) {
+            g_autoptr(GSettings) settings = g_settings_new_full(schema, nullptr, nullptr);
+            g_autofree char *layout = g_settings_get_string(settings, "button-layout");
+            if (g_strcmp0(layout, "close,minimize,maximize:") != 0 &&
+                !g_settings_set_string(settings, "button-layout", "close,minimize,maximize:")) {
+                append_app_log("[Theme] Could not synchronize client window buttons");
+            }
+        }
+    }
     write_labwc_rc(is_light, load_shortcuts_config());
 }
 
