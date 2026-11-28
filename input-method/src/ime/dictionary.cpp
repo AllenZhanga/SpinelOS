@@ -334,6 +334,14 @@ std::vector<DictionaryMatch> Dictionary::matches(const PinyinInput &input, std::
     std::vector<DictionaryMatch> result;
     if (nodes_.empty() || start >= input.letters.size()) return result;
     append_initial_matches(input, start, result);
+    detail::append_spelling_aliases(input, start, result,
+        [&](std::size_t node, const auto &visit) {
+            for (const auto &[letter, target] : nodes_[node].children) visit(std::string_view(&letter, 1), target);
+        }, [&](std::size_t node, bool completion, const auto &visit) {
+            for (const auto index : completion ? nodes_[node].completions : nodes_[node].words) if (!visit(index)) break;
+        }, [&](std::size_t index, std::size_t end) {
+            return matches_boundaries(word(index), input, start, end) && detail::valid_spelling_alias(word(index), input, start, end);
+        });
     std::size_t node = 0;
     for (std::size_t pos = start; pos < input.letters.size(); ++pos) {
         const auto next = child(node, input.letters[pos]);

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, session, protocol } = require('electron');
+const { app, BrowserWindow, Menu, session, protocol, clipboard } = require('electron');
 const net = require('node:net');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -35,6 +35,11 @@ app.whenReady().then(async () => {
       connection.removeAllListeners('data');
       const command = input.split('\n')[0];
       try {
+        if (command === 'clipboard') {
+          clipboard.writeText('粘贴🙂');
+          connection.end('OK\n');
+          return;
+        }
         if (command === 'quit') {
           connection.end('OK\n', () => app.quit());
           return;

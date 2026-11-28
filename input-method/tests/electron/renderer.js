@@ -1,14 +1,21 @@
 'use strict';
-const fields = ['plain', 'rich', 'controlled', 'password'].map(id => document.getElementById(id));
+const fields = ['plain', 'rich', 'controlled', 'password', 'bounded'].map(id => document.getElementById(id));
 const compositions = new Map(fields.map(field => [field, '']));
 const events = [];
-let active = fields[0], controlledValue = '';
+let active = fields[0], controlledValue = '', pasteDelay = 0;
 const value = field => field.isContentEditable ? field.textContent : field.value;
 function setValue(field, text) {
   if (field.isContentEditable) field.textContent = text;
   else field.value = text;
 }
 for (const field of fields) {
+  field.addEventListener('paste', event => {
+    if (!pasteDelay) return;
+    event.preventDefault();
+    const text = event.clipboardData.getData('text/plain'), delay = pasteDelay;
+    pasteDelay = 0;
+    setTimeout(() => document.execCommand('insertText', false, text), delay);
+  });
   for (const type of ['compositionstart', 'compositionupdate', 'compositionend', 'beforeinput', 'input', 'keydown', 'keyup', 'focus', 'blur']) {
     field.addEventListener(type, event => {
       if (type === 'compositionstart' || type === 'compositionupdate') compositions.set(field, event.data || '');
@@ -24,6 +31,26 @@ fields[2].addEventListener('input', event => {
   queueMicrotask(() => { fields[2].value = controlledValue; });
 });
 window.probe = command => {
+  if (command === 'full') {
+    setValue(active, 'x'); active.setSelectionRange(1, 1); return 'OK';
+  }
+  if (command === 'paste-delay') { pasteDelay = 180; return 'OK'; }
+  if (command === 'seed') {
+    setValue(active, 'A🙂B');
+    if (active === fields[2]) controlledValue = 'A🙂B';
+    return 'OK';
+  }
+  const selection = /^select:(\d+):(\d+)$/.exec(command);
+  if (selection) {
+    const start = Number(selection[1]), end = Number(selection[2]);
+    if (end > value(active).length || start > end) return 'ERROR';
+    if (active.isContentEditable) {
+      const range = document.createRange();
+      range.setStart(active.firstChild, start); range.setEnd(active.firstChild, end);
+      window.getSelection().removeAllRanges(); window.getSelection().addRange(range);
+    } else active.setSelectionRange(start, end);
+    return 'OK';
+  }
   if (command.startsWith('field:')) {
     const field = fields.find(field => field.id === command.slice(6));
     if (!field) return 'ERROR';

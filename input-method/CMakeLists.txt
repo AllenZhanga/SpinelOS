@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(spinel-ime VERSION 0.4.1 LANGUAGES C CXX)
+project(spinel-ime VERSION 0.4.2 LANGUAGES C CXX)
 
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     message(FATAL_ERROR "Spinel Input Method currently supports Linux only")

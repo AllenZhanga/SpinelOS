@@ -15,6 +15,7 @@ struct Candidate {
     double score = 0;
     bool completion = false;
     std::size_t consumed = 0;
+    bool abbreviated = false; // Default ranking tier; explicit personal choices override it.
 };
 
 class Decoder {

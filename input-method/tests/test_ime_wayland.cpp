@@ -328,6 +328,76 @@ int main(int argc,char **argv) {
         app.edit_raw = false; app.raw_keys.clear();
         std::cout<<"PASS delayed raw-edit reports and shifted context windows preserve composition\n";
 
+        app.hold_reports = true;
+        app.committed = "old"; app.report_surrounding(ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER);
+        pump(app,injector,30); injector.toggle(); pump(app,injector,30);
+        injector.key(KEY_LEFTCTRL,true); injector.tap(KEY_V); injector.key(KEY_LEFTCTRL,false);
+        until(app,injector,[&] {
+            return std::find(app.raw_keys.begin(),app.raw_keys.end(),std::pair<std::uint32_t,std::uint32_t>{KEY_V,1}) != app.raw_keys.end();
+        }, "clipboard key was not forwarded");
+        // A late IM preedit-clear report is not a clipboard acknowledgment,
+        // even when its contents differ from the last observed baseline.
+        app.committed.clear(); app.report_surrounding(ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_INPUT_METHOD);
+        app.raw_keys.clear(); injector.type("abc"); pump(app,injector,120);
+        for (const auto code : {KEY_A,KEY_B,KEY_C}) require(
+            std::find(app.raw_keys.begin(),app.raw_keys.end(),std::pair<std::uint32_t,std::uint32_t>{code,1}) == app.raw_keys.end(),
+            "stale input-method report prematurely released clipboard barrier");
+        app.committed = "粘贴🙂"; app.report_surrounding(ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER);
+        until(app,injector,[&] {
+            return std::find(app.raw_keys.begin(),app.raw_keys.end(),std::pair<std::uint32_t,std::uint32_t>{KEY_C,1}) != app.raw_keys.end();
+        }, "clipboard report did not release following English keys");
+        pump(app,injector,150); injector.toggle(); app.hold_reports = false;
+        app.committed.clear(); app.report_surrounding(ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER);
+        pump(app,injector,150); app.raw_keys.clear();
+        std::cout<<"PASS stale IM reports cannot acknowledge asynchronous clipboard edits\n";
+
+        app.hold_reports = true; app.committed.clear();
+        app.report_surrounding(ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER); pump(app,injector,30);
+        injector.toggle(); injector.type("ab");
+        until(app,injector,[&] {
+            return std::find(app.raw_keys.begin(),app.raw_keys.end(),std::pair<std::uint32_t,std::uint32_t>{KEY_B,1}) != app.raw_keys.end();
+        }, "baseline English keys were not delivered");
+        pump(app,injector,150); // The ordinary key wait expires before its report.
+        injector.key(KEY_LEFTCTRL,true); injector.tap(KEY_V); injector.key(KEY_LEFTCTRL,false);
+        until(app,injector,[&] {
+            return std::find(app.raw_keys.begin(),app.raw_keys.end(),std::pair<std::uint32_t,std::uint32_t>{KEY_V,1}) != app.raw_keys.end();
+        }, "clipboard key after raw editing was not delivered");
+        app.committed = "a"; app.report_surrounding(ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER);
+        app.raw_keys.clear(); injector.type("c"); pump(app,injector,120);
+        require(std::find(app.raw_keys.begin(),app.raw_keys.end(),std::pair<std::uint32_t,std::uint32_t>{KEY_C,1}) == app.raw_keys.end(),
+                "late raw-key report prematurely released clipboard barrier");
+        app.committed = "ab"; app.report_surrounding(ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER); pump(app,injector,80);
+        require(std::find(app.raw_keys.begin(),app.raw_keys.end(),std::pair<std::uint32_t,std::uint32_t>{KEY_C,1}) == app.raw_keys.end(),
+                "late final raw-key report prematurely released clipboard barrier");
+        app.committed = "ab粘贴🙂"; app.report_surrounding(ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER);
+        until(app,injector,[&] {
+            return std::find(app.raw_keys.begin(),app.raw_keys.end(),std::pair<std::uint32_t,std::uint32_t>{KEY_C,1}) != app.raw_keys.end();
+        }, "actual paste report did not release the next raw key");
+        pump(app,injector,150); injector.toggle(); app.hold_reports = false;
+        app.committed.clear(); app.report_surrounding(ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER);
+        pump(app,injector,150); app.raw_keys.clear();
+        std::cout<<"PASS late ordinary-key reports cannot acknowledge a later paste\n";
+
+        app.hold_reports = true; app.committed.clear();
+        app.report_surrounding(ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER); pump(app,injector,30);
+        injector.toggle();
+        injector.key(KEY_LEFTCTRL,true); injector.tap(KEY_V); injector.key(KEY_LEFTCTRL,false);
+        until(app,injector,[&] {
+            return std::find(app.raw_keys.begin(),app.raw_keys.end(),std::pair<std::uint32_t,std::uint32_t>{KEY_V,1}) != app.raw_keys.end();
+        }, "clipboard key before focus reset was not delivered");
+        app.raw_keys.clear(); injector.type("abc"); injector.toggle(); injector.type("shurufa"); injector.tap(KEY_SPACE);
+        pump(app,injector,50);
+        for (const auto code : {KEY_A,KEY_B,KEY_C}) require(
+            std::find(app.raw_keys.begin(),app.raw_keys.end(),std::pair<std::uint32_t,std::uint32_t>{code,1}) == app.raw_keys.end(),
+            "pending raw input escaped before the clipboard wait");
+        zwp_text_input_v3_disable(app.input); app.input_commit();
+        until(app,injector,[&] {
+            return std::find(app.raw_keys.begin(),app.raw_keys.end(),std::pair<std::uint32_t,std::uint32_t>{KEY_C,1}) != app.raw_keys.end();
+        }, "focus reset discarded already-routed raw keys");
+        require(app.committed.empty(), "focus reset delivered a stale converted commit");
+        app.hold_reports = false; app.configure_input(); pump(app,injector,150); app.raw_keys.clear();
+        std::cout<<"PASS context reset preserves passthrough keys and cancels old Chinese commits\n";
+
         for (const bool unchanged_other : {false, true}) {
             app.committed = "x";
             app.report_surrounding(ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER);

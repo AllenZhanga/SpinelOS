@@ -86,6 +86,22 @@ int main(int argc, char **argv) {
         injector.toggle(); // Restore Chinese for the remaining IME checks.
         std::cout << "PASS terminal clipboard shortcuts, Shift alias and search-entry focus\n";
 
+        for (const bool legacy : {false, true}) {
+            request(socket, "clear");
+            injector.type("shu"); shortcut(KEY_V, legacy);
+            injector.type("shurufa"); injector.tap(KEY_SPACE);
+            expect(injector, socket, "text", hex("shusearchtext输入法"), "terminal composition/paste transition reordered PTY bytes");
+        }
+        request(socket, "clear");
+        injector.type("shurfa"); injector.tap(KEY_LEFT); injector.tap(KEY_LEFT); injector.tap(KEY_U); injector.tap(KEY_END); injector.tap(KEY_SPACE);
+        expect(injector, socket, "text", hex("输入法"), "terminal middle-pinyin correction leaked raw characters");
+        request(socket, "clear");
+        injector.type("zhongwenshurufa"); injector.tap(KEY_SPACE); injector.tap(KEY_COMMA);
+        injector.type("nihao"); injector.tap(KEY_SPACE); injector.type("zhongguo"); injector.tap(KEY_SPACE);
+        injector.key(KEY_LEFTSHIFT, true); injector.tap(KEY_1); injector.key(KEY_LEFTSHIFT, false);
+        expect(injector, socket, "text", hex("中文输入法，你好中国！"), "terminal daily sentence lost or duplicated UTF-8 bytes");
+        std::cout << "PASS terminal composition/paste transitions, correction and sentence punctuation\n";
+
         request(socket, "canonical");
         injector.type("shurufa"); injector.tap(KEY_SPACE); injector.tap(KEY_BACKSPACE);
         injector.type("shurufa"); injector.tap(KEY_SPACE); injector.tap(KEY_ENTER);
@@ -98,7 +114,7 @@ int main(int argc, char **argv) {
         spinel::ime::UserDictionary learned;
         require(learned.open(personal).ok, "cannot reopen terminal learning log");
         const auto words = learned.lookup("shurufa");
-        require(words.size() == 1 && words[0].text == "输入法" && words[0].count == 605, "terminal learning lost or duplicated confirmed words");
+        require(words.size() == 1 && words[0].text == "输入法" && words[0].count == 608, "terminal learning lost or duplicated confirmed words");
         std::cout << "Actual Spinel Terminal input integration tests passed\n";
         return 0;
     } catch (const std::exception &error) { std::cerr << "[FAIL] " << error.what() << '\n'; return 1; }

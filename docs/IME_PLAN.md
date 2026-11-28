@@ -462,3 +462,25 @@ XIM 单次重连与正常停止有回归，但反复重启恰好打断 GTK/Xlib 
 验证时一轮完整测试中的实验性 GTK3/XIM 突发输入曾失败，预期 1,802 字符而探针返回空文本（`build/proxy-ime-final-test.log`）。未改动 XIM 引擎或放宽断言；单项复核通过，冻结代码后的完整 28 项通过，随后该专项连续三次通过（`build/ime-split-xim-recheck.log`、`build/proxy-ime-reviewed-test.log`、`build/ime-split-xim-repeat.log`）。这些结果不能证明偶发问题已修复，也未将其归因于本次拆分；保留记录继续跟踪，XIM 仍默认关闭，日用优先级不扩大到实验兼容链路。
 
 最终验证按此前授权在宿主机完成：最后代码修改后的全目标 Release 构建及 28 项 CTest 全通过（`build/proxy-ime-reviewed-{build,test}.log`），独立工程 11 项通过（`build/ime-split-independent-test.log`）。源码包在仓库外与含空格前缀中构建、安装、无 Spinel 桌面启动及卸载通过（`build/ime-split-source-test.log`）。ASan/UBSan 的核心、监护、真实 Wayland 协议链路和 CLI 四项通过，开启泄漏检查且无新增排除规则（`build/ime-split-asan-test.log`）；代理守护独立消毒器构建与隔离网络回归也通过（`build/proxy-event-asan-{build,test}.log`）。Python 语法及 Git diff 检查通过，未新增系统包、服务或运行资源，原六路集成继续分发同名二进制。未操作真实桌面输入服务或网络，未完整重建 ISO 或发布云端 OTA。
+
+### M12：0.4.2 日用输入正确性与候选质量（2026-11-29）
+
+按用户要求先做 Codex／飞书相关编辑场景及实际终端的输入回归，再用固定样本修正候选问题，保留独立自研路线、按钮布局和 Ctrl+V。当前构建环境未找到可启动的 Codex／飞书安装包，使用现有 Electron 运行时的私有编辑器模型，明确不将它表述为登录后应用本体的验收。实际 Spinel Terminal 使用原生 VTE 窗口及私有 PTY 子进程，所有输入、剪贴板、HOME、D-Bus 和 labwc 会话均隔离于真实桌面。
+
+新增的 180ms 异步粘贴模型在旧实现上稳定失败：先 Ctrl+V，再输入 shurufa 选词，实际得到“输入法粘贴🙂”（`build/ime-daily-paste-before.log`）。服务原先没有将控制键剪贴板操作视为文本编辑边界，无法通过字形预测其结果。现在保留应用自身的快捷键处理，剪切／粘贴后正常释放按键与修饰键，等待状态变化再放行下一次按下与中文提交；无回报或拒收时最多 500ms 后放行，不重发已发送文字。无周边状态时也采用这项剪贴板等待，普通原始编辑仍为 100ms。此策略不能证明超过 500ms 的任意异步任务已完成；相关延迟取舍在运行说明中公开，不声称零延迟。
+
+二次完整复核抓到普通字段中英文仍抢在粘贴前到达（`build/ime-daily-reviewed-test.log`）。仅记录长度及来源的私有跟踪确认：旧 IM 清空报告的当前长度为 0、基线为 6 字节、来源为 INPUT_METHOD，却被当作剪贴板确认。新增协议模型稳定复现旧报告提前放行（`build/ime-daily-clipboard-stale-before.log`）；现在只允许可信基线上的 OTHER 更新作为提前解除条件。进一步的“普通编辑已超时、迟到报告落入下一次粘贴”模型也在修正前失败（`build/ime-daily-clipboard-raw-before.log`）。进入剪贴板操作前等待前一批原始编辑结束，保留迟到预测；仍有未确认预测时将基线标为不可信，使用有界回退，避免中间及最终旧快照误确认。此轮不通过反复运行碰到一次通过就关闭问题。
+
+同轮 GTK3 初始 preedit 曾为空且服务尚未消费任何键；原驱动只确认窗口／控件焦点，没有等待文本输入激活。原生 GTK 测试现增加真实 IME active 检查及合成器同步，保留所有文字、学习计数及突发时间断言；调整后的 GTK3 专项连续五次通过（`build/ime-daily-gtk3-ready-repeat.log`）。这修正的是测试就绪条件，没有更改 GTK3／XIM 兼容代码，也没有将旧 M11 的实验性 XIM 偶发问题宣称为已修复。
+
+后续完整复核还发现搜索框 Escape 后紧接 Ctrl+V 的终端丢键（`build/ime-daily-release-test.log`）：上下文切换直接清除了已决定直通、但尚在等待的原始按键。新增协议回归在旧逻辑上失败（`build/ime-daily-focus-before.log`）。现在只在协议上下文切换时保留这些已分类的 raw packets，继续取消旧上下文的中文提交；未处理的原始输入队列与正常退出路径保持原来的清理策略。原始线缆转发集中为 `send_passthrough`，与正常发送共用 keymap、modifier 和按键释放记账，避免复制两套逻辑。协议回归验证 raw abc 不丢且同批旧中文不得提交；实际终端连续五轮通过（`build/ime-daily-focus-after.log`、`build/ime-daily-terminal-focus-repeat.log`）。顺手修复该搜索路径触发的 VTE 正则断言：加入其 API 要求的 PCRE2_MULTILINE，未修改快捷键绑定或窗口布局。
+
+同一失败记录还包含实验性 Electron/XIM 大突发异常：预期 1,802 字符，实际 1,817 字符，并出现非预期原始拉丁字符。这不是默认 Wayland 路径，未通过关闭测试、放宽断言或宣称与旧故障同源来处理；XIM 默认关闭，该实验路径的问题继续保留，不作为本轮 Codex／飞书原生 Wayland 日用覆盖的证明。
+
+独立的 `spinel_ime_daily_electron` 在普通、富文本和受控字段逐项验证延迟粘贴后中文／英文、组合中粘贴、连续剪切再粘贴、表情 UTF-16 选区替换和中间光标、Ctrl+A 替换、拼音中间补字及整句标点；maxlength 已满字段验证拒收中文／粘贴后同一焦点内仍能退格并输入英文。原 Electron 学习回归增加新拼写 shi' 的明确数字选词、下一次输入首选及落盘计数两次，避免已学习的翻页样本干扰选词索引。终端增加两种粘贴快捷键与组合交接、拼音中间修正、整句 UTF-8 字节断言，原 Ctrl+C／Ctrl+V、Shift 别名、搜索焦点和 600 词突发断言保留；原学习计数 605 精确增加为新增三次输入法确认后的 608，没有改为模糊计数。
+
+默认词库确有 lue/nue 与常用 lve/nve 输入不互通。新增按音节验证的补充 trie 匹配，同时覆盖普通索引、旧 v2 压缩 mmap 和简全混拼；不改写原词库、音节、二进制格式或个人拼写，不将任意 u/v 互换或越过显式分隔符。补充搜索限制 4,096 状态、8,192 词条检查和 2,048 匹配，字面匹配不受预算截断；普通与 mmap 的多处别名、混拼及显式边界结果交叉验证。修正后还发现 nve 的完整“虐”被高频简拼“女儿”压过；解码现在保留是否使用简拼的排序层次，默认完整拼音优先，同类继续使用原词频评分，明确的个人选词可以覆盖默认偏好。低频全拼与高频简拼对照在旧实现上失败（`build/ime-daily-rank-before.log`），并验证个人选词及撤销后恢复默认排序。
+
+新增 42 条人工日用候选样本，检查 Session 使用的实际候选列表、完整消费及非补全属性；歧义项明确要求第一页，其余要求首选。旧 0.4.1 核心配合其原头文件在同一词库和同一语料上为 36/42 达标、34/42 首选；新实现为 42/42 达标、40/42 首选（`build/ime-daily-quality-before.log`、`build/ime-daily4-2-focused.log`）。旧 31 条烟测在内置 65,125 词库上从 30/31 改善至 31/31，修正 lvewei→略微；同机一次测量查询 p95 约 5.77ms→5.49ms，不能作为通用准确率或跨硬件性能承诺（`build/ime-daily-benchmark-{before,after}.log`）。
+
+最终验证按此前授权在宿主机完成。最后代码修改后的全目标 Release 构建无新增编译警告，30 项 CTest 全通过（`build/ime-daily-verified-{build,test}.log`）；独立工程 12 项全通过（`build/ime-daily-independent-verified-{build,test}.log`）。最终源码包 0.4.2 在仓库外与含空格前缀中构建、安装、离线查询、无 Spinel 桌面及无会话 D-Bus 启动、卸载通过并保留个人数据（`build/ime-daily-source-verified-test.log`）。ASan/UBSan 的核心、默认候选样本、监护、真实 Wayland 协议、Electron 日用编辑和 CLI 六项全通过，开启泄漏检查且无新增排除规则（`build/ime-daily-asan-verified-{build,test}.log`）。修正后的剪贴板协议回归通过，扩展后的 Electron 日用专项连续五轮通过（`build/ime-daily-clipboard-final-{protocol,repeat}.log`）；终端和 GTK3 各自五轮通过的记录如上。修改的 JS／Python／Arch 模板语法和 Git diff 检查通过。未引入第三方输入引擎、系统包或新的运行资源，原六路分发继续使用同名二进制和默认词库；未更改按钮布局、粘贴绑定或真实用户会话，未完整重建 ISO 或发布云端 OTA。

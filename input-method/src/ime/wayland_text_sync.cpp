@@ -39,7 +39,7 @@ void Seat::done() {
         // open composition. Keep new text queued through that interval instead
         // of losing it after a field switch. Raw keys still pass normally.
         if (session.composing()) focus_guard_until = g_get_monotonic_time() + 100000;
-        release_grab();
+        release_grab(true);
         session.focus_out();
         have_surrounding = false;
         cleared = true;
@@ -74,8 +74,13 @@ void Seat::done() {
             if (state_wait == StateWait::Commit && observed_text.known && !pending_external) {
                 clear_state_wait();
             }
+            if (state_wait == StateWait::Key && clipboard_edit) owner.trace(*this, "clipboard_state",
+                static_cast<std::uint32_t>(observed_text.text.size() | (raw_baseline.text.size() << 12)) |
+                (pending_external ? 1u << 24 : 0) | (raw_baseline.known ? 1u << 25 : 0));
             if (state_wait == StateWait::Key && observed_text.known &&
-                raw_final_unique && expected_text.matches_edit(observed_text)) clear_state_wait();
+                ((raw_final_unique && expected_text.matches_edit(observed_text)) ||
+                 (clipboard_edit && raw_baseline.known && pending_external && !delayed_key_change &&
+                  !raw_baseline.matches(observed_text)))) clear_state_wait();
             if (state_wait == StateWait::None) expected_text = observed_text;
         }
         std::fill(pending_text.begin(), pending_text.end(), '\0'); pending_text.clear();
@@ -149,10 +154,15 @@ void Seat::predict_key(const Packet &packet) {
     if (state_wait != StateWait::Key) {
         raw_baseline = observed_text;
         raw_insertions.clear(); first_insertion = 0;
+        clipboard_edit = false;
         only_insertions = !private_input(); rebased_insertions = false;
         raw_states.clear();
         if (expected_text.known) raw_states.emplace(std::hash<std::string_view>{}(expected_text.text), expected_text.cursor, expected_text.anchor);
     }
+    clipboard_edit |= packet.edit == Packet::Edit::Clipboard;
+    // A timed-out raw edit can still publish intermediate snapshots. Until its
+    // final prediction arrives, this is not a trustworthy clipboard baseline.
+    if (packet.edit == Packet::Edit::Clipboard && pending_key_text.known) raw_baseline.known = false;
     if (only_insertions && packet.edit == Packet::Edit::Insert && raw_insertions.size() + packet.literal.size() <= max_text_bytes) {
         if (raw_insertions.empty()) first_insertion = packet.literal.size();
         raw_insertions += packet.literal;
@@ -179,6 +189,7 @@ void Seat::predict_key(const Packet &packet) {
             const auto newline = text.text.find('\n', position);
             position = newline == std::string::npos ? text.text.size() : newline; break;
         }
+        case Packet::Edit::Clipboard:
         case Packet::Edit::Unknown: text.clear(); return;
     }
     text.cursor = position;
@@ -195,9 +206,11 @@ void Seat::await_application(StateWait kind) {
     state_wait = kind;
     // Keep application ordering, including the first commit, but do not depend
     // on clients acknowledging rejected/unchanged text. The watchdog releases
-    // queued input without resending an ambiguous commit. Non-reporting clients
-    // and raw edits retain the short compatibility wait.
-    const auto delay = kind == StateWait::Commit && observed_text.known ? 500u : 100u;
+    // queued input without resending an ambiguous commit. Ordinary raw edits
+    // retain the short wait; clipboard work can also be asynchronous in clients
+    // that do not supply surrounding text, so it has a longer bounded fallback.
+    const auto delay = (kind == StateWait::Key && clipboard_edit) ||
+        (kind == StateWait::Commit && observed_text.known) ? 500u : 100u;
     state_timeout = g_timeout_add(delay, +[](gpointer data) -> gboolean {
         auto &self = *static_cast<Seat *>(data);
         const auto kind = self.state_wait;
@@ -225,33 +238,28 @@ void Seat::flush_packets() {
     if (!frame) {
         if (state_wait == StateWait::Commit) { owner.flush(); return; }
         while (!outgoing.empty() && outgoing.front().kind != Packet::Kind::Commit) {
+            // A clipboard edit is asynchronous and cannot be predicted from
+            // key symbols. Release its keys/modifiers normally, but hold the
+            // next press until the application changes state or the watchdog
+            // expires; otherwise even raw typing can overtake a delayed paste.
+            if (state_wait == StateWait::Key && outgoing.front().kind == Packet::Kind::Key &&
+                outgoing.front().c == WL_KEYBOARD_KEY_STATE_PRESSED &&
+                (clipboard_edit || outgoing.front().edit == Packet::Edit::Clipboard)) { owner.flush(); return; }
             auto packet = std::move(outgoing.front()); outgoing.pop_front();
-            switch (packet.kind) {
-                case Packet::Kind::Keymap:
-                    zwp_virtual_keyboard_v1_keymap(keyboard, packet.a, packet.file->fd, packet.b);
-                    virtual_ready = true; break;
-                case Packet::Kind::Modifiers:
-                    if (virtual_ready) zwp_virtual_keyboard_v1_modifiers(keyboard, packet.a, packet.b, packet.c, packet.d);
-                    break;
-                case Packet::Kind::Key:
-                    if (virtual_ready) {
-                        zwp_virtual_keyboard_v1_key(keyboard, packet.a, packet.b, packet.c);
-                        if (packet.c == WL_KEYBOARD_KEY_STATE_PRESSED) emulated_down.insert(packet.b);
-                        else emulated_down.erase(packet.b);
-                        if (packet.d) {
-                            owner.trace(*this, "raw_edit", static_cast<std::uint32_t>(packet.edit));
-                            predict_key(packet);
-                            pending_key_text = expected_text;
-                            // An edit sequence can return to an earlier value
-                            // (e.g. Backspace then reinsertion). Such metadata
-                            // cannot prove that all queued edits were applied.
-                            raw_final_unique = expected_text.known && raw_states.size() < max_text_bytes &&
-                                raw_states.emplace(std::hash<std::string_view>{}(expected_text.text), expected_text.cursor, expected_text.anchor).second;
-                            await_application(StateWait::Key);
-                        }
-                    }
-                    break;
-                case Packet::Kind::Commit: break;
+            send_passthrough(packet);
+            if (packet.kind == Packet::Kind::Key && virtual_ready && packet.d) {
+                owner.trace(*this, "raw_edit", static_cast<std::uint32_t>(packet.edit));
+                predict_key(packet);
+                // Preserve a timed-out ordinary edit's exact report
+                // across the clipboard boundary. It can arrive late
+                // and must not be mistaken for the paste itself.
+                if (packet.edit != Packet::Edit::Clipboard) pending_key_text = expected_text;
+                // An edit sequence can return to an earlier value
+                // (e.g. Backspace then reinsertion). Such metadata
+                // cannot prove that all queued edits were applied.
+                raw_final_unique = expected_text.known && raw_states.size() < max_text_bytes &&
+                    raw_states.emplace(std::hash<std::string_view>{}(expected_text.text), expected_text.cursor, expected_text.anchor).second;
+                await_application(StateWait::Key);
             }
         }
         if (state_wait == StateWait::Key) { owner.flush(); return; }

@@ -252,6 +252,21 @@ std::vector<DictionaryMatch> Dictionary::mapped_matches(const PinyinInput &input
     std::vector<DictionaryMatch> result;
     if (start >= input.letters.size()) return result;
     const auto &map = *mapping_;
+    detail::append_spelling_aliases(input, start, result,
+        [&](std::size_t node, const auto &visit) {
+            const auto *parent = map.record(1, node, node_size);
+            for (std::size_t i = 0; i < get32(parent + 4); ++i) {
+                const auto *edge = map.record(2, get32(parent) + i, edge_size);
+                visit(map.string(get32(edge), get32(edge + 4)), get32(edge + 8));
+            }
+        }, [&](std::size_t node, bool completion, const auto &visit) {
+            const auto *entry = map.record(1, node, node_size);
+            const std::size_t group = completion ? 2 : 1;
+            for (std::size_t i = 0; i < get32(entry + group * 8 + 4); ++i)
+                if (!visit(get32(map.record(group + 2, get32(entry + group * 8) + i, 4)))) break;
+        }, [&](std::size_t index, std::size_t end) {
+            return matches_boundaries(word(index), input, start, end) && detail::valid_spelling_alias(word(index), input, start, end);
+        });
     if (map.initial_root != 0) {
         detail::append_abbreviations(input, start, map.initial_root, result, syllables_,
             [&](std::size_t node, const auto &visit) {

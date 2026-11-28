@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dictionary.hpp"
+#include "pinyin_spelling.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -50,7 +51,7 @@ inline bool abbreviated_word(WordView word, const PinyinInput &input, std::size_
             if (!positions[pos]) continue;
             const auto offer = [&](std::size_t length) {
                 if (length > end - pos || !token_boundary(input, pos, pos + length) ||
-                    std::string_view(input.letters).substr(pos, length) != syllable.substr(0, length)) return;
+                    !same_syllable(std::string_view(input.letters).substr(pos, length), syllable.substr(0, length))) return;
                 next[pos + length] |= length == syllable.size() ? positions[pos] : 2;
             };
             offer(syllable.size());
@@ -84,8 +85,13 @@ void append_abbreviations(const PinyinInput &input, std::size_t begin, std::size
             const auto token = std::string_view(input.letters).substr(pos, take);
             const auto found = std::lower_bound(syllables.begin(), syllables.end(), token,
                 [](const std::string &value, std::string_view key) { return value < key; });
+            bool alias = false;
+            if (umlaut_syllable(token)) {
+                std::string alternate(token); alternate[1] = alternate[1] == 'u' ? 'v' : 'u';
+                alias = std::binary_search(syllables.begin(), syllables.end(), alternate);
+            }
             if (syllables.empty() || (take == 2 && (token == "zh" || token == "ch" || token == "sh")) ||
-                (found != syllables.end() && *found == token)) mask |= 1u << take;
+                alias || (found != syllables.end() && *found == token)) mask |= 1u << take;
         }
         return tokens[pos] = mask;
     };

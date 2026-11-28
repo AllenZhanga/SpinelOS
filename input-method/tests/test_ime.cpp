@@ -156,6 +156,10 @@ void test_decoder() {
         std::istringstream source("安\tan\t1\n阿你\ta ni\t100000\n长\tchang\t1\n长安国\tchang an guo\t100000\n");
         Dictionary alternatives;
         EXPECT(alternatives.load(source).ok);
+        for (const auto &[raw, text] : std::vector<std::pair<std::string,std::string>>{{"an","安"}, {"chang","长"}}) {
+            const auto choices = Decoder(alternatives).decode(raw);
+            EXPECT(!choices.empty() && choices[0].text == text);
+        }
         for (const auto &[raw, full, abbreviated] : std::vector<std::tuple<std::string,std::string,std::string>>{
                  {"anzzz","安","阿你"}, {"changzzz","长","长安国"}}) {
             const auto choices = Decoder(alternatives).candidates(raw);
@@ -212,6 +216,24 @@ void test_decoder() {
     }
     EXPECT(decoder.decode("nv")[0].text == "女");
     EXPECT(decoder.decode("lve")[0].text == "略");
+    EXPECT(decoder.decode("lue")[0].text == "略");
+    {
+        std::istringstream source("策略\tce lue\t100000\n略微\tlve wei\t100000\n虐待\tnue dai\t100000\n绿额\tlv e\t1\n鲁俄\tlu e\t1\n略虐\tlve nue\t100000\n");
+        Dictionary spelling;
+        EXPECT(spelling.load(source).ok);
+        for (const auto &[raw, expected] : std::vector<std::pair<std::string,std::string>>{
+                 {"celve","策略"}, {"celue","策略"}, {"lvewei","略微"}, {"luewei","略微"},
+                 {"nvedai","虐待"}, {"nuedai","虐待"}, {"lvew","略微"}, {"luew","略微"},
+                 {"lvenve","略虐"}, {"luenue","略虐"}}) {
+            const auto choices = Decoder(spelling).decode(raw);
+            EXPECT(!choices.empty() && choices[0].text == expected);
+        }
+        const auto separated = Decoder(spelling).decode("lu'e");
+        EXPECT(!separated.empty() && separated[0].text == "鲁俄");
+        const auto separate_v = Decoder(spelling).decode("lv'e");
+        EXPECT(!separate_v.empty() && separate_v[0].text == "绿额");
+        EXPECT(Decoder(spelling).decode("l'ue").empty());
+    }
     EXPECT(decoder.decode("shi", 3).size() == 3);
     EXPECT(decoder.decode("shi", 1000).size() <= max_candidates);
     EXPECT(decoder.decode("shi", 0).empty());
@@ -446,7 +468,7 @@ void test_binary_dictionary() {
     EXPECT(mapped.size() == original.size());
     EXPECT(mapped.total_frequency() == original.total_frequency());
     for (const auto query : {"s", "sh", "shi", "shur", "shuruf", "shurufa", "nh", "n'h", "srf", "zg", "zwsrf", "srfnihao", "zhongwenshurufa", "xi'an", "xian", "xi'", "shuruf'", "nv", "lve",
-                            "shurf", "shurfa", "shu'r'f", "sh'ru'fa", "zhg", "zhongg", "nhao", "ni'h", "shuraf", "sh'ur'f"}) {
+                            "shurf", "shurfa", "shu'r'f", "sh'ru'fa", "zhg", "zhongg", "nhao", "ni'h", "shuraf", "sh'ur'f", "lue", "lu'e", "lv'e"}) {
         const auto expected = Decoder(original).decode(query, max_candidates);
         const auto actual = Decoder(mapped).decode(query, max_candidates);
         EXPECT(actual.size() == expected.size());
@@ -454,6 +476,25 @@ void test_binary_dictionary() {
             EXPECT(actual[i].text == expected[i].text);
             EXPECT(actual[i].score == expected[i].score);
             EXPECT(actual[i].completion == expected[i].completion);
+            EXPECT(actual[i].abbreviated == expected[i].abbreviated);
+        }
+    }
+    {
+        std::istringstream source("略虐\tlve nue\t1000\n策略\tce lue\t1000\n绿额\tlv e\t1000\n");
+        Dictionary aliases, mapped_aliases;
+        EXPECT(aliases.load(source).ok);
+        const auto alias_path = std::filesystem::path(directory) / "aliases.spindict";
+        EXPECT(aliases.save_binary(alias_path, error));
+        EXPECT(mapped_aliases.load_binary(alias_path).ok);
+        for (const auto raw : {"lvenue", "luenue", "lvenve", "luenve", "lve'nue", "lue'nve", "lue'n", "celve", "celue", "lv'e", "lu'e"}) {
+            const auto expected = Decoder(aliases).candidates(raw);
+            const auto actual = Decoder(mapped_aliases).candidates(raw);
+            EXPECT(actual.size() == expected.size());
+            for (std::size_t i = 0; i < std::min(actual.size(), expected.size()); ++i) {
+                EXPECT(actual[i].text == expected[i].text && actual[i].score == expected[i].score &&
+                       actual[i].completion == expected[i].completion && actual[i].abbreviated == expected[i].abbreviated &&
+                       actual[i].consumed == expected[i].consumed);
+            }
         }
     }
     std::ifstream input(path, std::ios::binary);
@@ -552,6 +593,16 @@ void test_user_dictionary() {
         UserDictionary contender;
         EXPECT(!contender.open(path).ok);
         EXPECT(Decoder(system, &user).decode("shi")[0].text == "是");
+        {
+            std::istringstream source("安\tan\t1\n阿你\ta ni\t100000\n");
+            Dictionary ambiguous;
+            EXPECT(ambiguous.load(source).ok);
+            EXPECT(Decoder(ambiguous, &user).decode("an")[0].text == "安");
+            EXPECT(user.record("an", "阿你", error));
+            EXPECT(Decoder(ambiguous, &user).decode("an")[0].text == "阿你");
+            EXPECT(user.undo("an", "阿你", error));
+            EXPECT(Decoder(ambiguous, &user).decode("an")[0].text == "安");
+        }
         EXPECT(user.record("SHI", "时", error));
         EXPECT(Decoder(system, &user).decode("shi")[0].text == "时");
         EXPECT(user.lookup("shi")[0].count == 1);

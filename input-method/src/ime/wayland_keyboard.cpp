@@ -65,6 +65,26 @@ void Seat::queue_input(Input input) {
     }, this);
 }
 
+void Seat::send_passthrough(const Packet &packet) {
+    if (!keyboard) return;
+    switch (packet.kind) {
+        case Packet::Kind::Keymap:
+            zwp_virtual_keyboard_v1_keymap(keyboard, packet.a, packet.file->fd, packet.b);
+            virtual_ready = true; break;
+        case Packet::Kind::Modifiers:
+            if (virtual_ready) zwp_virtual_keyboard_v1_modifiers(keyboard, packet.a, packet.b, packet.c, packet.d);
+            break;
+        case Packet::Kind::Key:
+            if (virtual_ready) {
+                zwp_virtual_keyboard_v1_key(keyboard, packet.a, packet.b, packet.c);
+                if (packet.c == WL_KEYBOARD_KEY_STATE_PRESSED) emulated_down.insert(packet.b);
+                else emulated_down.erase(packet.b);
+            }
+            break;
+        case Packet::Kind::Commit: break;
+    }
+}
+
 void Seat::forward_key(std::uint32_t time, std::uint32_t code, std::uint32_t pressed) {
     Packet packet{Packet::Kind::Key}; packet.a = time; packet.b = code; packet.c = pressed;
     if (state && pressed == WL_KEYBOARD_KEY_STATE_PRESSED) {
@@ -77,7 +97,12 @@ void Seat::forward_key(std::uint32_t time, std::uint32_t code, std::uint32_t pre
             symbol == XKB_KEY_Home || symbol == XKB_KEY_End || symbol == XKB_KEY_Return || symbol == XKB_KEY_Tab;
         const auto modified = [&](const char *name) { return xkb_state_mod_name_is_active(state, name, XKB_STATE_MODS_EFFECTIVE) > 0; };
         packet.extend = modified(XKB_MOD_NAME_SHIFT);
-        if (!modified(XKB_MOD_NAME_CTRL) && !modified(XKB_MOD_NAME_ALT) && !modified(XKB_MOD_NAME_LOGO)) {
+        const auto lower = xkb_keysym_to_lower(symbol);
+        const bool clipboard = !modified(XKB_MOD_NAME_ALT) && !modified(XKB_MOD_NAME_LOGO) &&
+            ((modified(XKB_MOD_NAME_CTRL) && (lower == XKB_KEY_v || lower == XKB_KEY_x)) ||
+             (!modified(XKB_MOD_NAME_CTRL) && packet.extend && (symbol == XKB_KEY_Insert || symbol == XKB_KEY_Delete)));
+        if (clipboard) { packet.d = 1; packet.edit = Packet::Edit::Clipboard; }
+        if (!clipboard && !modified(XKB_MOD_NAME_CTRL) && !modified(XKB_MOD_NAME_ALT) && !modified(XKB_MOD_NAME_LOGO)) {
             if (character >= 0x20 && character != 0x7f) {
                 char value[16]{};
                 const auto size = xkb_state_key_get_utf8(state, code + 8, value, sizeof(value));

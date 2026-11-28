@@ -20,6 +20,7 @@ def main():
     parser.add_argument("--probe")
     parser.add_argument("--system-probe")
     parser.add_argument("--editor-xim", action="store_true")
+    parser.add_argument("--daily-editing", action="store_true")
     parser.add_argument("--gtk3-module")
     parser.add_argument("--gtk3-xim-module")
     parser.add_argument("--control-tool")
@@ -47,6 +48,9 @@ def main():
             arguments.append(str(Path(args.system_probe).resolve()))
         if args.editor_xim:
             arguments.append("xim")
+        if args.daily_editing:
+            if args.editor_xim: raise ValueError("daily editing targets native Wayland only")
+            arguments.append("daily")
         command = shlex.join(arguments)
         runner.write_text("#!/bin/sh\n" + command + "\nresult=$?\nprintf '%s' \"$result\" > " + shlex.quote(str(status)) + "\nexit \"$result\"\n")
         runner.chmod(0o700)

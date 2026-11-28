@@ -1,5 +1,6 @@
 #include "ime_editor_test_support.hpp"
 #include "ime/user_dictionary.hpp"
+#include "ime/control.hpp"
 
 using namespace spinel::ime::testing;
 
@@ -32,6 +33,14 @@ int main(int argc, char **argv) {
         Injector injector; injector.initialize();
         Child application; application.start_args({argv[3], "--socket", socket});
         expect(injector, socket, "ready", "1", "editor input field did not become active");
+        // Widget focus precedes the toolkit's text-input activation. Inject
+        // only once the actual IME is active, as the terminal driver does.
+        if (!xim) {
+            const auto activation_deadline = Clock::now() + std::chrono::seconds(3);
+            while (!spinel::ime::query_native_input().active && Clock::now() < activation_deadline) pump(injector, 10);
+            require(spinel::ime::query_native_input().active, "editor did not activate the input method");
+            require(wl_display_roundtrip(injector.display) >= 0, "cannot synchronize editor input activation");
+        }
         const auto toolkit = request(socket, "toolkit");
         std::cout << "Testing native editor toolkit: " << toolkit << '\n';
         injector.type("shurufa");

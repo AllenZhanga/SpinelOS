@@ -58,7 +58,7 @@ struct Seat {
     };
     struct Packet {
         enum class Kind { Keymap, Modifiers, Key, Commit } kind;
-        enum class Edit { Unknown, Insert, Backspace, Delete, Left, Right, Home, End } edit = Edit::Unknown;
+        enum class Edit { Unknown, Insert, Backspace, Delete, Left, Right, Home, End, Clipboard } edit = Edit::Unknown;
         std::uint32_t a = 0, b = 0, c = 0, d = 0;
         std::string literal{};
         bool extend = false;
@@ -117,7 +117,7 @@ struct Seat {
     TextState raw_baseline;
     std::string raw_insertions;
     std::size_t first_insertion = 0;
-    bool only_insertions = false, rebased_insertions = false;
+    bool only_insertions = false, rebased_insertions = false, clipboard_edit = false;
     bool raw_final_unique = false;
     std::set<std::tuple<std::size_t, std::size_t, std::size_t>> raw_states;
     std::uint32_t registry_id = 0, serial = 0, hints = 0, purpose = 0;
@@ -135,7 +135,7 @@ struct Seat {
     void setup_pointer();
     void update_popup();
     void done();
-    void release_grab();
+    void release_grab(bool preserve_passthrough = false);
     void cancel_text();
     void stop_repeat();
     void start_repeat(std::uint32_t code);
@@ -150,6 +150,7 @@ struct Seat {
     void clear_state_wait();
     void flush_packets();
     void forward_key(std::uint32_t time, std::uint32_t code, std::uint32_t pressed);
+    void send_passthrough(const Packet &packet);
     void predict_key(const Packet &packet);
     bool bypass() const;
     bool private_input() const;

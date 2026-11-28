@@ -11,12 +11,13 @@ constexpr std::size_t beam_width = 64;
 
 bool better_candidate(const Candidate &lhs, const Candidate &rhs) {
     if (lhs.completion != rhs.completion) return !lhs.completion;
+    if (lhs.abbreviated != rhs.abbreviated) return !lhs.abbreviated;
     if (lhs.score != rhs.score) return lhs.score > rhs.score;
     return lhs.text < rhs.text;
 }
 
 void offer_candidate(std::vector<Candidate> &paths, Candidate candidate) {
-    // Ambiguous initials produce many low-score paths. A sorted full beam
+    // Ambiguous initials produce many lower-ranked paths. A sorted full beam
     // cannot improve with a candidate no better than its last entry, including
     // any duplicate already in that beam. Avoid scanning all 64 texts for it.
     if (paths.size() == beam_width && !better_candidate(candidate, paths.back())) return;
@@ -56,7 +57,8 @@ std::vector<Candidate> Decoder::decode(std::string_view raw, std::size_t limit) 
             for (const auto &prefix : paths[start]) {
                 if (prefix.text.size() + word.text.size() > max_text_bytes) continue;
                 offer_candidate(paths[match.end],
-                                {prefix.text + std::string(word.text), prefix.score + score, match.completion});
+                                {prefix.text + std::string(word.text), prefix.score + score, match.completion, 0,
+                                 prefix.abbreviated || match.abbreviated});
             }
         }
     }
@@ -67,8 +69,12 @@ std::vector<Candidate> Decoder::decode(std::string_view raw, std::size_t limit) 
             const auto existing = std::find_if(result.begin(), result.end(), [&](const Candidate &candidate) {
                 return candidate.text == learned.text;
             });
-            if (existing != result.end()) existing->score += bonus;
-            else result.push_back({learned.text, -6.0 + bonus, false});
+            if (existing != result.end()) {
+                existing->score += bonus;
+                // Explicit personal choices may override the default full-
+                // spelling preference, including a chosen abbreviated phrase.
+                existing->abbreviated = false;
+            } else result.push_back({learned.text, -6.0 + bonus, false});
         }
         std::sort(result.begin(), result.end(), better_candidate);
     }

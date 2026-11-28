@@ -114,7 +114,7 @@ bool Seat::bypass() const {
            purpose == ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_URL || (hints & ZWP_TEXT_INPUT_V3_CONTENT_HINT_HIDDEN_TEXT);
 }
 
-void Seat::release_grab() {
+void Seat::release_grab(bool preserve_passthrough) {
     owner.trace(*this, "release_context");
     stop_repeat();
     Frontend::remove_source(keys_source); keys_source = 0; incoming.clear();
@@ -122,7 +122,13 @@ void Seat::release_grab() {
     Frontend::remove_source(focus_source); focus_source = 0;
     Frontend::remove_source(flush_source); flush_source = 0;
     if (ack) { wl_callback_destroy(ack); ack = nullptr; }
-    frame.reset(); outgoing.clear(); dirty = false;
+    frame.reset();
+    // Converted text belongs to the old context. Already-routed raw keyboard
+    // events belong to the seat and must survive toolkit focus transitions
+    // (e.g. Escape from search, followed immediately by Ctrl+V).
+    if (preserve_passthrough) for (const auto &packet : outgoing)
+        if (packet.kind != Packet::Kind::Commit) send_passthrough(packet);
+    outgoing.clear(); dirty = false;
     modifiers_known = false;
     observed_text.clear(); expected_text.clear(); pending_key_text.clear(); raw_baseline.clear(); raw_insertions.clear(); raw_states.clear();
     if (keyboard && virtual_ready) {

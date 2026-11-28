@@ -444,7 +444,8 @@ void run_search(TermWin *w, bool forward) {
     gchar *escaped = g_regex_escape_string(q, -1);
     GError *err = nullptr;
     constexpr guint32 kPcre2Caseless = 0x00000008u;
-    VteRegex *rx = vte_regex_new_for_search(escaped, -1, VTE_REGEX_FLAGS_DEFAULT | kPcre2Caseless, &err);
+    constexpr guint32 kPcre2Multiline = 0x00000400u; // Required by VTE's search API.
+    VteRegex *rx = vte_regex_new_for_search(escaped, -1, VTE_REGEX_FLAGS_DEFAULT | kPcre2Caseless | kPcre2Multiline, &err);
     g_free(escaped);
     if (err) g_error_free(err);
 
