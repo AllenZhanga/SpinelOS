@@ -556,20 +556,6 @@
       btn.append(icon, label);
       grid.appendChild(btn);
     });
-
-    state.steamGames.slice(0, 6).forEach((g) => {
-      const btn = document.createElement("button");
-      btn.className = "shortcut-item";
-      btn.setAttribute("data-cmd", `steam:launch:${g.appid}`);
-      const icon = document.createElement("div");
-      icon.className = "shortcut-icon is-cover";
-      fillIconContainer(icon, g.cover_uri || findAppIconUri(["steam"]), "steam", g.name);
-      const label = document.createElement("span");
-      label.className = "shortcut-label";
-      label.textContent = g.name;
-      btn.append(icon, label);
-      grid.appendChild(btn);
-    });
   }
 
   document.body.classList.add("theme-light");

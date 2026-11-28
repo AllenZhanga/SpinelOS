@@ -1,7 +1,6 @@
 #include "shell_internal.hpp"
 #include "common.hpp"
 #include "spinel_dialog.hpp"
-#include "steam_library.hpp"
 
 #include <gtk4-layer-shell.h>
 #include <unistd.h>
@@ -398,15 +397,6 @@ void rebuild_desktop_shortcuts(NativeShellState *ns) {
                     break;
                 }
             }
-        }
-
-        auto steam_games = list_steam_games();
-        int added_games = 0;
-        for (const auto &g : steam_games) {
-            if (added_games >= 6) break;
-            push_sc(g.name, "steam:launch:" + g.appid, "steam",
-                    !g.cover_path.empty() ? g.cover_path : find_app_icon_path(ns->desktop_apps, {"steam"}));
-            ++added_games;
         }
     }
 
