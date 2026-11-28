@@ -919,6 +919,8 @@ body.low-fx .lg-orb {
   overflow-y: auto;
   overscroll-behavior: contain;
   contain: layout style;
+  will-change: scroll-position;
+  transform: translateZ(0);
   display: flex;
   flex-direction: column;
   gap: 18px;

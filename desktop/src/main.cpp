@@ -107,6 +107,12 @@ void on_web_process_terminated(WebKitWebView *, WebKitWebProcessTerminationReaso
     std::string msg = "WebKitWebProcess 渲染进程异常终止 (reason=" + std::to_string(static_cast<int>(reason)) + ")";
     std::fprintf(stderr, "[spinel-webui] %s\n", msg.c_str());
     append_app_log("[WebKit] " + msg);
+    if (reason == WEBKIT_WEB_PROCESS_CRASHED && !std::getenv("WEBKIT_DISABLE_DMABUF_RENDERER")) {
+        fs::path cache_dir = fs::path(home_dir()) / ".cache/spinelos";
+        std::error_code ec;
+        fs::create_directories(cache_dir, ec);
+        write_text_file((cache_dir / "webkit-no-dmabuf").string(), "1\n");
+    }
     if (state && !state->shutting_down.load()) {
         open_native_log_window(state, msg + "。可查看下方日志与环境参数定位原因。");
     }
@@ -733,8 +739,14 @@ int main(int argc, char **argv) {
         setenv("LIBGL_ALWAYS_SOFTWARE", "1", 0);
     } else {
         const char *cur_gsk = std::getenv("GSK_RENDERER");
-        if (cur_gsk && std::string(cur_gsk) == "cairo") {
-            unsetenv("GSK_RENDERER");
+        if (!cur_gsk || !*cur_gsk || std::string(cur_gsk) == "cairo") {
+            setenv("GSK_RENDERER", "gl", 1);
+        }
+        std::error_code dmabuf_ec;
+        const bool dmabuf_fallback = fs::exists(fs::path(home_dir()) / ".cache/spinelos/webkit-no-dmabuf", dmabuf_ec);
+        const char *force_no_dmabuf = std::getenv("SPINEL_FORCE_NO_DMABUF");
+        if (!dmabuf_fallback && !(force_no_dmabuf && std::string(force_no_dmabuf) == "1")) {
+            unsetenv("WEBKIT_DISABLE_DMABUF_RENDERER");
         }
     }
 #endif
