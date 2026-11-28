@@ -37,8 +37,11 @@ struct DockItem {
     bool activated = false;
     bool minimized = false;
     bool closable = false;
+    bool launching = false;
+    int64_t launch_started_ms = 0;
     double anim_size = 48.0;
     double anim_lift = 0.0;
+    double anim_bounce = 0.0;
 };
 
 struct CcSliderCtx {
@@ -175,6 +178,21 @@ struct NativeShellState {
     double dock_hide_progress = 0.0;    // 0.0 = visible, 1.0 = hidden off bottom
     guint dock_autohide_timer = 0;
     guint dock_hide_grace_timer = 0;
+
+    struct LaunchingApp {
+        std::string key;
+        std::string tag;
+        std::string label;
+        std::string icon_path;
+        std::string kind;
+        std::vector<std::string> win_match;
+        int64_t started_ms = 0;
+    };
+    std::vector<LaunchingApp> launching_apps;
+    guint launch_cleanup_timer = 0;
+    std::map<uint64_t, bool> prev_win_minimized;
+    std::map<uint64_t, bool> prev_win_maximized;
+    std::map<std::string, double> dock_pulse_offsets;
 
     // Control Center
     GtkWindow *cc_backdrop_win = nullptr;

@@ -20,8 +20,10 @@
 #include <gtk/gtk.h>
 
 #include <algorithm>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -31,6 +33,51 @@ namespace fs = std::filesystem;
 namespace {
 
 GtkApplication *g_app = nullptr;
+AppState *g_active_app_state = nullptr;
+
+struct SpawnEarlyExitMsg {
+    std::string tag;
+    int exit_code = 0;
+    int term_sig = 0;
+    std::string log_tail;
+};
+
+std::string format_spawn_tag_label(const std::string &tag) {
+    if (tag == "Files") return "文件管理";
+    if (tag == "Terminal") return "终端";
+    if (tag == "IME-Config") return "输入法配置";
+    if (tag.rfind("App:", 0) == 0) return tag.substr(4);
+    if (tag.rfind("Store:", 0) == 0) return tag.substr(6);
+    if (tag.rfind("SteamGame:", 0) == 0) return "Steam 游戏 (" + tag.substr(10) + ")";
+    return tag.empty() ? "应用程序" : tag;
+}
+
+void on_spawn_early_exit(const std::string &tag, int exit_code, int term_sig, const std::string &log_tail) {
+    auto *msg = new SpawnEarlyExitMsg{tag, exit_code, term_sig, log_tail};
+    g_idle_add(+[](gpointer d) -> gboolean {
+        std::unique_ptr<SpawnEarlyExitMsg> m(static_cast<SpawnEarlyExitMsg *>(d));
+        AppState *st = g_active_app_state;
+        if (!st || st->shutting_down.load()) return G_SOURCE_REMOVE;
+        native_shell_finish_launching(st, m->tag);
+
+        std::string reason;
+        if (m->term_sig > 0) {
+            const char *sname = strsignal(m->term_sig);
+            reason = "程序异常崩溃退出（信号 " + std::to_string(m->term_sig) +
+                     (sname ? std::string(" / ") + sname : "") + "）";
+        } else if (m->exit_code == 127) {
+            reason = "找不到可执行程序或缺少运行库（退出码 127）";
+        } else {
+            reason = "程序启动后异常退出（退出码 " + std::to_string(m->exit_code) + "）";
+        }
+        if (!m->log_tail.empty()) {
+            reason += "\n" + m->log_tail;
+        }
+        reason += "\n详情日志: ~/.local/state/spinelos/apps.log";
+        notify_app_launch_failure(format_spawn_tag_label(m->tag), reason);
+        return G_SOURCE_REMOVE;
+    }, msg);
+}
 
 void notify_dbus_action(const char *bus_name,
                         const char *obj_path,
@@ -550,6 +597,8 @@ void native_shell_step_switcher(AppState *, bool prev) {
     notify_dbus_action("org.spinelos.shell", "/org/spinelos/shell", "switcher", false, prev ? "prev" : "next");
 }
 void native_shell_show_osd(AppState *, const std::string &, int, bool) {}
+void native_shell_notify_launching(AppState *, const std::string &) {}
+void native_shell_finish_launching(AppState *, const std::string &) {}
 #endif
 
 void handle_shell_command(AppState *state, const std::string &cmd) {
@@ -760,11 +809,15 @@ int main(int argc, char **argv) {
 
 #if SPINEL_HAS_WEBKIT
     AppState state;
+    g_active_app_state = &state;
+    set_spawn_early_exit_handler(on_spawn_early_exit);
     GtkApplication *app = gtk_application_new("org.spinelos.webui", G_APPLICATION_HANDLES_COMMAND_LINE);
     g_signal_connect(app, "command-line", G_CALLBACK(on_webui_command_line), &state);
     g_signal_connect(app, "activate", G_CALLBACK(on_webui_activate), &state);
     int status = g_application_run(G_APPLICATION(app), argc, argv);
     state.shutting_down.store(true);
+    set_spawn_early_exit_handler(nullptr);
+    g_active_app_state = nullptr;
     stop_audio_tests(&state);
     if (state.install_thread.joinable()) {
         state.install_thread.join();
@@ -789,11 +842,15 @@ int main(int argc, char **argv) {
 
     AppState state;
     state.sandbox_shell_mode = sandbox_mode;
+    g_active_app_state = &state;
+    set_spawn_early_exit_handler(on_spawn_early_exit);
     const char *app_id = sandbox_mode ? "org.spinelos.shell.sandbox" : "org.spinelos.shell";
     GtkApplication *app = gtk_application_new(app_id, G_APPLICATION_DEFAULT_FLAGS);
     g_signal_connect(app, "activate", G_CALLBACK(on_activate), &state);
     int status = g_application_run(G_APPLICATION(app), 1, argv);
     state.shutting_down.store(true);
+    set_spawn_early_exit_handler(nullptr);
+    g_active_app_state = nullptr;
     if (!sandbox_mode) {
         stop_clipboard_watcher();
         stop_gamepad_hotkey_listener();

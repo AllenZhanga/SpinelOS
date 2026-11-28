@@ -33,34 +33,59 @@ load_spinel_proxy() {
     return 0
   fi
   local conf="${XDG_CONFIG_HOME:-$HOME/.config}/spinelos/proxy.conf"
-  [[ -f "$conf" ]] || return 0
   local enabled="" http_host="" http_port="" socks_host="" socks_port="" no_proxy_v=""
-  while IFS='=' read -r k v; do
-    k="$(printf '%s' "$k" | tr -d ' \t\r\n')"
-    v="$(printf '%s' "$v" | tr -d '\r\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
-    case "$k" in
-      enabled) enabled="$v" ;;
-      http_host) http_host="$v" ;;
-      http_port) http_port="$v" ;;
-      socks_host) socks_host="$v" ;;
-      socks_port) socks_port="$v" ;;
-      no_proxy) no_proxy_v="$v" ;;
-    esac
-  done < "$conf"
-  [[ "$enabled" == "true" || "$enabled" == "1" ]] || return 0
-  if [[ -n "$http_host" && -n "$http_port" ]]; then
-    export http_proxy="http://${http_host}:${http_port}"
-    export https_proxy="http://${http_host}:${http_port}"
-    export HTTP_PROXY="$http_proxy"
-    export HTTPS_PROXY="$https_proxy"
+  if [[ -f "$conf" ]]; then
+    while IFS='=' read -r k v; do
+      k="$(printf '%s' "$k" | tr -d ' \t\r\n')"
+      v="$(printf '%s' "$v" | tr -d '\r\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+      case "$k" in
+        enabled) enabled="$v" ;;
+        http_host) http_host="$v" ;;
+        http_port) http_port="$v" ;;
+        socks_host) socks_host="$v" ;;
+        socks_port) socks_port="$v" ;;
+        no_proxy) no_proxy_v="$v" ;;
+      esac
+    done < "$conf"
   fi
-  if [[ -n "$socks_host" && -n "$socks_port" ]]; then
-    export all_proxy="socks5h://${socks_host}:${socks_port}"
-    export ALL_PROXY="$all_proxy"
+  if [[ "$enabled" == "true" || "$enabled" == "1" ]]; then
+    if [[ -n "$http_host" && -n "$http_port" ]]; then
+      export http_proxy="http://${http_host}:${http_port}"
+      export https_proxy="http://${http_host}:${http_port}"
+      export HTTP_PROXY="$http_proxy"
+      export HTTPS_PROXY="$https_proxy"
+    fi
+    if [[ -n "$socks_host" && -n "$socks_port" ]]; then
+      export all_proxy="socks5h://${socks_host}:${socks_port}"
+      export ALL_PROXY="$all_proxy"
+    fi
+    if [[ -n "$no_proxy_v" ]]; then
+      export no_proxy="$no_proxy_v"
+      export NO_PROXY="$no_proxy_v"
+    fi
+    return 0
   fi
-  if [[ -n "$no_proxy_v" ]]; then
-    export no_proxy="$no_proxy_v"
-    export NO_PROXY="$no_proxy_v"
+
+  # Fallback to GSettings (e.g. Clash Verge / MonoCloud managing GNOME proxy settings)
+  if command -v gsettings >/dev/null 2>&1; then
+    local gmode="" gh="" gp="" shost="" sport=""
+    gmode="$(gsettings get org.gnome.system.proxy mode 2>/dev/null | tr -d "' \r\n" || true)"
+    if [[ "$gmode" == "manual" ]]; then
+      gh="$(gsettings get org.gnome.system.proxy.http host 2>/dev/null | tr -d "' \r\n" || true)"
+      gp="$(gsettings get org.gnome.system.proxy.http port 2>/dev/null | tr -d "' \r\n" || true)"
+      shost="$(gsettings get org.gnome.system.proxy.socks host 2>/dev/null | tr -d "' \r\n" || true)"
+      sport="$(gsettings get org.gnome.system.proxy.socks port 2>/dev/null | tr -d "' \r\n" || true)"
+      if [[ -n "$gh" && -n "$gp" && "$gp" != "0" ]]; then
+        export http_proxy="http://${gh}:${gp}"
+        export https_proxy="http://${gh}:${gp}"
+        export HTTP_PROXY="$http_proxy"
+        export HTTPS_PROXY="$https_proxy"
+      fi
+      if [[ -n "$shost" && -n "$sport" && "$sport" != "0" ]]; then
+        export all_proxy="socks5h://${shost}:${sport}"
+        export ALL_PROXY="$all_proxy"
+      fi
+    fi
   fi
 }
 
@@ -252,11 +277,17 @@ chmod 0644 "$tmp_pkg"
 pkg_name="$(dpkg-deb -f "$tmp_pkg" Package | tr -d ' \t\r\n')"
 ls -1 /usr/share/applications/*.desktop 2>/dev/null | sort > "$before_list" || true
 
-sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
+apt_proxy_opts=()
+[ -n "${http_proxy:-}" ] && apt_proxy_opts+=(-o "Acquire::http::Proxy=${http_proxy}")
+[ -n "${https_proxy:-}" ] && apt_proxy_opts+=(-o "Acquire::https::Proxy=${https_proxy}")
+
+sudo --preserve-env=http_proxy,https_proxy,HTTP_PROXY,HTTPS_PROXY,all_proxy,ALL_PROXY,no_proxy,NO_PROXY \
+  DEBIAN_FRONTEND=noninteractive apt-get "${apt_proxy_opts[@]}" update -qq || true
 if [ ! -f /var/tmp/.spinel-desktop-deps-v3 ]; then
   # Pre-install common Electron/GTK desktop libs often omitted by third-party .deb Depends (e.g. libasound2t64 for Feishu),
   # bridge `gsettings` to the host via distrobox-host-exec, and align container timezone with the host.
-  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+  sudo --preserve-env=http_proxy,https_proxy,HTTP_PROXY,HTTPS_PROXY,all_proxy,ALL_PROXY,no_proxy,NO_PROXY \
+    DEBIAN_FRONTEND=noninteractive apt-get "${apt_proxy_opts[@]}" install -y --no-install-recommends \
     libasound2t64 libgtk-3-0t64 libgbm1 libdrm2 libcups2t64 libnspr4 libnss3 \
     libxcomposite1 libxdamage1 libxfixes3 libxkbcommon0 libxrandr2 libxshmfence1 \
     libxtst6 libxss1 libglib2.0-bin tzdata fonts-noto-cjk >/dev/null 2>&1 || true
@@ -270,8 +301,17 @@ if [ ! -f /var/tmp/.spinel-desktop-deps-v3 ]; then
   fi
   sudo touch /var/tmp/.spinel-desktop-deps-v3 || true
 fi
-if ! sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades "$tmp_pkg"; then
-  sudo DEBIAN_FRONTEND=noninteractive apt-get install -f -y
+if ! sudo --preserve-env=http_proxy,https_proxy,HTTP_PROXY,HTTPS_PROXY,all_proxy,ALL_PROXY,no_proxy,NO_PROXY \
+  DEBIAN_FRONTEND=noninteractive apt-get "${apt_proxy_opts[@]}" install -y --allow-downgrades "$tmp_pkg"; then
+  echo "[ERROR] apt-get 安装 $(basename "$tmp_pkg") 失败，请检查网络连接或代理设置。" >&2
+  exit 1
+fi
+if [ -n "$pkg_name" ]; then
+  pkg_status="$(dpkg-query -W -f='${Status}\n' "$pkg_name" 2>/dev/null || true)"
+  if [ "$pkg_status" != "install ok installed" ]; then
+    echo "[ERROR] 软件包 ${pkg_name} 未完成安装（当前状态: ${pkg_status:-未安装}）。" >&2
+    exit 1
+  fi
 fi
 
 ls -1 /usr/share/applications/*.desktop 2>/dev/null | sort > "$after_list" || true
@@ -309,7 +349,8 @@ pkg_name="$(rpm -qp --queryformat '%{NAME}' "$tmp_pkg" 2>/dev/null | tr -d ' \t\
 ls -1 /usr/share/applications/*.desktop 2>/dev/null | sort > "$before_list" || true
 
 if [ ! -f /var/tmp/.spinel-desktop-deps-v3 ]; then
-  sudo dnf install -y alsa-lib gtk3 mesa-libgbm libdrm cups-libs nspr nss \
+  sudo --preserve-env=http_proxy,https_proxy,HTTP_PROXY,HTTPS_PROXY,all_proxy,ALL_PROXY,no_proxy,NO_PROXY \
+    dnf install -y alsa-lib gtk3 mesa-libgbm libdrm cups-libs nspr nss \
     libXcomposite libXdamage libXfixes libxkbcommon libXrandr libxshmfence \
     libXtst libXScrnSaver glib2 tzdata google-noto-sans-cjk-fonts >/dev/null 2>&1 || true
   if [ -x /usr/bin/distrobox-host-exec ] && [ ! -e /usr/local/bin/gsettings ]; then
@@ -317,7 +358,12 @@ if [ ! -f /var/tmp/.spinel-desktop-deps-v3 ]; then
   fi
   sudo touch /var/tmp/.spinel-desktop-deps-v3 || true
 fi
-sudo dnf install -y "$tmp_pkg"
+sudo --preserve-env=http_proxy,https_proxy,HTTP_PROXY,HTTPS_PROXY,all_proxy,ALL_PROXY,no_proxy,NO_PROXY \
+  dnf install -y "$tmp_pkg"
+if [ -n "$pkg_name" ] && ! rpm -q "$pkg_name" >/dev/null 2>&1; then
+  echo "[ERROR] 软件包 ${pkg_name} 未完成安装。" >&2
+  exit 1
+fi
 
 ls -1 /usr/share/applications/*.desktop 2>/dev/null | sort > "$after_list" || true
 new_desktops="$(comm -13 "$before_list" "$after_list" || true)"

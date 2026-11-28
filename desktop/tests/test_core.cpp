@@ -1,5 +1,9 @@
 #include "test_harness.hpp"
 
+#include <atomic>
+#include <chrono>
+#include <thread>
+
 namespace spinel_test {
 
 namespace {
@@ -662,6 +666,42 @@ void test_async_tasks_and_files_ops() {
     EXPECT(spinel::files::move_or_copy_paths_to_dir({moved_out[0]}, dst_dir, false, moved_out, move_err));
     EXPECT(moved_out.size() == 1 && fs::exists(dst_dir / "sample (副本).txt"));
     EXPECT(!fs::exists(ops_root / "sample (副本).txt"));
+
+    // Crash log extraction and early-exit handler verification
+    const std::string raw_log =
+        "[App:demo] $ demo-bin --start\n"
+        "vkQueuePresentKHR(): VK_SUBOPTIMAL_KHR\n"
+        "error while loading shared libraries: libfoo.so: cannot open shared object file\n"
+        "Fatal startup failure\n";
+    const std::string tail = extract_crash_log_tail(raw_log);
+    EXPECT(tail.find("vkQueuePresentKHR") == std::string::npos);
+    EXPECT(tail.find("libfoo.so") != std::string::npos);
+    EXPECT(tail.find("Fatal startup failure") != std::string::npos);
+
+    struct EarlyState {
+        std::atomic<bool> called{false};
+        std::atomic<int> code{-1};
+        std::string tag;
+    };
+    static EarlyState *g_early_ptr = nullptr;
+    EarlyState early;
+    g_early_ptr = &early;
+    set_spawn_early_exit_handler(+[](const std::string &t, int c, int, const std::string &) {
+        if (g_early_ptr) {
+            g_early_ptr->tag = t;
+            g_early_ptr->code.store(c);
+            g_early_ptr->called.store(true);
+        }
+    });
+    spawn_argv_logged({"sh", "-c", "echo boom >&2; exit 42"}, "App:crash-test");
+    for (int i = 0; i < 60 && !early.called.load(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    set_spawn_early_exit_handler(nullptr);
+    g_early_ptr = nullptr;
+    EXPECT(early.called.load());
+    EXPECT(early.code.load() == 42);
+    EXPECT(early.tag == "App:crash-test");
 }
 
 

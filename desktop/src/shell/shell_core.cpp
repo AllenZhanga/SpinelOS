@@ -774,12 +774,14 @@ void trigger_cmd(AppState *state, const std::string &cmd) {
     if (cmd.rfind("dock:exec:", 0) == 0) {
         std::string bin = cmd.substr(10);
         if (!bin.empty() && has_executable(bin)) {
-            spawn_argv_detached({bin});
+            native_shell_notify_launching(state, cmd);
+            spawn_argv_logged({bin}, "App:" + bin);
         } else if (!bin.empty()) {
             notify_app_launch_failure(bin, "找不到可执行文件。应用可能已移动或卸载。");
         }
         return;
     }
+    native_shell_notify_launching(state, cmd);
     handle_shell_command(state, cmd);
 }
 
@@ -1263,6 +1265,10 @@ void shutdown_native_shell(AppState *state) {
     if (ns->osd_timer) g_source_remove(ns->osd_timer);
     if (ns->clock_timer_id) g_source_remove(ns->clock_timer_id);
     if (ns->dock_anim_timer) g_source_remove(ns->dock_anim_timer);
+    if (ns->launch_cleanup_timer) {
+        g_source_remove(ns->launch_cleanup_timer);
+        ns->launch_cleanup_timer = 0;
+    }
     if (ns->monitor_model) {
         if (ns->monitor_sig_id) g_signal_handler_disconnect(ns->monitor_model, ns->monitor_sig_id);
         g_object_unref(ns->monitor_model);
