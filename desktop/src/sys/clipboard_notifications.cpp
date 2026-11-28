@@ -151,7 +151,10 @@ void sync_notification_theme(bool is_light) {
     oss << "\n[mode=do-not-disturb]\n"
         << "invisible=1\n";
     if (write_text_file(mako_cfg.string(), oss.str()) && has_executable("makoctl")) {
-        spawn_argv_detached({"makoctl", "reload"});
+        const char *isolated = std::getenv("SPINEL_TEST_ISOLATED");
+        if (!isolated || *isolated != '1') {
+            spawn_argv_detached({"makoctl", "reload"});
+        }
     }
 }
 

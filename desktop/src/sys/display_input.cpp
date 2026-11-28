@@ -165,7 +165,13 @@ void write_fcitx5_classicui(bool is_light, bool force_overwrite) {
     write_text_file(cui.string(), out.str());
 }
 
+bool is_test_isolated() {
+    const char *v = std::getenv("SPINEL_TEST_ISOLATED");
+    return v && *v == '1';
+}
+
 void reload_fcitx5_classicui_and_config() {
+    if (is_test_isolated()) return;
     std::string pg_out;
     int pg_rc = 1;
     if (!run_argv_capture({"pgrep", "-x", "fcitx5"}, pg_out, pg_rc) || pg_rc != 0) {
@@ -249,6 +255,7 @@ void write_fcitx5_rime_addon_conf() {
 }
 
 void stop_fcitx5_sync() {
+    if (is_test_isolated()) return;
     if (!has_executable("pkill")) return;
     std::string out;
     int rc = 0;
@@ -344,6 +351,7 @@ void write_rime_default_custom(bool prefer_rime_ice, bool traditional = false) {
 }
 
 void ensure_rime_chinese_mode_dbus() {
+    if (is_test_isolated()) return;
     g_autoptr(GDBusConnection) bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr);
     if (!bus) return;
     g_dbus_connection_call(bus, "org.fcitx.Fcitx5", "/rime", "org.fcitx.Fcitx.Rime1",
@@ -488,6 +496,7 @@ void sync_fcitx5_theme(bool is_light) {
 }
 
 void sync_terminal_theme(bool is_light) {
+    if (is_test_isolated()) return;
     if (!has_executable("gsettings")) return;
     std::string scheme = is_light ? "prefer-light" : "prefer-dark";
     std::string style = is_light ? "light" : "dark";
@@ -926,7 +935,9 @@ bool write_labwc_rc(bool is_light, const ShortcutConfig &sc) {
         }
     }
     if (write_text_file(user_rc.string(), desired)) {
-        spawn_argv_detached({"pkill", "-HUP", "-x", "labwc"});
+        if (!is_test_isolated()) {
+            spawn_argv_detached({"pkill", "-HUP", "-x", "labwc"});
+        }
         return true;
     }
     return false;

@@ -30,6 +30,12 @@ struct TempHomeGuard {
     bool had_data_home = false;
     std::string old_config_home;
     bool had_config_home = false;
+    std::string old_dbus;
+    bool had_dbus = false;
+    std::string old_wayland;
+    bool had_wayland = false;
+    std::string old_display;
+    bool had_display = false;
     fs::path tmp_dir;
 
     TempHomeGuard() {
@@ -46,6 +52,18 @@ struct TempHomeGuard {
             had_config_home = true;
             old_config_home = config_home;
         }
+        if (const char *dbus = std::getenv("DBUS_SESSION_BUS_ADDRESS")) {
+            had_dbus = true;
+            old_dbus = dbus;
+        }
+        if (const char *wl = std::getenv("WAYLAND_DISPLAY")) {
+            had_wayland = true;
+            old_wayland = wl;
+        }
+        if (const char *disp = std::getenv("DISPLAY")) {
+            had_display = true;
+            old_display = disp;
+        }
         tmp_dir = fs::temp_directory_path() / ("spinel-test-" + std::to_string(::getpid()));
         std::error_code ec;
         fs::remove_all(tmp_dir, ec);
@@ -53,6 +71,10 @@ struct TempHomeGuard {
         setenv("HOME", tmp_dir.c_str(), 1);
         setenv("XDG_DATA_HOME", (tmp_dir / "data").c_str(), 1);
         setenv("XDG_CONFIG_HOME", (tmp_dir / "config").c_str(), 1);
+        setenv("SPINEL_TEST_ISOLATED", "1", 1);
+        unsetenv("DBUS_SESSION_BUS_ADDRESS");
+        unsetenv("WAYLAND_DISPLAY");
+        unsetenv("DISPLAY");
     }
 
     ~TempHomeGuard() {
@@ -65,6 +87,13 @@ struct TempHomeGuard {
         else unsetenv("XDG_DATA_HOME");
         if (had_config_home) setenv("XDG_CONFIG_HOME", old_config_home.c_str(), 1);
         else unsetenv("XDG_CONFIG_HOME");
+        if (had_dbus) setenv("DBUS_SESSION_BUS_ADDRESS", old_dbus.c_str(), 1);
+        else unsetenv("DBUS_SESSION_BUS_ADDRESS");
+        if (had_wayland) setenv("WAYLAND_DISPLAY", old_wayland.c_str(), 1);
+        else unsetenv("WAYLAND_DISPLAY");
+        if (had_display) setenv("DISPLAY", old_display.c_str(), 1);
+        else unsetenv("DISPLAY");
+        unsetenv("SPINEL_TEST_ISOLATED");
         std::error_code ec;
         fs::remove_all(tmp_dir, ec);
     }

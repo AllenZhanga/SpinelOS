@@ -403,7 +403,8 @@ std::string reveal_app_path(const DesktopApp &app) {
         const auto target = desktop_exec_target(argv);
         const fs::path program = argv[target.index];
         const fs::path name = program.filename();
-        if (name == "env" || name == "sh" || name == "bash" || name == "xdg-open" || name == "flatpak") {
+        if (name == "env" || name == "sh" || name == "bash" || name == "xdg-open" ||
+            name == "flatpak" || name == "distrobox-enter" || name == "distrobox") {
             return app.desktop_file.string();
         }
         std::error_code ec;
