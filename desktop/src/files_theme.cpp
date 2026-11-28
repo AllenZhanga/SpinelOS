@@ -94,7 +94,19 @@ void update_theme(FilesThemeBinding &binding) {
         << ".sf-ql-title { font-size: 15px; font-weight: 700; }\n"
         << ".sf-ql-body { padding: 16px; }\n"
         << ".sf-ql-frame { background: " << card_bg << "; border: 1px solid " << border << "; border-radius: 12px; padding: 12px; }\n"
-        << ".sf-ql-code { font-family: \"JetBrains Mono\", ui-monospace, monospace; font-size: 12.5px; background: transparent; color: " << fg << "; }\n";
+        << ".sf-ql-code { font-family: \"JetBrains Mono\", ui-monospace, monospace; font-size: 12.5px; background: transparent; color: " << fg << "; }\n"
+        << ".sf-home-wrap { padding: 20px 26px 28px 26px; }\n"
+        << ".sf-home-section { font-size: 14px; font-weight: 700; color: " << fg << "; margin-top: 4px; margin-bottom: 6px; }\n"
+        << ".sf-home-card { background: " << card_bg << "; color: " << fg << "; border: 1px solid " << border << "; border-radius: 12px; padding: 12px 14px; }\n"
+        << ".sf-home-card:hover { border-color: " << accent << "; background: " << hover_bg << "; }\n"
+        << ".sf-folder-card { min-width: 176px; }\n"
+        << ".sf-drive-card { min-width: 272px; padding: 14px 16px; }\n"
+        << ".sf-drive-title { font-size: 13.5px; font-weight: 700; color: " << fg << "; }\n"
+        << ".sf-drive-fs { font-size: 11px; color: " << muted << "; background: " << hover_bg << "; border-radius: 6px; padding: 2px 7px; }\n"
+        << "progressbar.sf-drive-prog trough { min-height: 7px; border-radius: 4px; background: rgba(128, 128, 128, 0.20); }\n"
+        << "progressbar.sf-drive-prog progress { min-height: 7px; border-radius: 4px; background: " << accent << "; }\n"
+        << "progressbar.sf-drive-prog.is-warn progress { background: #f59e0b; }\n"
+        << "progressbar.sf-drive-prog.is-full progress { background: #ef4444; }\n";
 
     gtk_css_provider_load_from_string(binding.css, css.str().c_str());
 }

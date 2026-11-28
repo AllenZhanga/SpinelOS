@@ -55,6 +55,15 @@ struct MountItem {
     bool removable = false;
 };
 
+inline const fs::path &computer_home_path() {
+    static const fs::path p("spinel://computer");
+    return p;
+}
+
+inline bool is_computer_home(const fs::path &p) {
+    return p == computer_home_path();
+}
+
 enum class ClipOp { None, Copy, Cut };
 
 // Lightweight GObject wrapper so GListStore + GtkListView/GtkGridView virtualize 100k+ items effortlessly
@@ -105,6 +114,7 @@ struct FilesWin {
     GtkWidget *btn_up = nullptr;
     GtkWidget *btn_view_mode = nullptr;
     GtkWidget *btn_hidden = nullptr;
+    GtkWidget *btn_new_dir = nullptr;
     GtkWidget *btn_path_edit = nullptr;
     GtkWidget *btn_restore_trash = nullptr;
     GtkWidget *btn_empty_trash = nullptr;
@@ -119,10 +129,13 @@ struct FilesWin {
     GtkWidget *places_box = nullptr;
     GtkWidget *drives_box = nullptr;
     GtkWidget *content_scroll = nullptr;
+    GtkWidget *home_box = nullptr;
     GtkWidget *list_view = nullptr;
     GtkWidget *grid_view = nullptr;
     GtkWidget *view_stack = nullptr;
     GtkWidget *status_label = nullptr;
+
+    std::vector<spinel::files::DiskVolumeInfo> home_volumes;
 
     bool pick_dir_mode = false;
     std::string *pick_dir_out = nullptr;
@@ -666,8 +679,9 @@ void do_delete_selected(FilesWin *fw, bool permanent) {
 }
 
 void open_terminal_at(const fs::path &dir) {
+    fs::path target = is_computer_home(dir) ? fs::path(home_dir()) : dir;
     std::string term = has_executable("spinel-terminal") ? "spinel-terminal" : (has_executable("ptyxis") ? "ptyxis" : "foot");
-    spawn_argv_detached({term, "--working-directory", dir.string()});
+    spawn_argv_detached({term, "--working-directory", target.string()});
 }
 
 bool open_store_for_missing_wine(GtkWindow *parent, const GError *launch_error) {
@@ -1653,7 +1667,11 @@ void show_context_menu(FilesWin *fw, GtkWidget *anchor, double x, double y, cons
         sel = {item_path};
     }
 
-    if (is_in_trash_dir(fw->current_dir)) {
+    if (is_computer_home(fw->current_dir)) {
+        add_btn("刷新驱动器与空间", false, [fw]() { refresh_current_dir(fw); });
+        add_btn("打开用户主目录", false, [fw]() { navigate_to(fw, fs::path(home_dir()), true); });
+        add_btn("在此打开终端", false, []() { open_terminal_at(fs::path(home_dir())); });
+    } else if (is_in_trash_dir(fw->current_dir)) {
         if (sel.size() > 1) {
             std::string n_str = std::to_string(sel.size());
             add_btn(("还原选中的 " + n_str + " 项到原位置").c_str(), false, [fw, sel]() { do_restore_from_trash(fw, sel); });
@@ -1844,6 +1862,7 @@ void rebuild_sidebar(FilesWin *fw) {
     fs::create_directories(trash_info_dir(), init_ec);
     struct PlaceDef { const char *name; fs::path path; const char *icon; };
     std::vector<PlaceDef> places = {
+        {"此电脑", computer_home_path(), "computer-symbolic"},
         {"主目录", home, "user-home-symbolic"},
         {"桌面", home / "Desktop", "user-desktop-symbolic"},
         {"下载", home / "Downloads", "folder-download-symbolic"},
@@ -1855,7 +1874,7 @@ void rebuild_sidebar(FilesWin *fw) {
 
     for (const auto &pl : places) {
         std::error_code ec;
-        if (!fs::exists(pl.path, ec)) continue;
+        if (!is_computer_home(pl.path) && !fs::exists(pl.path, ec)) continue;
         GtkWidget *btn = gtk_button_new();
         gtk_button_set_has_frame(GTK_BUTTON(btn), FALSE);
         gtk_widget_add_css_class(btn, "sf-nav-btn");
@@ -1947,6 +1966,16 @@ void rebuild_sidebar(FilesWin *fw) {
 
 void rebuild_breadcrumbs(FilesWin *fw) {
     clear_box_children(fw->crumb_box);
+    if (is_computer_home(fw->current_dir)) {
+        GtkWidget *b = gtk_button_new_with_label("此电脑");
+        gtk_widget_add_css_class(b, "sf-crumb-pill");
+        g_signal_connect(b, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
+            navigate_to(static_cast<FilesWin *>(d), computer_home_path(), false);
+        }), fw);
+        gtk_box_append(GTK_BOX(fw->crumb_box), b);
+        gtk_editable_set_text(GTK_EDITABLE(fw->path_entry), "此电脑");
+        return;
+    }
     std::vector<fs::path> parts;
     fs::path cur = fw->current_dir;
     while (!cur.empty()) {
@@ -1983,6 +2012,22 @@ void rebuild_breadcrumbs(FilesWin *fw) {
 
 void update_status_bar(FilesWin *fw) {
     std::ostringstream status;
+    if (is_computer_home(fw->current_dir)) {
+        std::uintmax_t sum_avail = 0;
+        std::uintmax_t sum_total = 0;
+        for (const auto &v : fw->home_volumes) {
+            sum_avail += v.available_bytes;
+            sum_total += v.total_bytes;
+        }
+        status << "此电脑 · " << fw->home_volumes.size() << " 个设备和驱动器";
+        if (sum_total > 0) {
+            status << " · 总可用 " << format_size(sum_avail) << " / 共 " << format_size(sum_total);
+        }
+        status << " · 点击卡片即可打开";
+        gtk_label_set_text(GTK_LABEL(fw->status_label), status.str().c_str());
+        if (fw->btn_restore_trash) gtk_widget_set_visible(fw->btn_restore_trash, FALSE);
+        return;
+    }
     if (fw->scanning) {
         status << "正在读取目录...";
     } else {
@@ -2053,10 +2098,236 @@ void apply_visible_filter(FilesWin *fw) {
     update_status_bar(fw);
 }
 
+void rebuild_home_view(FilesWin *fw) {
+    if (!fw || !fw->home_box) return;
+    clear_box_children(fw->home_box);
+
+    std::string q = to_lower_copy(trim_copy(fw->search_entry ? gtk_editable_get_text(GTK_EDITABLE(fw->search_entry)) : ""));
+    fw->home_volumes = list_disk_volumes();
+
+    GtkWidget *head = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    GtkWidget *title_col = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_widget_set_hexpand(title_col, TRUE);
+    GtkWidget *htitle = gtk_label_new("此电脑");
+    gtk_widget_add_css_class(htitle, "sf-ql-title");
+    gtk_widget_set_halign(htitle, GTK_ALIGN_START);
+    GtkWidget *hsub = gtk_label_new("快速访问常用目录，并实时查看本机磁盘分区与外置挂载设备空间");
+    gtk_widget_add_css_class(hsub, "sf-muted");
+    gtk_widget_set_halign(hsub, GTK_ALIGN_START);
+    gtk_box_append(GTK_BOX(title_col), htitle);
+    gtk_box_append(GTK_BOX(title_col), hsub);
+
+    GtkWidget *ref_btn = gtk_button_new_with_label("刷新空间");
+    gtk_widget_add_css_class(ref_btn, "sf-tool-btn");
+    g_signal_connect(ref_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
+        refresh_current_dir(static_cast<FilesWin *>(d));
+    }), fw);
+    gtk_box_append(GTK_BOX(head), title_col);
+    gtk_box_append(GTK_BOX(head), ref_btn);
+    gtk_box_append(GTK_BOX(fw->home_box), head);
+
+    struct QuickFolder { const char *name; const char *sub; fs::path path; const char *icon; };
+    fs::path home(home_dir());
+    std::vector<QuickFolder> folders = {
+        {"桌面", "Desktop", home / "Desktop", "user-desktop-symbolic"},
+        {"下载", "Downloads", home / "Downloads", "folder-download-symbolic"},
+        {"文档", "Documents", home / "Documents", "folder-documents-symbolic"},
+        {"图片", "Pictures", home / "Pictures", "folder-pictures-symbolic"},
+        {"视频", "Videos", home / "Videos", "folder-videos-symbolic"},
+        {"音乐", "Music", home / "Music", "folder-music-symbolic"},
+        {"主目录", "Home", home, "user-home-symbolic"},
+    };
+
+    std::vector<QuickFolder> visible_folders;
+    std::error_code ec;
+    for (const auto &f : folders) {
+        if (!fs::exists(f.path, ec)) continue;
+        if (!q.empty() && to_lower_copy(std::string(f.name) + " " + f.sub).find(q) == std::string::npos) continue;
+        visible_folders.push_back(f);
+    }
+
+    if (!visible_folders.empty()) {
+        GtkWidget *sec1 = gtk_label_new(("常用文件夹 (" + std::to_string(visible_folders.size()) + ")").c_str());
+        gtk_widget_add_css_class(sec1, "sf-home-section");
+        gtk_widget_set_halign(sec1, GTK_ALIGN_START);
+        gtk_box_append(GTK_BOX(fw->home_box), sec1);
+
+        GtkWidget *fgrid = gtk_flow_box_new();
+        gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(fgrid), GTK_SELECTION_NONE);
+        gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(fgrid), TRUE);
+        gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(fgrid), 2);
+        gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(fgrid), 5);
+        gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(fgrid), 10);
+        gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(fgrid), 10);
+
+        for (const auto &f : visible_folders) {
+            GtkWidget *btn = gtk_button_new();
+            gtk_widget_add_css_class(btn, "sf-home-card");
+            gtk_widget_add_css_class(btn, "sf-folder-card");
+            GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+            GtkWidget *ico = gtk_image_new_from_icon_name(f.icon);
+            gtk_image_set_pixel_size(GTK_IMAGE(ico), 28);
+            gtk_widget_add_css_class(ico, "sf-ico-dir");
+            GtkWidget *col = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+            GtkWidget *t = gtk_label_new(f.name);
+            gtk_widget_add_css_class(t, "sf-drive-title");
+            gtk_widget_set_halign(t, GTK_ALIGN_START);
+            GtkWidget *s = gtk_label_new(f.sub);
+            gtk_widget_add_css_class(s, "sf-muted");
+            gtk_widget_set_halign(s, GTK_ALIGN_START);
+            gtk_box_append(GTK_BOX(col), t);
+            gtk_box_append(GTK_BOX(col), s);
+            gtk_box_append(GTK_BOX(row), ico);
+            gtk_box_append(GTK_BOX(row), col);
+            gtk_button_set_child(GTK_BUTTON(btn), row);
+            gtk_widget_set_tooltip_text(btn, f.path.c_str());
+
+            auto *p = new fs::path(f.path);
+            g_object_set_data_full(G_OBJECT(btn), "sf-path", p, +[](gpointer x) { delete static_cast<fs::path *>(x); });
+            g_signal_connect(btn, "clicked", G_CALLBACK(+[](GtkButton *b, gpointer d) {
+                auto *target = static_cast<fs::path *>(g_object_get_data(G_OBJECT(b), "sf-path"));
+                if (target) navigate_to(static_cast<FilesWin *>(d), *target, true);
+            }), fw);
+            gtk_flow_box_insert(GTK_FLOW_BOX(fgrid), btn, -1);
+        }
+        gtk_box_append(GTK_BOX(fw->home_box), fgrid);
+    }
+
+    std::vector<DiskVolumeInfo> visible_vols;
+    for (const auto &v : fw->home_volumes) {
+        if (!q.empty()) {
+            std::string hay = to_lower_copy(v.name + " " + v.mount_path.string() + " " + v.fs_type + " " + v.device);
+            if (hay.find(q) == std::string::npos) continue;
+        }
+        visible_vols.push_back(v);
+    }
+
+    GtkWidget *sec2 = gtk_label_new(("设备和驱动器 (" + std::to_string(visible_vols.size()) + ")").c_str());
+    gtk_widget_add_css_class(sec2, "sf-home-section");
+    gtk_widget_set_halign(sec2, GTK_ALIGN_START);
+    gtk_box_append(GTK_BOX(fw->home_box), sec2);
+
+    if (visible_vols.empty()) {
+        GtkWidget *empty = gtk_label_new("没有匹配的磁盘驱动器");
+        gtk_widget_add_css_class(empty, "sf-muted");
+        gtk_widget_set_halign(empty, GTK_ALIGN_START);
+        gtk_box_append(GTK_BOX(fw->home_box), empty);
+        return;
+    }
+
+    GtkWidget *dgrid = gtk_flow_box_new();
+    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(dgrid), GTK_SELECTION_NONE);
+    gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(dgrid), TRUE);
+    gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(dgrid), 1);
+    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(dgrid), 3);
+    gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(dgrid), 12);
+    gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(dgrid), 12);
+
+    for (const auto &v : visible_vols) {
+        GtkWidget *btn = gtk_button_new();
+        gtk_widget_add_css_class(btn, "sf-home-card");
+        gtk_widget_add_css_class(btn, "sf-drive-card");
+
+        GtkWidget *card_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+
+        GtkWidget *top_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+        GtkWidget *ico = gtk_image_new_from_icon_name(
+            v.removable ? "drive-removable-media-symbolic" : "drive-harddisk-symbolic");
+        gtk_image_set_pixel_size(GTK_IMAGE(ico), 32);
+        gtk_widget_add_css_class(ico, "sf-ico-dir");
+
+        GtkWidget *name_col = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+        gtk_widget_set_hexpand(name_col, TRUE);
+        std::string display_title = v.mount_path == fs::path("/")
+            ? (v.name + " (/)")
+            : (v.name + " (" + v.mount_path.string() + ")");
+        GtkWidget *title_lbl = gtk_label_new(display_title.c_str());
+        gtk_widget_add_css_class(title_lbl, "sf-drive-title");
+        gtk_widget_set_halign(title_lbl, GTK_ALIGN_START);
+        gtk_label_set_ellipsize(GTK_LABEL(title_lbl), PANGO_ELLIPSIZE_MIDDLE);
+
+        GtkWidget *dev_lbl = gtk_label_new(v.device.c_str());
+        gtk_widget_add_css_class(dev_lbl, "sf-muted");
+        gtk_widget_set_halign(dev_lbl, GTK_ALIGN_START);
+        gtk_label_set_ellipsize(GTK_LABEL(dev_lbl), PANGO_ELLIPSIZE_MIDDLE);
+        gtk_box_append(GTK_BOX(name_col), title_lbl);
+        gtk_box_append(GTK_BOX(name_col), dev_lbl);
+
+        GtkWidget *fs_lbl = gtk_label_new(v.fs_type.c_str());
+        gtk_widget_add_css_class(fs_lbl, "sf-drive-fs");
+        gtk_widget_set_valign(fs_lbl, GTK_ALIGN_START);
+
+        gtk_box_append(GTK_BOX(top_row), ico);
+        gtk_box_append(GTK_BOX(top_row), name_col);
+        gtk_box_append(GTK_BOX(top_row), fs_lbl);
+
+        double used_ratio = 0.0;
+        std::uintmax_t used_bytes = 0;
+        if (v.total_bytes > 0) {
+            used_bytes = (v.total_bytes >= v.available_bytes) ? (v.total_bytes - v.available_bytes) : 0;
+            used_ratio = std::clamp(static_cast<double>(used_bytes) / static_cast<double>(v.total_bytes), 0.0, 1.0);
+        }
+        GtkWidget *prog = gtk_progress_bar_new();
+        gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(prog), used_ratio);
+        gtk_widget_add_css_class(prog, "sf-drive-prog");
+        if (used_ratio >= 0.92) gtk_widget_add_css_class(prog, "is-full");
+        else if (used_ratio >= 0.80) gtk_widget_add_css_class(prog, "is-warn");
+
+        GtkWidget *bot_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        std::string space_txt = v.total_bytes > 0
+            ? ("可用 " + format_size(v.available_bytes) + "，共 " + format_size(v.total_bytes))
+            : "容量未知";
+        GtkWidget *sp_lbl = gtk_label_new(space_txt.c_str());
+        gtk_widget_add_css_class(sp_lbl, "sf-muted");
+        gtk_widget_set_hexpand(sp_lbl, TRUE);
+        gtk_widget_set_halign(sp_lbl, GTK_ALIGN_START);
+
+        int pct = static_cast<int>(used_ratio * 100.0 + 0.5);
+        GtkWidget *pct_lbl = gtk_label_new(("已用 " + std::to_string(pct) + "%").c_str());
+        gtk_widget_add_css_class(pct_lbl, "sf-muted");
+        gtk_widget_set_halign(pct_lbl, GTK_ALIGN_END);
+
+        gtk_box_append(GTK_BOX(bot_row), sp_lbl);
+        gtk_box_append(GTK_BOX(bot_row), pct_lbl);
+
+        gtk_box_append(GTK_BOX(card_box), top_row);
+        gtk_box_append(GTK_BOX(card_box), prog);
+        gtk_box_append(GTK_BOX(card_box), bot_row);
+        gtk_button_set_child(GTK_BUTTON(btn), card_box);
+        gtk_widget_set_tooltip_text(btn, (v.mount_path.string() + " (" + v.device + ")").c_str());
+
+        auto *p = new fs::path(v.mount_path);
+        g_object_set_data_full(G_OBJECT(btn), "sf-path", p, +[](gpointer x) { delete static_cast<fs::path *>(x); });
+        g_signal_connect(btn, "clicked", G_CALLBACK(+[](GtkButton *b, gpointer d) {
+            auto *target = static_cast<fs::path *>(g_object_get_data(G_OBJECT(b), "sf-path"));
+            if (target) navigate_to(static_cast<FilesWin *>(d), *target, true);
+        }), fw);
+        gtk_flow_box_insert(GTK_FLOW_BOX(dgrid), btn, -1);
+    }
+    gtk_box_append(GTK_BOX(fw->home_box), dgrid);
+}
+
 void refresh_current_dir(FilesWin *fw) {
+    bool in_home = is_computer_home(fw->current_dir);
     gtk_widget_set_sensitive(fw->btn_back, fw->hist_idx > 0);
     gtk_widget_set_sensitive(fw->btn_fwd, fw->hist_idx + 1 < static_cast<int>(fw->history.size()));
-    gtk_widget_set_sensitive(fw->btn_up, fw->current_dir.has_parent_path() && fw->current_dir.parent_path() != fw->current_dir);
+    gtk_widget_set_sensitive(fw->btn_up, !in_home && fw->current_dir.has_parent_path() && fw->current_dir.parent_path() != fw->current_dir);
+    if (fw->btn_new_dir) gtk_widget_set_sensitive(fw->btn_new_dir, !in_home);
+    if (fw->btn_hidden) gtk_widget_set_sensitive(fw->btn_hidden, !in_home);
+    if (fw->btn_view_mode) gtk_widget_set_sensitive(fw->btn_view_mode, !in_home);
+
+    if (in_home) {
+        gtk_window_set_title(fw->win, "Spinel Files · 此电脑");
+        if (fw->btn_empty_trash) gtk_widget_set_visible(fw->btn_empty_trash, FALSE);
+        if (fw->btn_restore_trash) gtk_widget_set_visible(fw->btn_restore_trash, FALSE);
+        rebuild_sidebar(fw);
+        rebuild_breadcrumbs(fw);
+        fw->scanning = false;
+        rebuild_home_view(fw);
+        gtk_stack_set_visible_child_name(GTK_STACK(fw->view_stack), "home");
+        update_status_bar(fw);
+        return;
+    }
 
     std::string title = fw->current_dir.filename().string();
     if (is_in_trash_dir(fw->current_dir)) title = "回收站";
@@ -2109,13 +2380,16 @@ void refresh_current_dir(FilesWin *fw) {
 }
 
 void navigate_to(FilesWin *fw, const fs::path &dir, bool record_history) {
-    std::error_code ec;
-    fs::path clean = fs::weakly_canonical(dir, ec);
-    if (ec || !fs::is_directory(clean, ec)) {
-        clean = dir;
-        if (!fs::is_directory(clean, ec)) {
-            show_error_alert(fw, "无法打开目录", dir.string());
-            return;
+    fs::path clean = dir;
+    if (!is_computer_home(dir)) {
+        std::error_code ec;
+        clean = fs::weakly_canonical(dir, ec);
+        if (ec || !fs::is_directory(clean, ec)) {
+            clean = dir;
+            if (!fs::is_directory(clean, ec)) {
+                show_error_alert(fw, "无法打开目录", dir.string());
+                return;
+            }
         }
     }
     if (record_history) {
@@ -2551,7 +2825,11 @@ void build_files_window(GtkApplication *app,
         auto *w = static_cast<FilesWin *>(d);
         std::string txt = trim_copy(gtk_editable_get_text(GTK_EDITABLE(e)));
         set_path_edit_mode(w, false);
-        if (!txt.empty()) navigate_to(w, fs::path(txt), true);
+        if (txt == "此电脑" || to_lower_copy(txt) == "computer" || txt == computer_home_path().string()) {
+            navigate_to(w, computer_home_path(), true);
+        } else if (!txt.empty()) {
+            navigate_to(w, fs::path(txt), true);
+        }
     }), fw);
 
     fw->btn_path_edit = gtk_button_new_from_icon_name("document-edit-symbolic");
@@ -2563,7 +2841,7 @@ void build_files_window(GtkApplication *app,
     }), fw);
 
     fw->search_entry = gtk_entry_new();
-    gtk_entry_set_placeholder_text(GTK_ENTRY(fw->search_entry), "筛选当前目录...");
+    gtk_entry_set_placeholder_text(GTK_ENTRY(fw->search_entry), "筛选当前目录或驱动器...");
     gtk_widget_add_css_class(fw->search_entry, "sf-entry");
     gtk_widget_set_size_request(fw->search_entry, 170, -1);
     g_signal_connect(fw->search_entry, "changed", G_CALLBACK(+[](GtkEditable *, gpointer d) {
@@ -2572,14 +2850,15 @@ void build_files_window(GtkApplication *app,
         w->search_timer = g_timeout_add(50, +[](gpointer wd) -> gboolean {
             auto *win = static_cast<FilesWin *>(wd);
             win->search_timer = 0;
-            apply_visible_filter(win);
+            if (is_computer_home(win->current_dir)) rebuild_home_view(win);
+            else apply_visible_filter(win);
             return G_SOURCE_REMOVE;
         }, w);
     }), fw);
 
-    GtkWidget *new_dir_btn = gtk_button_new_with_label("+ 文件夹");
-    gtk_widget_add_css_class(new_dir_btn, "sf-tool-btn");
-    g_signal_connect(new_dir_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
+    fw->btn_new_dir = gtk_button_new_with_label("+ 文件夹");
+    gtk_widget_add_css_class(fw->btn_new_dir, "sf-tool-btn");
+    g_signal_connect(fw->btn_new_dir, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
         do_create_folder(static_cast<FilesWin *>(d));
     }), fw);
 
@@ -2625,7 +2904,7 @@ void build_files_window(GtkApplication *app,
 
     for (GtkWidget *w : {fw->btn_back, fw->btn_fwd, fw->btn_up, fw->crumb_scroll, fw->path_entry,
                          fw->btn_path_edit, fw->search_entry, fw->btn_restore_trash, fw->btn_empty_trash,
-                         new_dir_btn, fw->btn_hidden, fw->btn_view_mode, term_btn}) {
+                         fw->btn_new_dir, fw->btn_hidden, fw->btn_view_mode, term_btn}) {
         gtk_box_append(GTK_BOX(bar), w);
     }
 
@@ -2699,8 +2978,13 @@ void build_files_window(GtkApplication *app,
         }
     }), fw);
 
+    fw->home_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 16);
+    gtk_widget_add_css_class(fw->home_box, "sf-home-wrap");
+    gtk_widget_set_hexpand(fw->home_box, TRUE);
+
     fw->view_stack = gtk_stack_new();
     gtk_stack_set_transition_type(GTK_STACK(fw->view_stack), GTK_STACK_TRANSITION_TYPE_NONE);
+    gtk_stack_add_named(GTK_STACK(fw->view_stack), fw->home_box, "home");
     gtk_stack_add_named(GTK_STACK(fw->view_stack), fw->list_view, "list");
     gtk_stack_add_named(GTK_STACK(fw->view_stack), fw->grid_view, "grid");
 
@@ -2803,7 +3087,7 @@ struct StartLaunchTarget {
 };
 
 StartLaunchTarget resolve_start_target(int argc, char **argv) {
-    StartLaunchTarget res{fs::path(home_dir()), {}};
+    StartLaunchTarget res{computer_home_path(), {}};
     if (argc >= 2 && argv[1] && *argv[1]) {
         std::string arg = argv[1];
         if (arg.rfind("file://", 0) == 0) {

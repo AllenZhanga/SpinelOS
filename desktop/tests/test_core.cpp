@@ -702,6 +702,24 @@ void test_async_tasks_and_files_ops() {
     EXPECT(early.called.load());
     EXPECT(early.code.load() == 42);
     EXPECT(early.tag == "App:crash-test");
+
+    // Disk volume mount parsing ("此电脑" drive & space summary)
+    const std::string sample_mounts =
+        "proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\n"
+        "/dev/nvme0n1p3 / btrfs rw,relatime,ssd 0 0\n"
+        "/dev/nvme0n1p3 /home btrfs rw,relatime,ssd,subvol=/@home 0 0\n"
+        "/dev/nvme0n1p1 /boot vfat rw,relatime 0 0\n"
+        "/dev/nvme0n1p2 /mnt/ssd3000 ntfs3 rw,relatime 0 0\n"
+        "/dev/sda1 /run/media/allen/My\\040USB exfat rw,nosuid,nodev 0 0\n";
+    auto vols = spinel::files::parse_mounts_text(sample_mounts);
+    EXPECT(vols.size() == 3);
+    EXPECT(vols[0].mount_path == fs::path("/") && vols[0].name == "系统盘" && vols[0].is_system);
+    EXPECT(vols[1].mount_path == fs::path("/mnt/ssd3000") && vols[1].name == "ssd3000");
+    EXPECT(vols[2].mount_path == fs::path("/run/media/allen/My USB") && vols[2].name == "My USB" && vols[2].removable);
+
+    auto live_vols = spinel::files::list_disk_volumes();
+    EXPECT(!live_vols.empty());
+    EXPECT(live_vols[0].total_bytes > 0);
 }
 
 

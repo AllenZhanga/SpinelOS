@@ -1,11 +1,14 @@
 #include "files_ops.hpp"
 #include "common.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <fstream>
 #include <iomanip>
 #include <ios>
+#include <set>
 #include <sstream>
+#include <unordered_set>
 
 namespace fs = std::filesystem;
 
@@ -366,6 +369,130 @@ std::string sanitize_url_scheme(const std::string &raw) {
         if (std::isalnum(c) || c == '+' || c == '-' || c == '.') out += ch;
     }
     return out;
+}
+
+namespace {
+
+std::string unescape_proc_mount_field(const std::string &raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] == '\\' && i + 3 < raw.size() &&
+            raw[i + 1] >= '0' && raw[i + 1] <= '7' &&
+            raw[i + 2] >= '0' && raw[i + 2] <= '7' &&
+            raw[i + 3] >= '0' && raw[i + 3] <= '7') {
+            int val = (raw[i + 1] - '0') * 64 + (raw[i + 2] - '0') * 8 + (raw[i + 3] - '0');
+            out.push_back(static_cast<char>(val));
+            i += 3;
+        } else {
+            out.push_back(raw[i]);
+        }
+    }
+    return out;
+}
+
+bool is_ignored_fs_type(const std::string &fs_type) {
+    static const char *kPseudoFs[] = {
+        "proc", "sysfs", "devtmpfs", "devpts", "tmpfs", "securityfs", "cgroup", "cgroup2",
+        "pstore", "efivarfs", "bpf", "configfs", "debugfs", "tracefs", "hugetlbfs", "mqueue",
+        "fusectl", "overlay", "squashfs", "ramfs", "autofs", "binfmt_misc", "rpc_pipefs",
+        "fuse.portal", "fuse.gvfsd-fuse", "nsfs", "selinuxfs"
+    };
+    for (const char *p : kPseudoFs) {
+        if (fs_type == p) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+std::vector<DiskVolumeInfo> parse_mounts_text(const std::string &mounts_text) {
+    std::vector<DiskVolumeInfo> out;
+    std::istringstream in(mounts_text);
+    std::set<std::string> seen_mps;
+    std::unordered_set<std::string> seen_devs;
+    std::string line;
+    std::string root_dev;
+
+    struct RawEntry {
+        std::string dev;
+        std::string mp;
+        std::string fs_type;
+    };
+    std::vector<RawEntry> rows;
+    while (std::getline(in, line)) {
+        std::istringstream iss(line);
+        std::string dev, mp, fstype;
+        if (!(iss >> dev >> mp >> fstype)) continue;
+        mp = unescape_proc_mount_field(mp);
+        dev = unescape_proc_mount_field(dev);
+        if (is_ignored_fs_type(fstype)) continue;
+        if (!seen_mps.insert(mp).second) continue;
+        if (mp == "/") root_dev = dev;
+        rows.push_back({std::move(dev), std::move(mp), std::move(fstype)});
+    }
+
+    for (const auto &r : rows) {
+        const bool is_root = (r.mp == "/");
+        const bool is_user_media = (r.mp.rfind("/run/media/", 0) == 0 || r.mp.rfind("/media/", 0) == 0 ||
+                                    r.mp.rfind("/mnt/", 0) == 0);
+        const bool is_boot = (r.mp == "/boot" || r.mp.rfind("/boot/", 0) == 0 || r.mp == "/efi");
+        const bool is_internal_var = (r.mp.rfind("/var/", 0) == 0 || r.mp.rfind("/tmp", 0) == 0 ||
+                                      r.mp.rfind("/run/user", 0) == 0 || r.mp.rfind("/proc", 0) == 0 ||
+                                      r.mp.rfind("/sys", 0) == 0 || r.mp.rfind("/dev", 0) == 0 ||
+                                      r.mp.rfind("/snap/", 0) == 0);
+        if (is_boot || (is_internal_var && !is_user_media)) continue;
+
+        const bool is_block = (r.dev.rfind("/dev/", 0) == 0);
+        const bool is_net = (r.fs_type == "cifs" || r.fs_type == "nfs" || r.fs_type == "nfs4" ||
+                             r.fs_type == "fuse.sshfs" || r.fs_type == "9p" || r.fs_type == "virtiofs");
+        if (!is_root && !is_user_media && !is_block && !is_net) continue;
+
+        // Avoid duplicate Btrfs subvolume cards sharing the same root block device unless explicitly in /mnt or media.
+        if (!is_root && !is_user_media && r.dev == root_dev) continue;
+        if (!is_root && !is_user_media && !seen_devs.insert(r.dev).second) continue;
+        if (is_root) seen_devs.insert(r.dev);
+
+        DiskVolumeInfo v;
+        v.mount_path = fs::path(r.mp);
+        v.device = r.dev;
+        v.fs_type = r.fs_type;
+        v.is_system = is_root;
+        v.removable = (r.mp.rfind("/run/media/", 0) == 0 || r.mp.rfind("/media/", 0) == 0 ||
+                       r.dev.rfind("/dev/sd", 0) == 0);
+        if (is_root) {
+            v.name = "系统盘";
+        } else {
+            std::string fn = v.mount_path.filename().string();
+            v.name = fn.empty() ? r.mp : fn;
+        }
+        out.push_back(std::move(v));
+    }
+
+    std::sort(out.begin(), out.end(), [](const DiskVolumeInfo &a, const DiskVolumeInfo &b) {
+        if (a.is_system != b.is_system) return a.is_system > b.is_system;
+        if (a.removable != b.removable) return a.removable < b.removable;
+        return to_lower_copy(a.name) < to_lower_copy(b.name);
+    });
+    return out;
+}
+
+std::vector<DiskVolumeInfo> list_disk_volumes() {
+    std::ifstream ifs("/proc/mounts");
+    if (!ifs.is_open()) return {};
+    std::ostringstream buf;
+    buf << ifs.rdbuf();
+    auto vols = parse_mounts_text(buf.str());
+    for (auto &v : vols) {
+        std::error_code ec;
+        fs::space_info sp = fs::space(v.mount_path, ec);
+        if (!ec) {
+            v.total_bytes = sp.capacity;
+            v.free_bytes = sp.free;
+            v.available_bytes = sp.available;
+        }
+    }
+    return vols;
 }
 
 }  // namespace spinel::files

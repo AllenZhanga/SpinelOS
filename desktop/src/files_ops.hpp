@@ -34,4 +34,19 @@ std::string sanitize_app_slug(const std::string &raw);
 std::string guess_friendly_app_name(const std::filesystem::path &target);
 std::string sanitize_url_scheme(const std::string &raw);
 
+struct DiskVolumeInfo {
+    std::string name;
+    std::filesystem::path mount_path;
+    std::string device;
+    std::string fs_type;
+    bool is_system = false;
+    bool removable = false;
+    std::uintmax_t total_bytes = 0;
+    std::uintmax_t free_bytes = 0;
+    std::uintmax_t available_bytes = 0;
+};
+
+std::vector<DiskVolumeInfo> parse_mounts_text(const std::string &mounts_text);
+std::vector<DiskVolumeInfo> list_disk_volumes();
+
 }  // namespace spinel::files
