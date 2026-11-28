@@ -452,6 +452,9 @@ void append_nvidia_steam_envs(std::vector<std::pair<std::string, std::string>> &
     if (fs::exists("/sys/module/nvidia", ec) || fs::exists("/sys/module/nvidia_drm", ec)) {
         envs.emplace_back("PROTON_ENABLE_NVAPI", "1");
         envs.emplace_back("VKD3D_CONFIG", "dxr,dxr11");
+        // Unity/SDL2 native Vulkan games crash under wlroots + NVIDIA Wayland WSI with
+        // wp_linux_drm_syncobj_surface_v1 duplicate-surface protocol errors; force XWayland.
+        envs.emplace_back("SDL_VIDEODRIVER", "x11");
     }
 }
 
