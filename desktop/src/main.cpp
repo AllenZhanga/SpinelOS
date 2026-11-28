@@ -4,6 +4,7 @@
 #include "ipc_router.hpp"
 #include "native_shell.hpp"
 #include "steam_library.hpp"
+#include "spinel_dialog.hpp"
 #include "system_control.hpp"
 #include "theme_manager.hpp"
 
@@ -349,30 +350,19 @@ void push_all_telemetry(AppState *state) {
 #endif
 }
 
-void on_power_confirm_reply(GObject *source, GAsyncResult *res, gpointer user_data) {
-    bool is_shutdown = (user_data != nullptr);
-    int choice = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source), res, nullptr);
-    if (choice == 1) {
-        append_app_log(is_shutdown ? "[Power] 用户确认关机 (systemctl poweroff)" : "[Power] 用户确认重启 (systemctl reboot)");
-        spawn_argv_detached({"systemctl", is_shutdown ? "poweroff" : "reboot"});
-    }
-}
-
 void confirm_power_action(AppState *state, bool is_shutdown) {
     native_shell_set_cc_visible(state, false);
-    GtkAlertDialog *dlg = gtk_alert_dialog_new(
-        "%s", is_shutdown ? "确定要关闭 Spinel OS 电源吗？" : "确定要立即重启系统吗？"
-    );
-    gtk_alert_dialog_set_detail(
-        dlg, is_shutdown ? "关机前请确认正在运行的游戏或文档已保存。" : "重启会关闭所有打开的窗口与应用。"
-    );
-    const char *buttons[] = {"取消", is_shutdown ? "确定关机" : "确定重启", nullptr};
-    gtk_alert_dialog_set_buttons(dlg, buttons);
-    gtk_alert_dialog_set_cancel_button(dlg, 0);
-    gtk_alert_dialog_set_default_button(dlg, 0);
-    gtk_alert_dialog_choose(dlg, nullptr, nullptr, on_power_confirm_reply,
-                            is_shutdown ? GINT_TO_POINTER(1) : nullptr);
-    g_object_unref(dlg);
+    spinel_show_confirm(
+        nullptr,
+        is_shutdown ? "确定要关闭 Spinel OS 电源吗？" : "确定要立即重启系统吗？",
+        is_shutdown ? "关机前请确认正在运行的游戏或文档已保存。" : "重启会关闭所有打开的窗口与应用。",
+        is_shutdown ? "确定关机" : "确定重启",
+        SpinelDialogTone::Danger,
+        [is_shutdown](bool confirmed) {
+            if (!confirmed) return;
+            append_app_log(is_shutdown ? "[Power] 用户确认关机 (systemctl poweroff)" : "[Power] 用户确认重启 (systemctl reboot)");
+            spawn_argv_detached({"systemctl", is_shutdown ? "poweroff" : "reboot"});
+        });
 }
 
 gboolean on_telemetry_tick(gpointer user_data) {

@@ -1,23 +1,10 @@
 #include "files_theme.hpp"
-#include "common.hpp"
+#include "spinel_dialog.hpp"
 
-#include <filesystem>
-#include <fstream>
 #include <sstream>
 #include <string>
 
-namespace fs = std::filesystem;
-
 namespace {
-
-struct FilesTheme {
-    std::string id;
-    bool is_light = false;
-    std::string fg = "#f1f5f9";
-    std::string muted = "#94a3b8";
-    std::string accent = "#38bdf8";
-    bool operator==(const FilesTheme &) const = default;
-};
 
 struct FilesThemeBinding {
     explicit FilesThemeBinding(GdkDisplay *owner)
@@ -35,74 +22,15 @@ struct FilesThemeBinding {
 
     GdkDisplay *display;
     GtkCssProvider *css;
-    FilesTheme applied;
+    SpinelThemeColors applied;
     guint timer = 0;
 };
 
-FilesTheme load_active_files_theme() {
-    std::string id = trim_copy(read_first_line(
-        (fs::path(home_dir()) / ".config/spinelos/theme.conf").string(), ""
-    ));
-    if (id.empty()) {
-        std::string legacy = trim_copy(read_first_line(
-            (fs::path(home_dir()) / ".config/spinelos/wallpaper.conf").string(), ""
-        ));
-        if (legacy == "obsidian-purple") id = "obsidian-neon";
-        else if (legacy == "emerald-aurora") id = "emerald-nordic";
-        else id = "tahoe-light";
-    }
-
-    FilesTheme th;
-    th.id = id;
-    if (id == "tahoe-light") {
-        th.is_light = true;
-        th.fg = "#0f172a";
-        th.muted = "#64748b";
-        th.accent = "#0a84ff";
-    } else if (id == "emerald-nordic") {
-        th.fg = "#ecfdf5";
-        th.muted = "#6ee7b7";
-        th.accent = "#10b981";
-    } else if (id == "obsidian-neon") {
-        th.fg = "#f5f3ff";
-        th.muted = "#c4b5fd";
-        th.accent = "#a855f7";
-    } else if (id != "crystal-aurora") {
-        fs::path custom = fs::path(home_dir()) / ".config/spinelos/themes" / (id + ".theme");
-        std::ifstream ifs(custom);
-        std::string line;
-        while (std::getline(ifs, line)) {
-            line = trim_copy(line);
-            auto eq = line.find('=');
-            if (eq == std::string::npos) continue;
-            std::string k = trim_copy(line.substr(0, eq));
-            std::string v = trim_copy(line.substr(eq + 1));
-            if (k == "is_light") th.is_light = (v == "true" || v == "1");
-            else if (k == "ui_text") th.fg = v;
-            else if (k == "ui_muted") th.muted = v;
-            else if (k == "ui_accent") th.accent = v;
-        }
-    }
-    return th;
-}
-
-void sync_gtk_color_scheme(GdkDisplay *display, bool is_light) {
-    GtkSettings *settings = gtk_settings_get_for_display(display);
-#if GTK_CHECK_VERSION(4, 20, 0)
-    if (g_object_class_find_property(G_OBJECT_GET_CLASS(settings), "gtk-interface-color-scheme")) {
-        g_object_set(settings, "gtk-interface-color-scheme",
-                     is_light ? GTK_INTERFACE_COLOR_SCHEME_LIGHT : GTK_INTERFACE_COLOR_SCHEME_DARK, nullptr);
-        return;
-    }
-#endif
-    g_object_set(settings, "gtk-application-prefer-dark-theme", !is_light, nullptr);
-}
-
 void update_theme(FilesThemeBinding &binding) {
-    FilesTheme th = load_active_files_theme();
+    SpinelThemeColors th = spinel_load_theme_colors();
     if (binding.applied == th) return;
     if (binding.applied.id.empty() || binding.applied.is_light != th.is_light) {
-        sync_gtk_color_scheme(binding.display, th.is_light);
+        spinel_sync_gtk_color_scheme(binding.display, th.is_light);
     }
     binding.applied = th;
 

@@ -1,6 +1,7 @@
 #include "steam_library.hpp"
 #include "common.hpp"
 #include "native_shell.hpp"
+#include "spinel_dialog.hpp"
 #include "system_control.hpp"
 
 #include <fcntl.h>
@@ -353,37 +354,27 @@ void show_steam_alert(AppState *state, const std::string &title, const std::stri
     auto *msg = new AlertPrompt{state, title, detail};
     g_idle_add([](gpointer data) -> gboolean {
         std::unique_ptr<AlertPrompt> prompt(static_cast<AlertPrompt *>(data));
-        GtkAlertDialog *dlg = gtk_alert_dialog_new("%s", prompt->title.c_str());
-        gtk_alert_dialog_set_detail(dlg, prompt->detail.c_str());
-        const char *buttons[] = {"知道了", nullptr};
-        gtk_alert_dialog_set_buttons(dlg, buttons);
-        gtk_alert_dialog_choose(dlg, pick_alert_parent(prompt->state), nullptr, nullptr, nullptr);
-        g_object_unref(dlg);
+        spinel_show_alert(pick_alert_parent(prompt->state), prompt->title, prompt->detail, "知道了");
         return G_SOURCE_REMOVE;
     }, msg);
-}
-
-void on_steam_install_prompt_reply(GObject *source, GAsyncResult *res, gpointer user_data) {
-    auto *state = static_cast<AppState *>(user_data);
-    int choice = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source), res, nullptr);
-    if (choice == 1 && state && !state->shutting_down.load()) {
-        handle_shell_command(state, "store:open:steam");
-    }
 }
 
 void show_steam_install_prompt(AppState *state, const std::string &title, const std::string &detail) {
     auto *msg = new AlertPrompt{state, title, detail};
     g_idle_add([](gpointer data) -> gboolean {
         std::unique_ptr<AlertPrompt> prompt(static_cast<AlertPrompt *>(data));
-        GtkAlertDialog *dlg = gtk_alert_dialog_new("%s", prompt->title.c_str());
-        gtk_alert_dialog_set_detail(dlg, prompt->detail.c_str());
-        const char *buttons[] = {"取消", "去应用商店一键安装", nullptr};
-        gtk_alert_dialog_set_buttons(dlg, buttons);
-        gtk_alert_dialog_set_cancel_button(dlg, 0);
-        gtk_alert_dialog_set_default_button(dlg, 1);
-        gtk_alert_dialog_choose(dlg, pick_alert_parent(prompt->state), nullptr,
-                                on_steam_install_prompt_reply, prompt->state);
-        g_object_unref(dlg);
+        AppState *st = prompt->state;
+        spinel_show_confirm(
+            pick_alert_parent(st),
+            prompt->title,
+            prompt->detail,
+            "去应用商店一键安装",
+            SpinelDialogTone::Primary,
+            [st](bool confirmed) {
+                if (confirmed && st && !st->shutting_down.load()) {
+                    handle_shell_command(st, "store:open:steam");
+                }
+            });
         return G_SOURCE_REMOVE;
     }, msg);
 }

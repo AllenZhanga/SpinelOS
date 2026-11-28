@@ -2,6 +2,7 @@
 #include "common.hpp"
 #include "file_associations.hpp"
 #include "files_theme.hpp"
+#include "spinel_dialog.hpp"
 
 #include <gio/gio.h>
 
@@ -192,46 +193,44 @@ void set_manager_busy(ManagerState *ms, bool busy, const std::string &msg) {
 void on_uninstall_btn_clicked(GtkButton *, gpointer d) {
     auto *c = static_cast<UninstallRowCtx *>(d);
     if (!c || !c->ms || c->ms->busy) return;
-    GtkAlertDialog *dlg = gtk_alert_dialog_new("卸载 %s？", c->pkg.pkg.c_str());
-    gtk_alert_dialog_set_detail(dlg, "将从兼容容器中移除该软件包并清理桌面快捷方式。");
-    const char *btns[] = {"取消", "卸载", nullptr};
-    gtk_alert_dialog_set_buttons(dlg, btns);
-    gtk_alert_dialog_set_cancel_button(dlg, 0);
-    gtk_alert_dialog_set_default_button(dlg, 0);
+    auto cc = std::make_shared<WeakWindowCtx>(c->ms->window, c->pkg);
+    spinel_show_confirm(
+        c->ms->window,
+        "卸载 " + c->pkg.pkg + "？",
+        "将从兼容容器中移除该软件包并清理桌面快捷方式。",
+        "卸载",
+        SpinelDialogTone::Danger,
+        [cc](bool confirmed) {
+            if (!confirmed) return;
+            g_autoptr(GtkWindow) win = GTK_WINDOW(g_weak_ref_get(&cc->win));
+            if (!win) return;
+            auto *ms = static_cast<ManagerState *>(g_object_get_data(G_OBJECT(win), kManagerKey));
+            if (!ms || ms->busy) return;
+            set_manager_busy(ms, true, "正在卸载 " + cc->pkg.pkg + " …");
 
-    gtk_alert_dialog_choose(dlg, c->ms->window, nullptr, +[](GObject *src, GAsyncResult *res, gpointer ud) {
-        std::unique_ptr<WeakWindowCtx> cc(static_cast<WeakWindowCtx *>(ud));
-        if (gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(src), res, nullptr) != 1) return;
-        g_autoptr(GtkWindow) win = GTK_WINDOW(g_weak_ref_get(&cc->win));
-        if (!win) return;
-        auto *ms = static_cast<ManagerState *>(g_object_get_data(G_OBJECT(win), kManagerKey));
-        if (!ms || ms->busy) return;
-        set_manager_busy(ms, true, "正在卸载 " + cc->pkg.pkg + " …");
-
-        g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(
-            static_cast<GSubprocessFlags>(G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_MERGE));
-        std::string bin = resolve_spinel_pkg_bin();
-        g_autoptr(GError) err = nullptr;
-        g_autoptr(GSubprocess) proc = g_subprocess_launcher_spawn(
-            launcher, &err, bin.c_str(), "uninstall", cc->pkg.distro.c_str(), cc->pkg.pkg.c_str(), nullptr);
-        if (!proc) {
-            set_manager_busy(ms, false, err ? err->message : "卸载启动失败");
-            return;
-        }
-        auto *done_ctx = new WeakWindowCtx(win, cc->pkg);
-        g_subprocess_wait_check_async(proc, nullptr, +[](GObject *s, GAsyncResult *r, gpointer ud2) {
-            std::unique_ptr<WeakWindowCtx> dc(static_cast<WeakWindowCtx *>(ud2));
-            g_autoptr(GError) werr = nullptr;
-            bool ok = g_subprocess_wait_check_finish(G_SUBPROCESS(s), r, &werr);
-            g_autoptr(GtkWindow) w = GTK_WINDOW(g_weak_ref_get(&dc->win));
-            if (!w) return;
-            auto *m = static_cast<ManagerState *>(g_object_get_data(G_OBJECT(w), kManagerKey));
-            if (!m) return;
-            set_manager_busy(m, false, ok ? ("已卸载 " + dc->pkg.pkg) : "卸载失败，请检查日志。");
-            refresh_manager_list(m);
-        }, done_ctx);
-    }, new WeakWindowCtx(c->ms->window, c->pkg));
-    g_object_unref(dlg);
+            g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(
+                static_cast<GSubprocessFlags>(G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_MERGE));
+            std::string bin = resolve_spinel_pkg_bin();
+            g_autoptr(GError) err = nullptr;
+            g_autoptr(GSubprocess) proc = g_subprocess_launcher_spawn(
+                launcher, &err, bin.c_str(), "uninstall", cc->pkg.distro.c_str(), cc->pkg.pkg.c_str(), nullptr);
+            if (!proc) {
+                set_manager_busy(ms, false, err ? err->message : "卸载启动失败");
+                return;
+            }
+            auto *done_ctx = new WeakWindowCtx(win, cc->pkg);
+            g_subprocess_wait_check_async(proc, nullptr, +[](GObject *s, GAsyncResult *r, gpointer ud2) {
+                std::unique_ptr<WeakWindowCtx> dc(static_cast<WeakWindowCtx *>(ud2));
+                g_autoptr(GError) werr = nullptr;
+                bool ok = g_subprocess_wait_check_finish(G_SUBPROCESS(s), r, &werr);
+                g_autoptr(GtkWindow) w = GTK_WINDOW(g_weak_ref_get(&dc->win));
+                if (!w) return;
+                auto *m = static_cast<ManagerState *>(g_object_get_data(G_OBJECT(w), kManagerKey));
+                if (!m) return;
+                set_manager_busy(m, false, ok ? ("已卸载 " + dc->pkg.pkg) : "卸载失败，请检查日志。");
+                refresh_manager_list(m);
+            }, done_ctx);
+        });
 }
 
 void populate_manager_rows(ManagerState *ms, const std::vector<InstalledPkg> &pkgs) {
@@ -294,10 +293,9 @@ void refresh_manager_list(ManagerState *ms) {
 void show_linux_pkg_install_window(GtkApplication *app, const fs::path &pkg_path) {
     const auto kind = detect_linux_package_kind(pkg_path);
     if (kind == LinuxPackageKind::None) {
-        GtkAlertDialog *dlg = gtk_alert_dialog_new("不支持的软件包格式");
-        gtk_alert_dialog_set_detail(dlg, "请选择有效的 .deb 或 .rpm 安装包文件。");
-        gtk_alert_dialog_show(dlg, gtk_application_get_active_window(app));
-        g_object_unref(dlg);
+        spinel_show_alert(gtk_application_get_active_window(app),
+                          "不支持的软件包格式",
+                          "请选择有效的 .deb 或 .rpm 安装包文件。");
         return;
     }
 

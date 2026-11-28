@@ -146,6 +146,7 @@ add_executable(spinel-shell
     src/shell/shell_css.cpp
     src/shell/overlays.cpp
     src/shell/sandbox_pip.cpp
+    src/spinel_dialog.cpp
     src/window_tracker.cpp
     src/ai/json_util.cpp
     src/ai/agent_perms.cpp
@@ -207,6 +208,7 @@ add_executable(spinel-webui
     src/temp_memory.cpp
     src/app_store.cpp
     src/theme_manager.cpp
+    src/spinel_dialog.cpp
     src/ai/json_util.cpp
     src/ai/agent_perms.cpp
     src/ai/agent_tracker.cpp
@@ -255,6 +257,7 @@ add_executable(spinel-files
     src/files_ops.cpp
     src/file_associations.cpp
     src/files_theme.cpp
+    src/spinel_dialog.cpp
     src/windows_apps_window.cpp
     src/linux_pkg_window.cpp
     src/common.cpp
@@ -372,6 +375,7 @@ add_executable(spinel-tests
     src/theme_manager.cpp
     src/desktop_apps.cpp
     src/steam_library.cpp
+    src/spinel_dialog.cpp
     src/shell/sni_tray.cpp
     ${SPINEL_SYS_SOURCES}
     src/ai/json_util.cpp

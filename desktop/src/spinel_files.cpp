@@ -2,6 +2,7 @@
 #include "file_associations.hpp"
 #include "files_ops.hpp"
 #include "files_theme.hpp"
+#include "spinel_dialog.hpp"
 #include "sandbox_manager.hpp"
 #include "wine_launcher.hpp"
 #include "windows_apps_window.hpp"
@@ -319,12 +320,7 @@ void sync_selection_cache(FilesWin *fw) {
 }
 
 void show_error_alert(FilesWin *fw, const std::string &title, const std::string &detail) {
-    GtkAlertDialog *dlg = gtk_alert_dialog_new("%s", title.c_str());
-    gtk_alert_dialog_set_detail(dlg, detail.c_str());
-    const char *btns[] = {"确定", nullptr};
-    gtk_alert_dialog_set_buttons(dlg, btns);
-    gtk_alert_dialog_choose(dlg, fw->win, nullptr, nullptr, nullptr);
-    g_object_unref(dlg);
+    spinel_show_alert(fw ? fw->win : nullptr, title, detail);
 }
 
 template <typename Fn>
@@ -591,34 +587,31 @@ void do_empty_trash(FilesWin *fw) {
         if (fw->status_label) gtk_label_set_text(GTK_LABEL(fw->status_label), "回收站已经是空的");
         return;
     }
-    GtkAlertDialog *dlg = gtk_alert_dialog_new("确认清空回收站吗？");
-    gtk_alert_dialog_set_detail(dlg, "清空后将永久删除回收站内的全部文件（含已挂载分区回收站），无法恢复。");
-    const char *btns[] = {"取消", "清空回收站", nullptr};
-    gtk_alert_dialog_set_buttons(dlg, btns);
-    gtk_alert_dialog_set_cancel_button(dlg, 0);
-    gtk_alert_dialog_set_default_button(dlg, 0);
+    spinel_show_confirm(
+        fw->win,
+        "确认清空回收站吗？",
+        "清空后将永久删除回收站内的全部文件（含已挂载分区回收站），无法恢复。",
+        "清空回收站",
+        SpinelDialogTone::Danger,
+        [fw](bool confirmed) {
+            if (!confirmed) return;
 
-    gtk_alert_dialog_choose(dlg, fw->win, nullptr, +[](GObject *src, GAsyncResult *res, gpointer d) {
-        auto *w = static_cast<FilesWin *>(d);
-        int choice = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(src), res, nullptr);
-        if (choice != 1) return;
-
-        std::string out;
-        int rc = 1;
-        if (has_executable("gio")) {
-            run_argv_capture({"gio", "trash", "--empty"}, out, rc);
-        }
-        std::error_code ec;
-        for (const fs::path &dir : {trash_files_dir(), trash_info_dir(), trash_root_dir() / "expunged"}) {
-            if (!fs::is_directory(dir, ec)) continue;
-            for (const auto &entry : fs::directory_iterator(dir, ec)) {
-                fs::remove_all(entry.path(), ec);
+            std::string out;
+            int rc = 1;
+            if (has_executable("gio")) {
+                run_argv_capture({"gio", "trash", "--empty"}, out, rc);
             }
-        }
-        w->selected_path.clear();
-        refresh_current_dir(w);
-    }, fw);
-    g_object_unref(dlg);
+            std::error_code ec;
+            for (const fs::path &dir : {trash_files_dir(), trash_info_dir(), trash_root_dir() / "expunged"}) {
+                if (!fs::is_directory(dir, ec)) continue;
+                for (const auto &entry : fs::directory_iterator(dir, ec)) {
+                    fs::remove_all(entry.path(), ec);
+                }
+            }
+            fw->selected_path.clear();
+            refresh_current_dir(fw);
+        },
+        "user-trash-symbolic");
 }
 
 void do_delete_selected(FilesWin *fw, bool permanent) {
@@ -645,23 +638,16 @@ void do_delete_selected(FilesWin *fw, bool permanent) {
     std::string prompt = (targets.size() > 1)
         ? ("确认永久删除选中的 " + std::to_string(targets.size()) + " 个项目吗？")
         : ("确认永久删除 \"" + targets.front().filename().string() + "\" 吗？");
-    GtkAlertDialog *dlg = gtk_alert_dialog_new("%s", prompt.c_str());
-    gtk_alert_dialog_set_detail(dlg, "永久删除后无法从回收站恢复。");
-    const char *btns[] = {"取消", "永久删除", nullptr};
-    gtk_alert_dialog_set_buttons(dlg, btns);
-    gtk_alert_dialog_set_cancel_button(dlg, 0);
-    gtk_alert_dialog_set_default_button(dlg, 0);
-
-    struct DelCtx {
-        FilesWin *fw;
-        std::vector<fs::path> targets;
-    };
-    gtk_alert_dialog_choose(dlg, fw->win, nullptr, +[](GObject *src, GAsyncResult *res, gpointer d) {
-        std::unique_ptr<DelCtx> ctx(static_cast<DelCtx *>(d));
-        int choice = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(src), res, nullptr);
-        if (choice == 1) {
+    spinel_show_confirm(
+        fw->win,
+        prompt,
+        "永久删除后无法从回收站恢复。",
+        "永久删除",
+        SpinelDialogTone::Danger,
+        [fw, targets = std::move(targets)](bool confirmed) {
+            if (!confirmed) return;
             std::string first_err;
-            for (const auto &target : ctx->targets) {
+            for (const auto &target : targets) {
                 std::error_code ec;
                 fs::remove_all(target, ec);
                 if (!ec && target.parent_path() == trash_files_dir()) {
@@ -671,14 +657,12 @@ void do_delete_selected(FilesWin *fw, bool permanent) {
                 if (ec && first_err.empty()) first_err = ec.message();
             }
             if (!first_err.empty()) {
-                show_error_alert(ctx->fw, "部分或全部删除失败", first_err);
+                show_error_alert(fw, "部分或全部删除失败", first_err);
             }
-            ctx->fw->selected_path.clear();
-            ctx->fw->selected_paths.clear();
-            refresh_current_dir(ctx->fw);
-        }
-    }, new DelCtx{fw, std::move(targets)});
-    g_object_unref(dlg);
+            fw->selected_path.clear();
+            fw->selected_paths.clear();
+            refresh_current_dir(fw);
+        });
 }
 
 void open_terminal_at(const fs::path &dir) {

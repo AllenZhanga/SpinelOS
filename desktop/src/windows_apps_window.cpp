@@ -1,5 +1,6 @@
 #include "windows_apps_window.hpp"
 #include "files_theme.hpp"
+#include "spinel_dialog.hpp"
 #include "wine_launcher.hpp"
 
 #include <algorithm>
@@ -55,9 +56,7 @@ void set_busy(WindowState &state, bool busy, const char *message) {
 }
 
 void show_error(GtkWindow *window, const char *title, const GError *error) {
-    g_autoptr(GtkAlertDialog) dialog = gtk_alert_dialog_new("%s", title);
-    if (error) gtk_alert_dialog_set_detail(dialog, error->message);
-    gtk_alert_dialog_show(dialog, window);
+    spinel_show_alert(window, title ? title : "操作失败", error ? error->message : "");
 }
 
 void watch_launch(GtkWindow *window, GSubprocess *process, const GError *error) {
@@ -132,16 +131,15 @@ void watch_registry(WindowState &state) {
 }
 
 void confirm_uninstall(const AppRow &row) {
-    g_autoptr(GtkAlertDialog) dialog = gtk_alert_dialog_new("卸载 %s？", row.app.name.c_str());
-    gtk_alert_dialog_set_detail(dialog, "Wine 将运行此应用自己的卸载程序。");
-    const char *buttons[] = {"取消", "卸载", nullptr};
-    gtk_alert_dialog_set_buttons(dialog, buttons);
-    gtk_alert_dialog_set_cancel_button(dialog, 0);
-    gtk_alert_dialog_set_default_button(dialog, 0);
-    gtk_alert_dialog_choose(dialog, row.state->window, nullptr,
-        +[](GObject *source, GAsyncResult *result, gpointer data) {
-            std::unique_ptr<PendingAction> action(static_cast<PendingAction *>(data));
-            if (gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source), result, nullptr) != 1) return;
+    auto action = std::make_shared<PendingAction>(row.state->window, row.app);
+    spinel_show_confirm(
+        row.state->window,
+        "卸载 " + row.app.name + "？",
+        "Wine 将运行此应用自己的卸载程序。",
+        "卸载",
+        SpinelDialogTone::Danger,
+        [action](bool confirmed) {
+            if (!confirmed) return;
             g_autoptr(GtkWindow) window = GTK_WINDOW(g_weak_ref_get(&action->window));
             if (!window) return;
             auto &state = *static_cast<WindowState *>(g_object_get_data(G_OBJECT(window), state_key));
@@ -155,17 +153,17 @@ void confirm_uninstall(const AppRow &row) {
             set_busy(state, true, "正在打开卸载程序…");
             g_subprocess_wait_check_async(process, nullptr,
                 +[](GObject *source, GAsyncResult *result, gpointer data) {
-                    std::unique_ptr<PendingAction> action(static_cast<PendingAction *>(data));
+                    std::unique_ptr<PendingAction> act(static_cast<PendingAction *>(data));
                     g_autoptr(GError) error = nullptr;
                     const bool success = g_subprocess_wait_check_finish(G_SUBPROCESS(source), result, &error);
-                    g_autoptr(GtkWindow) window = GTK_WINDOW(g_weak_ref_get(&action->window));
+                    g_autoptr(GtkWindow) window = GTK_WINDOW(g_weak_ref_get(&act->window));
                     if (!window) return;
                     auto &state = *static_cast<WindowState *>(g_object_get_data(G_OBJECT(window), state_key));
                     if (!success) show_error(window, "Wine 卸载程序执行失败", error);
                     set_busy(state, false, success ? "请按 Windows 卸载程序的提示操作。" : "卸载程序执行失败。");
                     if (state.refresh_requested) schedule_refresh(state);
-                }, action.release());
-        }, new PendingAction(row.state->window, row.app));
+                }, new PendingAction(window, action->app));
+        });
 }
 
 void populate_rows(WindowState &state, const std::vector<WineInstalledApp> &apps) {

@@ -1,5 +1,6 @@
 #include "shell_internal.hpp"
 #include "common.hpp"
+#include "spinel_dialog.hpp"
 #include "steam_library.hpp"
 
 #include <gtk4-layer-shell.h>
@@ -127,9 +128,7 @@ void trash_desktop_entry(NativeShellState *ns, const std::string &path) {
         return;
     }
 
-    g_autoptr(GtkAlertDialog) dialog = gtk_alert_dialog_new("无法移到回收站");
-    gtk_alert_dialog_set_detail(dialog, error ? error->message : "无法回收此项目。");
-    gtk_alert_dialog_show(dialog, nullptr);
+    spinel_show_alert(nullptr, "无法移到回收站", error ? error->message : "无法回收此项目。");
 }
 
 void on_desktop_shortcut_pressed(GtkGestureClick *gesture, int n_press, double, double, gpointer user_data) {
