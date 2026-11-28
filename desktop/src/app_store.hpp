@@ -14,7 +14,7 @@ inline bool is_supported_native_app_id(const std::string &app_id) {
     return app_id == "chrome" || app_id == "heroic" || app_id == "protonup" || app_id == "gravitymark" ||
            app_id == "libreoffice" || app_id == "printing" || app_id == "vscode" || app_id == "github-desktop" ||
            app_id == "docker" || app_id == "nodejs" || app_id == "python" || app_id == "ollama" ||
-           app_id == "vllm";
+           app_id == "vllm" || app_id == "clash-verge";
 }
 inline std::string select_ollama_pacman_pkg(bool has_nvidia, bool has_amd) {
     if (has_nvidia) return "ollama-cuda";

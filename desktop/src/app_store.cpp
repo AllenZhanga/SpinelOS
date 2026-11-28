@@ -120,6 +120,8 @@ constexpr StoreAppEntry kCatalog[] = {
      "开源轻量 OpenGL / Wayland 显卡跑分工具，官方源极速直装", "glmark2", "Pacman 原生", "", false},
 
     // 6. 浏览器与实用
+    {"clash-verge", "Clash Verge", "浏览器与实用", "native", "clash-verge",
+     "开源跨平台代理客户端（宿主机原生安装最新官方版，支持系统代理与 TUN）", "clash-verge", "原生安装", "", false},
     {"chrome", "Google Chrome", "浏览器与实用", "native", "google-chrome-stable",
      "Google 官方浏览器（宿主机原生安装，直接调用主机显卡驱动）", "google-chrome-stable", "原生安装", "", false},
     {"chromium", "Chromium", "浏览器与实用", "pacman", "chromium",
@@ -195,6 +197,12 @@ bool is_native_app_installed(const std::string &app_id, const std::unordered_set
     if (app_id == "chrome") {
         return has_executable("google-chrome-stable") ||
                fs::exists("/opt/google/chrome/google-chrome", ec);
+    }
+    if (app_id == "clash-verge") {
+        return has_executable("clash-verge") ||
+               is_pacman_pkg_installed("clash-verge-rev-bin", pkg_set) ||
+               is_pacman_pkg_installed("clash-verge-rev", pkg_set) ||
+               fs::exists("/usr/bin/clash-verge", ec);
     }
     if (app_id == "libreoffice") {
         return has_executable("libreoffice") ||
@@ -1158,7 +1166,87 @@ void start_store_action(AppState *state, const std::string &action, const std::s
                 "  wait \"$_pid\"; "
                 "}; ";
 
-            if (app_id == "chrome") {
+            if (app_id == "clash-verge") {
+                if (action == "install") {
+                    if (proxy_envs.empty()) {
+                        emit_store_line(state, "[提示] 将从 GitHub Releases 自动获取 Clash Verge 最新官方版本；若下载较慢请确认当前网络或代理连接。");
+                    }
+                    emit_store_line(state, "==> 正在准备 Clash Verge 宿主机运行环境（将自动下载最新官方版本）...");
+                    cmd.insert(cmd.end(), {
+                        "sh", "-c",
+                        "set -eu; " + dl_fn +
+                        "STG=$(mktemp -d /tmp/spinel-clash-verge-XXXXXX); "
+                        "trap 'rm -rf \"$STG\"' EXIT; "
+                        "ARCH=$(uname -m); "
+                        "case \"$ARCH\" in "
+                        "  x86_64) DEB_ARCH=amd64 ;; "
+                        "  aarch64|arm64) DEB_ARCH=arm64 ;; "
+                        "  *) echo \"[ERROR] 不支持的 CPU 架构: $ARCH\"; exit 1 ;; "
+                        "esac; "
+                        "echo '__SPINEL_PROG__:3:正在安装 Clash Verge 宿主机依赖...'; "
+                        "pacman -Sy --noconfirm --needed webkit2gtk-4.1 gtk3 libayatana-appindicator rav1e libarchive curl; "
+                        "echo '__SPINEL_PROG__:8:正在获取 Clash Verge 最新官方版本...'; "
+                        "URL=$(curl -fsSL --connect-timeout 15 'https://api.github.com/repos/clash-verge-rev/clash-verge-rev/releases/latest' "
+                        "  | grep -m1 -oE \"https://[^\\\"]+/Clash\\.Verge_[^\\\"]+_${DEB_ARCH}\\.deb\" || true); "
+                        "[ -n \"$URL\" ] || { echo '[ERROR] 未获取到 Clash Verge 官方下载地址'; exit 1; }; "
+                        "echo \"==> 正在下载 $URL ...\"; "
+                        "dl_progress \"$URL\" \"$STG/clash-verge.deb\" '正在下载 Clash Verge'; "
+                        "echo '__SPINEL_PROG__:94:正在解包安装 Clash Verge...'; "
+                        "echo '==> 正在解包并原生安装到宿主机系统...'; "
+                        "WAS_SVC=0; "
+                        "systemctl is-active --quiet clash-verge-service.service 2>/dev/null && WAS_SVC=1 || true; "
+                        "pkill -x clash-verge >/dev/null 2>&1 || true; "
+                        "if [ \"$WAS_SVC\" -eq 1 ]; then systemctl stop clash-verge-service.service >/dev/null 2>&1 || true; fi; "
+                        "bsdtar -xf \"$STG/clash-verge.deb\" -C \"$STG\"; "
+                        "mkdir -p \"$STG/root\"; "
+                        "bsdtar -xf \"$STG\"/data.tar.* -C \"$STG/root\"; "
+                        "for b in \"$STG\"/root/usr/bin/*; do "
+                        "  [ -e \"$b\" ] && install -Dm755 \"$b\" \"/usr/bin/$(basename \"$b\")\"; "
+                        "done; "
+                        "if [ -d \"$STG/root/usr/lib\" ]; then "
+                        "  rm -rf '/usr/lib/Clash Verge'; "
+                        "  cp -a \"$STG\"/root/usr/lib/* /usr/lib/; "
+                        "fi; "
+                        "for ico in \"$STG\"/root/usr/share/icons/hicolor/*/apps/*.png; do "
+                        "  [ -f \"$ico\" ] || continue; "
+                        "  rel=\"${ico#\"$STG/root\"}\"; "
+                        "  install -Dm644 \"$ico\" \"$rel\"; "
+                        "done; "
+                        "if [ -f /usr/share/icons/hicolor/256x256@2/apps/clash-verge.png ] && [ ! -f /usr/share/icons/hicolor/256x256/apps/clash-verge.png ]; then "
+                        "  install -Dm644 /usr/share/icons/hicolor/256x256@2/apps/clash-verge.png /usr/share/icons/hicolor/256x256/apps/clash-verge.png; "
+                        "fi; "
+                        "DESK_SRC=$(find \"$STG/root/usr/share/applications\" -maxdepth 1 -name '*.desktop' | head -n1 || true); "
+                        "[ -n \"$DESK_SRC\" ] && install -Dm644 \"$DESK_SRC\" /usr/share/applications/clash-verge.desktop || true; "
+                        "rm -f '/usr/share/applications/Clash Verge.desktop'; "
+                        "if [ \"$WAS_SVC\" -eq 1 ]; then systemctl start clash-verge-service.service >/dev/null 2>&1 || true; fi; "
+                        "update-desktop-database /usr/share/applications >/dev/null 2>&1 || true; "
+                        "gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null 2>&1 || true; "
+                        "echo '==> Clash Verge 宿主机原生安装完成！（如需开启系统代理或 TUN，建议先关闭其它代理工具避免端口冲突）'"
+                    });
+                } else {
+                    emit_store_line(state, "==> 正在卸载宿主机原生 Clash Verge ...");
+                    cmd.insert(cmd.end(), {
+                        "sh", "-c",
+                        "set -eu; "
+                        "pkill -x clash-verge >/dev/null 2>&1 || true; "
+                        "PKG=$(pacman -Qq clash-verge-rev-bin 2>/dev/null || pacman -Qq clash-verge-rev 2>/dev/null || true); "
+                        "if [ -n \"$PKG\" ]; then "
+                        "  pacman -Rns --noconfirm \"$PKG\"; "
+                        "else "
+                        "  [ -x /usr/bin/clash-verge-service-uninstall ] && /usr/bin/clash-verge-service-uninstall >/dev/null 2>&1 || true; "
+                        "  systemctl disable --now clash-verge-service.service >/dev/null 2>&1 || true; "
+                        "  rm -f /usr/bin/clash-verge /usr/bin/verge-mihomo /usr/bin/verge-mihomo-alpha "
+                        "        /usr/bin/clash-verge-service /usr/bin/clash-verge-service-install /usr/bin/clash-verge-service-uninstall "
+                        "        /usr/share/applications/clash-verge.desktop '/usr/share/applications/Clash Verge.desktop'; "
+                        "  rm -rf '/usr/lib/Clash Verge'; "
+                        "  rm -f /usr/share/icons/hicolor/*/apps/clash-verge.png; "
+                        "  update-desktop-database /usr/share/applications >/dev/null 2>&1 || true; "
+                        "  gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null 2>&1 || true; "
+                        "fi; "
+                        "echo '==> 已卸载 Clash Verge。'"
+                    });
+                }
+            } else if (app_id == "chrome") {
                 if (action == "install") {
                     emit_store_line(state, "==> 正在确保 Google Chrome 宿主机运行依赖已就绪...");
                     emit_store_line(state, "==> 将直接下载 Google 官方稳定版并原生安装到 /opt/google/chrome（不经过 Flatpak）...");
