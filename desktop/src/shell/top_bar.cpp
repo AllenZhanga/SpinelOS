@@ -499,23 +499,6 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
 
         gtk_box_append(GTK_BOX(n->ime_menu_box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
 
-        GtkWidget *trad_btn = make_cmd_button(n->app_state, nullptr, "spinel-ctx-item", "ime:toggle-trad");
-        gtk_widget_set_visible(trad_btn, !st.native);
-        GtkWidget *trad_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-        GtkWidget *trad_lbl = gtk_label_new("简繁体切换");
-        gtk_widget_set_hexpand(trad_lbl, TRUE);
-        gtk_widget_set_halign(trad_lbl, GTK_ALIGN_START);
-        GtkWidget *trad_val = gtk_label_new(st.traditional ? "繁体中文" : "简体中文");
-        gtk_widget_add_css_class(trad_val, "spinel-ime-kbd");
-        gtk_box_append(GTK_BOX(trad_row), trad_lbl);
-        gtk_box_append(GTK_BOX(trad_row), trad_val);
-        gtk_button_set_child(GTK_BUTTON(trad_btn), trad_row);
-        g_signal_connect(trad_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
-            auto *st_ns = static_cast<NativeShellState *>(d);
-            if (st_ns && st_ns->ime_popover) gtk_popover_popdown(GTK_POPOVER(st_ns->ime_popover));
-        }), n);
-        gtk_box_append(GTK_BOX(n->ime_menu_box), trad_btn);
-
         GtkWidget *hint_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
         gtk_widget_add_css_class(hint_row, "spinel-ime-hint-row");
         GtkWidget *hint_lbl = gtk_label_new("切换快捷键");

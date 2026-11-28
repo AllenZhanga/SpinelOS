@@ -319,20 +319,11 @@
   /* ---------------- Simplified EN/ZH IME ---------------- */
   window.__spinelImeState = (data) => {
     if (!data) return;
-    const native = data.backend === "spinel";
     const chip = document.getElementById("ime-status-chip");
     if (chip) {
-      chip.textContent = !data.installed ? "未安装" : (data.running ? (native ? "Spinel 输入法" : "运行中") : "未启动");
+      chip.textContent = !data.installed ? "未安装" : (data.running ? "Spinel 输入法" : "未启动");
       chip.classList.toggle("ok", Boolean(data.installed && data.running));
       chip.classList.toggle("warn", !data.installed || !data.running);
-    }
-    const script = document.getElementById("ime-script");
-    if (script) {
-      script.value = data.traditional ? "trad" : "simp";
-      script.disabled = native || !data.installed || !data.running;
-      Array.from(script.options).forEach((option) => {
-        option.toggleAttribute("selected", option.value === script.value);
-      });
     }
     const mode = document.getElementById("ime-mode-desc");
     if (mode) {
@@ -340,43 +331,21 @@
       mode.textContent = `${current}按${data.shift_switch === false ? " Ctrl + Space" : " Shift 或 Ctrl + Space"}切换，也可使用顶栏输入法菜单。`;
     }
     const dictionary = document.getElementById("ime-dict-status");
-    if (dictionary) dictionary.textContent = native ? `Spinel 词库 · ${Number(data.dictionary_entries || 0).toLocaleString()} 条`
-      : (data.dictionary === "ice" ? "雾凇词库已启用" : "使用本机内置词库");
-    const dictionarySelect = document.getElementById("ime-dictionary");
-    if (dictionarySelect) {
-      dictionarySelect.value = native ? "spinel" : (data.dictionary || (data.rime_ice ? "ice" : "builtin"));
-      dictionarySelect.disabled = native || !data.installed || !data.rime_installed;
-      const option = dictionarySelect.querySelector('[value="spinel"]');
-      if (option) option.hidden = !native;
-    }
+    if (dictionary) dictionary.textContent = `Spinel 词库 · ${Number(data.dictionary_entries || 0).toLocaleString()} 条`;
     const pageSize = document.getElementById("ime-page-size");
     if (pageSize) {
       pageSize.value = String(data.page_size || 7);
-      pageSize.disabled = !data.installed || (native && !data.running);
+      pageSize.disabled = !data.installed || !data.running;
     }
     const shiftSwitch = document.getElementById("ime-shift-switch");
     if (shiftSwitch) {
       const enabled = data.shift_switch !== false;
       shiftSwitch.classList.toggle("is-on", enabled);
       shiftSwitch.setAttribute("aria-checked", String(enabled));
-      shiftSwitch.disabled = !data.installed || (native && !data.running);
-    }
-    document.getElementById("ime-maintenance")?.toggleAttribute("hidden", native);
-
-    const iceBtn = document.getElementById("btn-ime-ice");
-    if (iceBtn) {
-      iceBtn.textContent = data.rime_ice ? "更新雾凇词库" : "安装雾凇词库（增强联想）";
-      iceBtn.classList.toggle("primary", !data.rime_ice);
+      shiftSwitch.disabled = !data.installed || !data.running;
     }
   };
 
-  document.getElementById("ime-script")?.addEventListener("change", (event) => {
-    sendCommand(`ime:trad:${event.target.value}`);
-  });
-
-  document.getElementById("ime-dictionary")?.addEventListener("change", (event) => {
-    sendCommand(event.target.value === "ice" ? "ime:mode:rime" : "ime:mode:pinyin");
-  });
   document.getElementById("ime-page-size")?.addEventListener("change", (event) => {
     sendCommand(buildKvCommand("ime:preferences-set", { page_size: event.target.value }));
   });

@@ -71,6 +71,13 @@ std::string home_dir() {
 }
 
 void ensure_display_env() {
+    // SpinelOS uses native Wayland text input. Never inherit a removed IM module
+    // from an application container or an older login environment.
+    setenv("GTK_IM_MODULE", "wayland", 1);
+    unsetenv("GTK_IM_MODULE_FILE");
+    unsetenv("QT_IM_MODULE");
+    unsetenv("XMODIFIERS");
+    unsetenv("SDL_IM_MODULE");
     const char *xdg_cur = std::getenv("XDG_CURRENT_DESKTOP");
     if (!xdg_cur || !*xdg_cur || std::string(xdg_cur).find("GNOME") == std::string::npos) {
         setenv("XDG_CURRENT_DESKTOP", "SpinelOS:GNOME", 1);

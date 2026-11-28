@@ -49,7 +49,7 @@ if [[ "${MODE}" != "ui" ]]; then
   docker run --rm --platform linux/amd64 \
     -v "${ROOT_DIR}:/workspace" \
     spinelos-builder \
-    bash -c 'cmake -S /workspace/desktop -B /workspace/build/linux-amd64 -DCMAKE_BUILD_TYPE=Release && cmake --build /workspace/build/linux-amd64 -j"$(nproc)"'
+    bash -c 'cmake -S /workspace/desktop -B /workspace/build/linux-amd64 -DCMAKE_BUILD_TYPE=Release && cmake --build /workspace/build/linux-amd64 -j"$(nproc)" && bash /workspace/scripts/stage-ime.sh /workspace/build/linux-amd64 /workspace/build/ime-system-stage'
 else
   echo "==> [1/3] Skipping C++ build (--ui-only)..."
 fi
@@ -65,6 +65,10 @@ cat > "${APPLY_SCRIPT}" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 MODE="$1"
+if [[ $MODE == ui && ! -x /usr/local/bin/spinel-ime-session ]]; then
+  echo 'The first-party input migration requires --full before UI-only updates.' >&2
+  exit 1
+fi
 
 # Acquire sudo once upfront with real TTY
 sudo -v
@@ -84,6 +88,7 @@ if [ "$MODE" != "ui" ]; then
   if [ -f /tmp/spinel-dev/spinel-pkg ]; then
     sudo install -Dm755 /tmp/spinel-dev/spinel-pkg /usr/local/bin/spinel-pkg
   fi
+  sudo bash /tmp/spinel-dev/ime/usr/local/bin/spinel-ime-install --source /tmp/spinel-dev/ime
   sudo install -Dm755 /tmp/spinel-dev/spinel-shell /usr/local/bin/spinel-shell
   sudo install -Dm755 /tmp/spinel-dev/spinel-webui /usr/local/bin/spinel-webui
   sudo install -Dm755 /tmp/spinel-dev/spinel-terminal /usr/local/bin/spinel-terminal
@@ -147,7 +152,7 @@ if [ "$MODE" = "full" ]; then
     spice-vdagent file-roller 7zip gvfs mousepad ristretto papers cups cups-pdf system-config-printer \
     wlr-randr wl-clipboard wl-clip-persist os-prober \
     polkit-gnome xdg-desktop-portal-gtk noto-fonts-cjk noto-fonts-emoji \
-    fcitx5 fcitx5-rime fcitx5-gtk yaml-cpp
+    wayland libxkbcommon glib2 pango cairo fontconfig util-linux procps-ng
   for subf in /etc/subuid /etc/subgid; do
     sudo touch "${subf}"
     if ! grep -q "^${USER}:" "${subf}" 2>/dev/null; then
@@ -155,24 +160,18 @@ if [ "$MODE" = "full" ]; then
     fi
   done
   fc-cache -f >/dev/null 2>&1 || true
-  for legacy_ime in fcitx5-pinyin-zhwiki rime-pinyin-simp fcitx5-chinese-addons fcitx5-configtool fcitx5-qt; do
-    if pacman -Qq "$legacy_ime" >/dev/null 2>&1; then
-      echo "==> Removing legacy/heavy IME package $legacy_ime (and unneeded QtWebEngine deps)..."
-      sudo pacman -Rns --noconfirm "$legacy_ime" 2>/dev/null || sudo pacman -Rdd --noconfirm "$legacy_ime" 2>/dev/null || true
-    fi
-  done
+
   if [ -e /dev/virtio-ports/com.redhat.spice.0 ]; then
     sudo systemctl enable --now spice-vdagentd.service 2>/dev/null || true
   fi
   sudo systemctl enable --now power-profiles-daemon.service 2>/dev/null || true
   sudo systemctl enable --now cups.service 2>/dev/null || true
 
-  sudo mkdir -p /etc/xdg/labwc /etc/xdg/xdg-desktop-portal /etc/udev/rules.d /etc/polkit-1/rules.d /etc/plymouth /usr/share/themes/SpinelDark /usr/share/themes/SpinelLight /usr/share/fcitx5/themes /usr/share/plymouth/themes/spinelos /usr/share/grub/themes/spinelos /boot/grub/themes/spinelos /usr/share/pixmaps /usr/share/icons/hicolor/256x256/apps /usr/share/icons/hicolor/scalable/apps
+  sudo mkdir -p /etc/xdg/labwc /etc/xdg/xdg-desktop-portal /etc/udev/rules.d /etc/polkit-1/rules.d /etc/plymouth /usr/share/themes/SpinelDark /usr/share/themes/SpinelLight /usr/share/plymouth/themes/spinelos /usr/share/grub/themes/spinelos /boot/grub/themes/spinelos /usr/share/pixmaps /usr/share/icons/hicolor/256x256/apps /usr/share/icons/hicolor/scalable/apps
   sudo cp -a /tmp/spinel-dev/labwc/. /etc/xdg/labwc/
   sudo cp -a /tmp/spinel-dev/portals/. /etc/xdg/xdg-desktop-portal/
   sudo cp -a /tmp/spinel-dev/SpinelDark/. /usr/share/themes/SpinelDark/
   sudo cp -a /tmp/spinel-dev/SpinelLight/. /usr/share/themes/SpinelLight/
-  sudo cp -a /tmp/spinel-dev/fcitx5-themes/. /usr/share/fcitx5/themes/
   sudo cp -a /tmp/spinel-dev/plymouth-theme/. /usr/share/plymouth/themes/spinelos/
   sudo cp -a /tmp/spinel-dev/grub-theme/. /usr/share/grub/themes/spinelos/
   sudo cp -a /tmp/spinel-dev/grub-theme/. /boot/grub/themes/spinelos/
@@ -247,9 +246,9 @@ unset XDG_SESSION_ID || true
 export XDG_SESSION_TYPE=wayland
 export GDK_BACKEND=wayland
 export GTK_THEME=Adwaita
-export XMODIFIERS=@im=fcitx
-export QT_IM_MODULE=fcitx
-export SDL_IM_MODULE=fcitx
+export GTK_IM_MODULE=wayland
+export XMODIFIERS='' QT_IM_MODULE='' SDL_IM_MODULE=''
+unset GTK_IM_MODULE_FILE SPINEL_IME_GTK3_DIRECT_KEYS
 
 launch_bg() {
   if command -v systemd-run >/dev/null 2>&1 && systemctl --user is-active default.target >/dev/null 2>&1; then
@@ -297,7 +296,7 @@ if [ -n "${LABWC_PID}" ] && [ -r "/proc/${LABWC_PID}/environ" ]; then
 fi
 
 if command -v systemctl >/dev/null 2>&1; then
-  systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GTK_THEME XMODIFIERS QT_IM_MODULE SDL_IM_MODULE WLR_RENDERER GSK_RENDERER WEBKIT_DISABLE_DMABUF_RENDERER WEBKIT_DISABLE_COMPOSITING_MODE LIBGL_ALWAYS_SOFTWARE 2>/dev/null || true
+  systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GTK_THEME GTK_IM_MODULE XMODIFIERS QT_IM_MODULE SDL_IM_MODULE WLR_RENDERER GSK_RENDERER WEBKIT_DISABLE_DMABUF_RENDERER WEBKIT_DISABLE_COMPOSITING_MODE LIBGL_ALWAYS_SOFTWARE 2>/dev/null || true
 fi
 
 if [ "$MODE" = "full" ]; then
@@ -329,15 +328,11 @@ if [ "$MODE" = "full" ]; then
     fi
   fi
   if command -v systemctl >/dev/null 2>&1; then
-    dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP GTK_THEME 2>/dev/null || true
+    dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP GTK_THEME GTK_IM_MODULE XMODIFIERS QT_IM_MODULE SDL_IM_MODULE 2>/dev/null || true
     systemctl --user restart xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr >/dev/null 2>&1 || true
   fi
 fi
 
-if command -v fcitx5 >/dev/null 2>&1; then
-  pkill -x fcitx5 2>/dev/null || true
-  sleep 0.2
-fi
 
 pkill -x spinel-webui 2>/dev/null || true
 pkill -x spinel-shell 2>/dev/null || true
@@ -358,14 +353,8 @@ if command -v wl-clip-persist >/dev/null 2>&1; then
   launch_bg sh -c 'exec wl-clip-persist --clipboard regular >/tmp/spinel-clip.log 2>&1'
 fi
 
-if command -v fcitx5 >/dev/null 2>&1; then
-  for _ in $(seq 1 30); do
-    if command -v gdbus >/dev/null 2>&1 && gdbus call --session --dest org.spinelos.shell --object-path /org/spinelos/shell --method org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1; then
-      break
-    fi
-    sleep 0.1
-  done
-  launch_bg sh -c 'exec fcitx5 >/tmp/spinel-fcitx5.log 2>&1'
+if [[ ${MODE:-${SPINEL_OTA_MODE:-app}} != ui ]]; then
+  launch_bg /usr/local/bin/spinel-ime-session --restart
 fi
 echo "Done! spinel-shell restarted on ${WAYLAND_DISPLAY}."
 EOF
@@ -399,6 +388,7 @@ if [[ "${MODE}" != "ui" ]]; then
   if [[ -f "${ROOT_DIR}/archiso/airootfs/etc/spinelos/ota-pubkey.pem" ]]; then
     rsync -avz -e "${SSH_CMD}" "${ROOT_DIR}/archiso/airootfs/etc/spinelos/ota-pubkey.pem" "${DEV_HOST}:/tmp/spinel-dev/ota-pubkey.pem"
   fi
+  rsync -avz -e "${SSH_CMD}" "${ROOT_DIR}/build/ime-system-stage/" "${DEV_HOST}:/tmp/spinel-dev/ime/"
 fi
 rsync -avz --delete -e "${SSH_CMD}" "${ROOT_DIR}/desktop/ui/" "${DEV_HOST}:/tmp/spinel-dev/ui/"
 rsync -avz -e "${SSH_CMD}" "${APPLY_SCRIPT}" "${DEV_HOST}:/tmp/spinel-dev/apply.sh"
@@ -412,8 +402,6 @@ if [[ "${MODE}" == "full" ]]; then
     "${ROOT_DIR}/archiso/airootfs/usr/share/themes/SpinelDark/" "${DEV_HOST}:/tmp/spinel-dev/SpinelDark/"
   rsync -avz -e "${SSH_CMD}" \
     "${ROOT_DIR}/archiso/airootfs/usr/share/themes/SpinelLight/" "${DEV_HOST}:/tmp/spinel-dev/SpinelLight/"
-  rsync -avz -e "${SSH_CMD}" \
-    "${ROOT_DIR}/archiso/airootfs/usr/share/fcitx5/themes/" "${DEV_HOST}:/tmp/spinel-dev/fcitx5-themes/"
   rsync -avz -e "${SSH_CMD}" \
     "${ROOT_DIR}/archiso/airootfs/usr/share/plymouth/themes/spinelos/" "${DEV_HOST}:/tmp/spinel-dev/plymouth-theme/"
   rsync -avz -e "${SSH_CMD}" \

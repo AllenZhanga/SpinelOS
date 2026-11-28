@@ -1,92 +1,70 @@
-# 本机日用试用与验收
+# SpinelOS 默认输入法与日用验收
 
-当前优先环境为 SpinelOS 的 labwc 会话，以及本机 Ubuntu 24.04.5 应用环境中的 Codex。主服务仍是独立软件；以下 Distrobox 命令只对应这台机器上的 Codex 安装方式，其他 Linux 系统与其他安装方式不需要它。
+SpinelOS 现在以自研输入法作为唯一系统默认后端。引擎仍可独立构建、安装，不依赖 Spinel 桌面、Fcitx 或 Rime。当前日用重点为 labwc 原生 Wayland，以及本机 Codex 和飞书。
 
-## 准备
+## 从仓库升级当前系统
 
-0.3.0 预览安装在 `$HOME/.local/opt/spinel-ime-preview-0.3.0`，与已运行的旧版本分开，避免在打字过程中替换程序。公开软件包默认附带 Apache-2.0 的 65,125 条词库及其来源文件。本机预览保留原先 552,180 条私有试用数据，并离线重建 v2 简拼索引；该本机数据不进入公开包。目录内 `LOCAL-TRIAL-DATA.txt` 标明区别。个人学习与偏好仍使用原有 XDG 数据、配置目录。
-
-切换前在旧试用终端按 Ctrl+C，再运行新版本的试用命令。没有退出旧服务时，新试用会拒绝争抢输入设备。升级不替用户关闭 Codex 或飞书，也不清理账号和个人学习。
-
-在宿主机的普通桌面终端执行：
+在 **SpinelOS 宿主机终端**执行，不要在 Ubuntu/Distrobox 内执行：
 
 ```bash
-prefix="$HOME/.local/opt/spinel-ime-preview-0.3.0"
-"$prefix/bin/spinel-ime" --version
-"$prefix/bin/spinel-ime" --check-environment
+cd "$HOME/Code/SpinelOS"
+git pull --ff-only
+./scripts/upgrade-local.sh
+sudo reboot
 ```
 
-环境检查仅证明接口可见。试用前先保存工作；不要让测试程序向当前聊天或其他真实应用自动注入文字。
+脚本先以普通用户编译全部目标并运行 CTest，随后才请求 sudo 安装已经校验的文件。它安装新的桌面组件、设置界面、输入服务、授权默认词库和会话启动脚本，再用一笔依赖检查事务卸载 Fcitx5 及其旧插件。失败会中止，不强制绕过包依赖检查；重启命令只有在升级成功后执行（一次粘贴可用 `&&` 连接命令）。没有其他包依赖的 yaml-cpp 也会移除。
 
-## 启动试用
+用户配置和学习数据不删除。旧 Fcitx 用户词库留在磁盘，但旧程序不再作为回退启动。系统服务明确使用 `/usr/local/share/spinel-ime/system.spindict` 中公开可分发的 65,125 条默认词库，不依赖过去用户前缀里的私有试用词库；已有自研个人学习继续使用原 XDG 数据目录。
 
-终端 A 保持前台运行：
+只构建、测试、暂存而不升级系统，可执行 `./scripts/upgrade-local.sh --stage-only`。它输出已校验的临时打包目录，用于审查。需要系统现有 CMake、C++20 工具链和桌面开发库；该入口面向当前 SpinelOS 宿主机，不是其他发行版的安装器。
+
+## 启动、重启与诊断
+
+登录 labwc 后，`spinel-ime-session` 独立拉起 `spinel-ime --supervise`，桌面外壳启动时也会检查缺失的输入服务。会话锁防止重复启动；重启先正常停止旧实例，等待释放控制名称及锁后再启动。当前用户仍驻留的旧 Fcitx 进程会在迁移会话中退出，旧用户桌面自启被屏蔽，保留原文件备份。
 
 ```bash
-"$HOME/.local/opt/spinel-ime-preview-0.3.0/bin/spinel-ime-try" --from-fcitx
+/usr/local/bin/spinel-ime --version
+/usr/local/bin/spinel-ime-ctl status
+/usr/local/bin/spinel-ime-session --restart
 ```
 
-此命令在完成前置检查后退出当前用户的 Fcitx5，启动受监护的自研服务。它会输出日志位置；终端 A 正常退出、Ctrl+C 或启动失败时尝试恢复原后端。
+`status` 应显示 `running`、`xim=0` 和当前词库条数。当前只把原生 Wayland 作为默认接入，不将 X11 或其他桌面的实验适配列入已完成范围。
 
-Codex 已运行时，二次启动会复用旧进程，不能验证新的输入接入。先由用户正常退出当前 Codex 窗口，再在宿主机终端 B 运行：
+日志默认位于 `~/.local/state/spinel-ime/session.log`；配置和个人学习分别遵循 `XDG_CONFIG_HOME/spinel-ime/config.conf` 与 `XDG_DATA_HOME/spinel-ime/personal.log`。不要在服务持有个人日志锁时运行另一个写入实例。
+
+系统设置保留每页候选数、Shift 开关、试写和重启入口；顶栏可切换中英文。旧 Rime 下载、简繁切换和引擎选择入口已经删除，不再维护双后端配置。
+
+## Codex 与飞书
+
+两者均已由用户确认可通过原生 Wayland 输入。本机 Ubuntu 应用环境只是应用的安装方式，不是引擎依赖。对应用户桌面图标已使用 Wayland 环境与参数，旧入口备份在 `~/.local/state/spinel-ime/launcher-backups/`。从托盘完全退出旧进程后重新打开，参数才会生效；不更换账户资料目录或禁用应用沙箱。
+
+在同样的本机安装方式下，也可手动启动：
 
 ```bash
-distrobox enter -n spinel-ubuntu -- \
-  "$HOME/.local/opt/spinel-ime-preview-0.3.0/bin/spinel-ime-ctl" \
-  launch electron-wayland -- chatgpt
+distrobox enter -n spinel-ubuntu -- /usr/bin/env \
+  -u GTK_IM_MODULE_FILE -u SPINEL_IME_GTK3_DIRECT_KEYS -u XMODIFIERS \
+  GDK_BACKEND=wayland GTK_IM_MODULE=wayland \
+  chatgpt --ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3
 ```
 
-这会使用已有账户和资料目录，以原生 Wayland 输入路径打开 Codex；不需要复制账号数据，不关闭应用沙箱。可在终端 B 的另一个标签页检查：
+飞书将最后一行的 `chatgpt` 替换为 `/usr/bin/bytedance-feishu-stable`。Distrobox 重新导出图标时可能覆盖用户入口，届时需保留这组参数。
 
-```bash
-"$HOME/.local/opt/spinel-ime-preview-0.3.0/bin/spinel-ime-ctl" status
-```
+## 手动验收与反馈
 
-其他 GTK 应用也可通过 `spinel-ime-ctl launch gtk-wayland -- /path/to/app` 重新启动试用。Qt 适配仍需匹配目标应用版本，参见 [运行环境](RUNTIME.md)。
+1. 输入 `shurufa` 并确认“输入法”，检查拼音完整，没有单个字母落进正文。
+2. 输入 `nh`、`srf`、`zg` 检查简拼候选。`zg` 有“这个／中国”等歧义，按数字选择后检查学习效果。
+3. 输入 `shi` 后按 `=`、`-` 翻页；空组合和英文状态的 `-=` 应保留原符号。
+4. 检查连续输入、紧接退格、移动光标、选择替换和应用间切换，记录异常的原始拼音与操作顺序。
+5. 检查 Shift、Ctrl+Space、Shift+方向键、数字、标点，以及密码框不产生候选或学习。
+6. 重启或重新登录后从原图标打开应用，确认无需终端试用命令；在设置中重新启动输入法，确认日用能够恢复。
 
-## 手动验收
+请同时提供应用名称、具体输入与操作、是否重启后复现，以及相关输入服务日志。请先检查日志并隐藏账号等个人信息。
 
-请在普通文本输入区手动检查：
+未确认的组合在服务崩溃后取消，不回放和学习；已写入的学习保留。默认词库覆盖与歧义排序仍会继续改善，当前未实现词内任意全拼／简拼混排。
 
-1. 输入 `shurufa`，确认候选中的拼音完整、没有单个字母漏进正文，空格确认“输入法”。
-2. 连续输入中文，紧接退格、移动光标、选择文字后替换，确认没有错位或重复。
-3. Ctrl+空格和轻按 Shift 切换中英文；Shift+方向键选择文字不应切换语言。
-4. 在 Codex 的不同输入区域及其他 GTK 应用之间切换，确认文字只进入当前字段。
-5. 输入 `nh`、`srf`、`zg` 检查简拼候选；`zg` 有“这个／中国”等歧义，数字选词后应学习到本人的选择。输入 `shi` 后按 `=`、`-` 翻页并选词；空组合和英文状态的 `-=` 仍是原符号。
-6. 使用较长句子和日常实际语料观察候选排序、响应及卡顿，记录具体输入与应用接入方式。
+## 发布与 ISO 范围
 
-简拼、常用翻页键和默认词库已纳入 0.3.0；覆盖规模、歧义排序和实际应用日用体验仍需持续调优。不能以隔离测试通过代替真实界面验收。服务崩溃时未确认的组合会被取消；已确认且已写入日志的学习保留。语言恢复为启动值。
+ISO、硬盘装机、热部署、OTA、本机升级共同分发自研服务与授权词库，包清单不再包含 Fcitx/Rime 后端或 yaml-cpp。独立软件包的安装行为不因此强制修改其他系统的桌面会话。
 
-## 停止与回退
-
-在终端 A 按 Ctrl+C，或者执行：
-
-```bash
-"$HOME/.local/opt/spinel-ime-preview-0.3.0/bin/spinel-ime-ctl" stop
-```
-
-正常停止不会被监护进程重启，试用工具随后恢复原 Fcitx5。如要回到原有应用输入路径，退出试用方式启动的 Codex，再从原图标打开。若试用工具被强制 SIGKILL 或机器异常关闭，自动恢复不能执行，可从桌面终端运行 `fcitx5 -d`，或按原桌面方式重新启动输入法。
-
-X11/Electron 兼容入口仍可用于专项测试，但 GTK/Xlib 在反复重连握手被打断时出现过阻塞。日用推荐范围优先固定为上述 Wayland 路径，不将 XIM 重连限制描述成已经解决。
-
-## 飞书的接入差异
-
-本机飞书来自同一个 Ubuntu 应用环境。2026-11-28 检查到其旧图标启动的是 X11/XWayland 窗口；原生 Wayland 预览包没有启用 XIM，因而该窗口不能取得中文输入。用户从托盘完全退出后，使用以下原生 Wayland 入口重新打开，已反馈能正常输入中文：
-
-```bash
-distrobox enter -n spinel-ubuntu -- \
-  "$HOME/.local/opt/spinel-ime-preview-0.3.0/bin/spinel-ime-ctl" \
-  launch electron-wayland -- /usr/bin/bytedance-feishu-stable
-```
-
-本机用户桌面入口 `~/.local/share/applications/spinel-ubuntu-bytedance-feishu.desktop` 已改为同等的 Wayland 环境及三个启动参数。图标直接启动飞书，不依赖控制服务查询；旧入口备份在 `~/.local/state/spinel-ime/launcher-backups/`。这只是本机配置，不把 Distrobox、飞书或固定账户路径加入输入引擎。
-
-若 Distrobox 重新导出图标覆盖此配置，可在对应用户入口的 `Exec=` 中保留原命令和 `%U`，在容器内部加上 `env -u GTK_IM_MODULE_FILE -u SPINEL_IME_GTK3_DIRECT_KEYS -u XMODIFIERS GDK_BACKEND=wayland GTK_IM_MODULE=wayland`，并向飞书传入 `--ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3`。必须彻底退出旧进程后重新启动才生效。
-
-这份反馈确认本机当前版本的飞书可走 Wayland，不代表所有版本或飞书的所有编辑区域都完成回归。XIM/Qt 兼容层保持实验范围，不为其他系统扩大投入。
-
-## Fcitx 的退出条件
-
-自研服务的转换、学习、候选窗和词库编译均不依赖 Fcitx/Rime。系统默认后端及回退组件暂时保留，待 Codex、飞书与常用原生应用的持续日用验收、会话默认启动和故障回退方案完善后，再统一切换与删除旧包、Rime 同步逻辑及仅被旧实现使用的依赖。
-
-本轮交付为独立包与用户前缀试用。已核对六条生产路径：packages.custom、ISO 构建、装机、热部署、OTA 打包、OTA 更新均仍使用原默认配置；不单独切换某一路径，不将本机预览安装说成系统 OTA 发布。
+本机源码升级不依赖 OTA 签名，也不修改 OTA 信任密钥。云端 OTA 仍需发布机原有签名配置；不能用源码推送代替一次签名发布。完整 ISO 仍通过 `./scripts/build-iso.sh` 构建。

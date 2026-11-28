@@ -1,108 +1,17 @@
 #include "test_harness.hpp"
 #include "ime/control.hpp"
-#include <yaml-cpp/yaml.h>
 
 namespace spinel_test {
 
 namespace {
 
 void test_ime_preferences() {
-    const fs::path config = fs::path(home_dir()) / ".config/fcitx5/config";
-    const fs::path rime = fs::path(home_dir()) / ".local/share/fcitx5/rime";
-    const fs::path prefs = fs::path(home_dir()) / ".config/spinelos/ime.conf";
-    auto read = [](const fs::path &path) {
-        std::ifstream input(path);
-        return std::string(std::istreambuf_iterator<char>(input), {});
-    };
-    EXPECT(write_text_file(config.string(),
-                           "# My shortcuts\n[Hotkey/TriggerKeys]\n0=Super+space\n"
-                           "[Behavior]\nShareInputState=No\n[Custom]\nKeep=mine\n"));
-    EXPECT(write_text_file((rime / "default.custom.yaml").string(),
-                           "patch:\n  translator/enable_user_dict: true\n  custom/options: [one, two]\n"));
-    EXPECT(write_text_file((rime / "luna_pinyin_simp.custom.yaml").string(),
-                           "patch:\n  speller/auto_select: false\n"));
-    EXPECT(set_ime_preferences(nullptr, "ime:preferences-set\npage_size=5\nshift_switch=false"));
-    ensure_fcitx5_defaults(true);
-    const std::string global = read(config);
-    EXPECT(global.find("0=Super+space") != std::string::npos);
-    EXPECT(global.find("ShareInputState=No") != std::string::npos);
-    EXPECT(global.find("Keep=mine") != std::string::npos);
-    EXPECT(global.find("DefaultPageSize=5") != std::string::npos);
-    EXPECT(global.find("Shift_L") == std::string::npos);
-    auto custom = YAML::LoadFile((rime / "default.custom.yaml").string())["patch"];
-    EXPECT(custom["translator/enable_user_dict"].as<bool>());
-    EXPECT(custom["custom/options"].size() == 2);
-    EXPECT(custom["menu/page_size"].as<int>() == 5);
-    EXPECT(!YAML::LoadFile((rime / "luna_pinyin_simp.custom.yaml").string())["patch"]["speller/auto_select"].as<bool>());
-    const std::string before_theme = read(rime / "default.custom.yaml");
-    sync_fcitx5_theme(false);
-    EXPECT(read(config) == global);
-    EXPECT(read(rime / "default.custom.yaml") == before_theme);
-
-    const std::string saved = read(prefs);
-    EXPECT(!set_ime_preferences(nullptr, "ime:preferences-set\npage_size=99"));
-    EXPECT(!set_ime_preferences(nullptr, "ime:preferences-set\nshift_switch=maybe"));
-    EXPECT(!set_ime_preferences(nullptr, "ime:preferences-set\npage_size=7\nunrecognized=true"));
-    EXPECT(read(prefs) == saved);
-    set_ime_traditional(nullptr, true);
-    EXPECT(read(prefs).find("page_size=5") != std::string::npos);
-    EXPECT(read(prefs).find("shift_switch=false") != std::string::npos);
-
-    EXPECT(write_text_file((rime / "rime_ice.schema.yaml").string(), "schema: {}\n"));
-    set_ime_engine(nullptr, "pinyin");
-    ensure_fcitx5_defaults(true);
-    EXPECT(YAML::LoadFile((rime / "default.custom.yaml").string())["patch"]["schema_list"][0]["schema"].as<std::string>() == "luna_pinyin_simp");
-    set_ime_engine(nullptr, "rime");
-    ensure_fcitx5_defaults(true);
-    EXPECT(YAML::LoadFile((rime / "default.custom.yaml").string())["patch"]["schema_list"][0]["schema"].as<std::string>() == "rime_ice");
-
-    AppState dummy;
-    EXPECT(dispatch_ipc_command(&dummy,
-                               R"({"id":91,"method":"ime:preferences-set","params":{"page_size":9,"shift_switch":true}})", {}));
-    EXPECT(read(config).find("DefaultPageSize=9") != std::string::npos);
-    EXPECT(read(config).find("0=Shift_L") != std::string::npos);
-    EXPECT(read(config).find("0=Super+space") != std::string::npos);
-
-    const std::string valid_yaml = read(rime / "default.custom.yaml");
-    const std::string valid_prefs = read(prefs);
-    EXPECT(write_text_file((rime / "default.custom.yaml").string(), "patch: [broken\n"));
-    EXPECT(!set_ime_preferences(nullptr, "ime:preferences-set\npage_size=3"));
-    EXPECT(read(rime / "default.custom.yaml") == "patch: [broken\n");
-    EXPECT(read(prefs) == valid_prefs);
-    EXPECT(write_text_file((rime / "default.custom.yaml").string(), valid_yaml));
-
-    // A later file failure must restore exact bytes, including values that
-    // differ from Spinel preferences, comments and files created by the attempt.
-    const std::string custom_yaml = "# Keep my page size\npatch:\n  menu/page_size: 11\n";
-    const std::string ice_yaml = read(rime / "rime_ice.custom.yaml");
-    const std::string global_config = read(config);
-    EXPECT(write_text_file((rime / "default.custom.yaml").string(), custom_yaml));
-    EXPECT(write_text_file((rime / "rime_ice.custom.yaml").string(), "patch: [broken\n"));
-    EXPECT(!set_ime_preferences(nullptr, "ime:preferences-set\npage_size=3"));
-    EXPECT(read(rime / "default.custom.yaml") == custom_yaml);
-    EXPECT(read(prefs) == valid_prefs);
-    EXPECT(read(config) == global_config);
-    EXPECT(read(rime / "rime_ice.custom.yaml") == "patch: [broken\n");
-    const auto profile = fs::path(home_dir()) / ".config/fcitx5/profile";
-    const auto previous_profile = read(profile);
-    set_ime_engine(nullptr, "pinyin");
-    EXPECT(read(prefs) == valid_prefs);
-    EXPECT(read(profile) == previous_profile);
-    EXPECT(read(rime / "default.custom.yaml") == custom_yaml);
-    EXPECT(write_text_file((rime / "rime_ice.custom.yaml").string(), ice_yaml));
-
-    const auto builtin_yaml = read(rime / "luna_pinyin_simp.custom.yaml");
-    fs::remove(rime / "luna_pinyin_simp.custom.yaml");
-    EXPECT(write_text_file(config.string(), "[broken\n"));
-    EXPECT(!set_ime_preferences(nullptr, "ime:preferences-set\npage_size=3"));
-    EXPECT(read(rime / "default.custom.yaml") == custom_yaml);
-    EXPECT(read(rime / "rime_ice.custom.yaml") == ice_yaml);
-    EXPECT(!fs::exists(rime / "luna_pinyin_simp.custom.yaml"));
-    EXPECT(read(config) == "[broken\n");
-    EXPECT(read(prefs) == valid_prefs);
-    EXPECT(write_text_file(config.string(), global_config));
-    EXPECT(write_text_file((rime / "default.custom.yaml").string(), valid_yaml));
-    EXPECT(write_text_file((rime / "luna_pinyin_simp.custom.yaml").string(), builtin_yaml));
+    EXPECT(query_ime_status().native);
+    EXPECT(!query_ime_status().running);
+    EXPECT(!set_ime_preferences(nullptr, "ime:preferences-set\npage_size=5"));
+    ensure_input_defaults(true);
+    EXPECT(!fs::exists(fs::path(home_dir()) / ".config/fcitx5"));
+    EXPECT(!fs::exists(fs::path(home_dir()) / ".local/share/fcitx5"));
 }
 
 void test_system_control_configs() {
@@ -166,64 +75,9 @@ void test_system_control_configs() {
     mark_welcome_completed();
     EXPECT(is_welcome_completed() == true);
 
-    // Fcitx5 Keep-Simple EN/ZH defaults (single global Ctrl+Space / Shift switching + Electron IME flags)
-    ensure_fcitx5_defaults(true);
-    std::ifstream prof_ifs(fs::path(home_dir()) / ".config/fcitx5/profile");
-    std::ostringstream prof_buf;
-    prof_buf << prof_ifs.rdbuf();
-    EXPECT(prof_buf.str().find("DefaultIM=rime") != std::string::npos);
-
-    std::ifstream gcfg_ifs(fs::path(home_dir()) / ".config/fcitx5/config");
-    std::ostringstream gcfg_buf;
-    gcfg_buf << gcfg_ifs.rdbuf();
-    EXPECT(gcfg_buf.str().find("0=Control+space") != std::string::npos);
-    EXPECT(gcfg_buf.str().find("0=Shift_L") != std::string::npos);
-    EXPECT(gcfg_buf.str().find("1=Shift_R") != std::string::npos);
-    EXPECT(gcfg_buf.str().find("ShowInputMethodInformation=False") != std::string::npos);
-    EXPECT(gcfg_buf.str().find("ShareInputState=All") != std::string::npos);
-
-    std::ifstream raddon_ifs(fs::path(home_dir()) / ".config/fcitx5/conf/rime.conf");
-    std::ostringstream raddon_buf;
-    raddon_buf << raddon_ifs.rdbuf();
-    EXPECT(raddon_buf.str().find("SwitchInputMethodBehavior=Commit raw input") != std::string::npos);
-
-    auto read_classicui = []() {
-        std::ifstream ifs(fs::path(home_dir()) / ".config/fcitx5/conf/classicui.conf");
-        std::ostringstream buf;
-        buf << ifs.rdbuf();
-        return buf.str();
-    };
-    const std::string cui_light = read_classicui();
-    EXPECT(cui_light.find("Theme=SpinelLight\n") != std::string::npos);
-    EXPECT(cui_light.find("DarkTheme=SpinelDark\n") != std::string::npos);
-    EXPECT(cui_light.find("UseDarkTheme=False\n") != std::string::npos);
-    sync_fcitx5_theme(false);
-    const std::string cui_dark = read_classicui();
-    EXPECT(cui_dark.find("Theme=SpinelDark\n") != std::string::npos);
-    EXPECT(cui_dark.find("DarkTheme=SpinelDark\n") != std::string::npos);
-    EXPECT(cui_dark.find("UseDarkTheme=False\n") != std::string::npos);
-
+    ensure_input_defaults(true);
     EXPECT(fs::exists(fs::path(home_dir()) / ".config/electron-flags.conf"));
     EXPECT(fs::exists(fs::path(home_dir()) / ".config/code-flags.conf"));
-
-    std::ifstream rime_ifs(fs::path(home_dir()) / ".local/share/fcitx5/rime/default.custom.yaml");
-    std::ostringstream rime_buf;
-    rime_buf << rime_ifs.rdbuf();
-    EXPECT(rime_buf.str().find("schema: luna_pinyin_simp") != std::string::npos);
-    const auto rime_config = YAML::Load(rime_buf.str());
-    EXPECT(rime_config["patch"]["ascii_composer/switch_key/Shift_L"].as<std::string>() == "noop");
-    EXPECT(rime_config["patch"]["switcher/hotkeys"].IsSequence());
-    EXPECT(rime_config["patch"]["switcher/hotkeys"].size() == 0);
-
-    // Traditional toggle persists and updates Rime schema custom switch
-    set_ime_traditional(nullptr, true);
-    EXPECT(query_ime_status().traditional == true);
-    std::ifstream rice_cust_ifs(fs::path(home_dir()) / ".local/share/fcitx5/rime/rime_ice.custom.yaml");
-    std::ostringstream rice_cust_buf;
-    rice_cust_buf << rice_cust_ifs.rdbuf();
-    EXPECT(YAML::Load(rice_cust_buf.str())["patch"]["switches/@2/reset"].as<int>() == 1);
-    set_ime_traditional(nullptr, false);
-    EXPECT(query_ime_status().traditional == false);
 
     // Spinel Doctor checks + log/credential redaction
     std::string raw_secret =
@@ -458,9 +312,9 @@ void test_ipc_router() {
     EXPECT(dispatch_ipc_command(&dummy, "ime:toggle", mock_actions, &reply));
     EXPECT(dispatch_ipc_command(&dummy, "ime:mode:en", mock_actions, &reply));
     EXPECT(dispatch_ipc_command(&dummy, "ime:mode:zh", mock_actions, &reply));
-    EXPECT(dispatch_ipc_command(&dummy, "ime:trad:trad", mock_actions, &reply));
-    EXPECT(dispatch_ipc_command(&dummy, "ime:trad:simp", mock_actions, &reply));
-    EXPECT(dispatch_ipc_command(&dummy, "ime:toggle-trad", mock_actions, &reply));
+    EXPECT(!dispatch_ipc_command(&dummy, "ime:trad:trad", mock_actions, &reply));
+    EXPECT(!dispatch_ipc_command(&dummy, "ime:trad:simp", mock_actions, &reply));
+    EXPECT(!dispatch_ipc_command(&dummy, "ime:toggle-trad", mock_actions, &reply));
     EXPECT(dispatch_ipc_command(&dummy, "desktop:new-folder", mock_actions, &reply));
     EXPECT(fs::exists(fs::path(home_dir()) / "Desktop" / "新建文件夹"));
     EXPECT(dispatch_ipc_command(&dummy, "settings:net-ip-apply\ndevice=eth0\nmethod=auto", mock_actions, &reply));
@@ -688,14 +542,11 @@ void run_native_ime_controls() {
     for (const auto &payload : {"page_size=2", "shift_switch=maybe", "page_size=3\nunrecognized=true", "shift_switch=false\nshift_switch=true", ""})
         EXPECT(!set_ime_preferences(nullptr, std::string("ime:preferences-set\n") + payload));
     EXPECT(query_native_input().preferences == before);
-    sync_fcitx5_theme(false);
+    sync_input_theme(false);
     EXPECT(!query_native_input().preferences.light);
-    ensure_fcitx5_defaults(true);
+    ensure_input_defaults(true);
     EXPECT(query_native_input().preferences.light);
-    set_ime_traditional(nullptr, true);
-    set_ime_engine(nullptr, "rime");
-    install_rime_ice_dict(nullptr);
-    restart_fcitx5_daemon(nullptr);
+    restart_input_daemon(nullptr);
     EXPECT(!fs::exists(fs::path(home_dir()) / ".config/fcitx5"));
     EXPECT(!fs::exists(fs::path(home_dir()) / ".local/share/fcitx5"));
     EXPECT(!fs::exists(fs::path(home_dir()) / ".config/spinelos/ime.conf"));

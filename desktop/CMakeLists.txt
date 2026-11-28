@@ -7,7 +7,6 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 find_package(PkgConfig REQUIRED)
 find_package(OpenSSL REQUIRED)
-find_package(yaml-cpp REQUIRED)
 pkg_check_modules(ZLIB REQUIRED IMPORTED_TARGET zlib)
 pkg_check_modules(GTK4 REQUIRED IMPORTED_TARGET gtk4)
 pkg_check_modules(GIO_UNIX REQUIRED IMPORTED_TARGET gio-unix-2.0)
@@ -183,7 +182,6 @@ target_include_directories(spinel-shell PRIVATE
 
 target_link_libraries(spinel-shell PRIVATE
     spinel-ime-control-client
-    yaml-cpp::yaml-cpp
     PkgConfig::GTK4
     PkgConfig::GIO_UNIX
     PkgConfig::LAYER_SHELL
@@ -232,7 +230,6 @@ target_include_directories(spinel-webui PRIVATE
 
 target_link_libraries(spinel-webui PRIVATE
     spinel-ime-control-client
-    yaml-cpp::yaml-cpp
     PkgConfig::GTK4
     PkgConfig::GIO_UNIX
     PkgConfig::WEBKIT6
@@ -372,6 +369,8 @@ enable_testing()
 set(SPINEL_IME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 set(SPINEL_IME_DESKTOP_TEST_INTEGRATION ON)
 set(SPINEL_IME_TEST_GTK4 ON CACHE BOOL "Build GTK4 input integration tests")
+set(SPINEL_IME_INSTALL ON)
+set(SPINEL_IME_DEFAULT_DICTIONARY ON)
 add_subdirectory(../input-method "${CMAKE_CURRENT_BINARY_DIR}/input-method")
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -428,7 +427,6 @@ target_include_directories(spinel-tests PRIVATE
 
 target_link_libraries(spinel-tests PRIVATE
     spinel-ime-control-client
-    yaml-cpp::yaml-cpp
     PkgConfig::GTK4
     PkgConfig::GIO_UNIX
     OpenSSL::SSL
@@ -439,6 +437,13 @@ target_link_libraries(spinel-tests PRIVATE
 target_compile_options(spinel-tests PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -O2>
 )
+
+if(Python3_Interpreter_FOUND AND LABWC_EXECUTABLE)
+    add_test(NAME spinel_system_ime_install
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_system_ime.py"
+            --repo "${CMAKE_CURRENT_SOURCE_DIR}/.." --build "${CMAKE_CURRENT_BINARY_DIR}" --labwc "${LABWC_EXECUTABLE}")
+    set_tests_properties(spinel_system_ime_install PROPERTIES TIMEOUT 30 RESOURCE_LOCK spinel_ime_input)
+endif()
 
 add_test(NAME spinel_unit_tests_core COMMAND spinel-tests --suite core)
 add_test(NAME spinel_unit_tests_sys COMMAND spinel-tests --suite sys)

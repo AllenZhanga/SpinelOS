@@ -8,7 +8,7 @@
 
 - **设计语言**：macOS Sequoia / Liquid Glass 桌面美学 + 游戏主机级高对比信息可读性。
 - **双色模式强制同步**：
-  - 浅色主题（`is_light=true`，默认 `tahoe-light`）与深色主题（`crystal-aurora` / `obsidian-neon` / `emerald-nordic`）必须同步覆盖：**桌面壁纸、Top Bar、Dock、控制中心、WebKit 窗口内容、`labwc` 原生窗口标题栏 (`SpinelLight` / `SpinelDark`)、Fcitx5 候选框 (`SpinelLight` / `SpinelDark`)**。
+  - 浅色主题（`is_light=true`，默认 `tahoe-light`）与深色主题（`crystal-aurora` / `obsidian-neon` / `emerald-nordic`）必须同步覆盖：**桌面壁纸、Top Bar、Dock、控制中心、WebKit 窗口内容、`labwc` 原生窗口标题栏 (`SpinelLight` / `SpinelDark`)、Spinel 输入法候选框（随主题切换）**。
   - **禁止**浅色内容窗口搭配深黑标题栏，或深色窗口出现白底闪烁。
 
 ---

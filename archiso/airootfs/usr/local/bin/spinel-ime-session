@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# User-session entry point. Only the input worker is supervised by the engine.
+set -euo pipefail
+prefix=${SPINEL_IME_PREFIX:-/usr/local}
+[[ $(id -u) != 0 ]] || { echo 'Start input as the desktop user.' >&2; exit 1; }
+if [[ ${1:-} == --restart ]]; then
+  "$prefix/bin/spinel-ime-ctl" stop >/dev/null 2>&1 || true
+  for ((attempt=0; attempt<50; ++attempt)); do
+    if ! "$prefix/bin/spinel-ime-ctl" status >/dev/null 2>&1; then break; fi
+    sleep 0.1
+  done
+elif [[ $# != 0 ]]; then exit 2
+fi
+if "$prefix/bin/spinel-ime-ctl" status >/dev/null 2>&1; then exit 0; fi
+umask 077
+exec 9>"${XDG_RUNTIME_DIR:?}/spinel-ime-session.lock"
+if [[ ${1:-} == --restart ]]; then flock -w 5 9; else flock -n 9 || exit 0; fi
+# An uninstalled old daemon can still own the seat until its process exits.
+if pgrep -u "$(id -u)" -x fcitx5 >/dev/null 2>&1; then
+  pkill -u "$(id -u)" -x fcitx5 || true
+  for ((attempt=0; attempt<50; ++attempt)); do
+    if ! pgrep -u "$(id -u)" -x fcitx5 >/dev/null 2>&1; then break; fi
+    sleep 0.1
+  done
+  if pgrep -u "$(id -u)" -x fcitx5 >/dev/null 2>&1; then echo 'Previous input process did not exit.' >&2; exit 1; fi
+fi
+state=${XDG_STATE_HOME:-$HOME/.local/state}/spinel-ime
+mkdir -p "$state"
+umask 077
+# Mask old per-user desktop autostarts; retain all original data and user words.
+mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
+for name in org.fcitx.Fcitx5.desktop fcitx5.desktop; do
+  file="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/$name"
+  if [[ -f $file && ! -f $state/$name.before-spinel ]]; then cp -p "$file" "$state/$name.before-spinel"; fi
+  printf '[Desktop Entry]\nType=Application\nName=Previous input backend\nHidden=true\n' > "$file"
+done
+export GTK_IM_MODULE=wayland
+export QT_IM_MODULE='' XMODIFIERS='' SDL_IM_MODULE=''
+unset GTK_IM_MODULE_FILE SPINEL_IME_GTK3_DIRECT_KEYS
+exec "$prefix/bin/spinel-ime" --supervise --dictionary "$prefix/share/spinel-ime/system.spindict" >>"$state/session.log" 2>&1

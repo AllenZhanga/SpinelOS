@@ -1060,19 +1060,7 @@
             </div>
           </div>
           <div class="perf-row">
-            <div class="perf-row-info"><label for="ime-script"><strong>中文输出</strong></label></div>
-            <select id="ime-script" class="spinel-select set-select-sm">
-              <option value="simp">简体中文</option>
-              <option value="trad">繁体中文</option>
-            </select>
-          </div>
-          <div class="perf-row">
-            <div class="perf-row-info"><label for="ime-dictionary"><strong>拼音词库</strong></label><span class="muted-hint" id="ime-dict-status">检测中</span></div>
-            <select id="ime-dictionary" class="spinel-select set-select-sm">
-              <option value="spinel" hidden>Spinel 词库</option>
-              <option value="builtin">内置拼音</option>
-              <option value="ice">雾凇拼音</option>
-            </select>
+            <div class="perf-row-info"><strong>简体拼音词库</strong><span class="muted-hint" id="ime-dict-status">检测中</span></div>
           </div>
           <div class="perf-row">
             <div class="perf-row-info"><label for="ime-page-size"><strong>每页候选词</strong></label></div>
@@ -1098,7 +1086,6 @@
         <details class="ime-maintenance" id="ime-maintenance">
           <summary>输入法维护</summary>
           <div class="footer-actions wrap">
-            <button type="button" class="btn small" id="btn-ime-ice" data-cmd="ime:install-rime-ice">安装雾凇词库</button>
             <button type="button" class="btn small" data-cmd="ime:restart">重新启动输入法</button>
           </div>
         </details>

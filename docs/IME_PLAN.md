@@ -385,3 +385,30 @@ XIM 单次重连与正常停止有回归，但反复重启恰好打断 GTK/Xlib 
 - 本机新安装的二进制与公开 TGZ 校验一致，`--version` 为 0.3.0，协议可见性检查通过；该检查未争抢正在运行的服务。飞书桌面文件通过 `desktop-file-validate`。
 
 六条生产路径已核对：系统包清单、ISO、装机、热部署、OTA 打包和 OTA 更新仍保留当前默认后端，本轮交付独立包和用户前缀预览，不单独切换某一路径。Fcitx 继续只承担系统原默认及回退；待常用应用持续日用验收、会话默认启动和恢复方案完善，再同步切换六处并删除旧包、Rime 配置同步和确实只被旧实现使用的依赖。未进行 OTA 签名或上传。
+
+### M8：唯一系统默认后端与旧输入法退役（2026-11-29）
+
+用户明确要求直接将系统默认替换为自研输入法、删除旧后端，不再保留 Fcitx 作为运行回退。此要求覆盖 M7 中原先等待持续验收再切换的计划。
+
+系统会话现在启动 `spinel-ime-session` → `spinel-ime --supervise`，使用 `/usr/local/share/spinel-ime/system.spindict` 的授权默认数据。会话锁避免重复注册；重启先正常停止并等待旧实例退出。仍驻留的旧 Fcitx 进程按当前用户退出，旧用户桌面自启以 Hidden=true 屏蔽并保留备份。Spinel Shell 启动时补齐缺失的输入服务，输入服务本身不依赖 Shell。GTK/Qt/SDL 的旧输入模块环境不再沿用。
+
+桌面约 800 行 Fcitx/Rime 配置、YAML 合并、词库下载和后端控制分支已删除；系统设置与顶栏仅显示真实支持的中文／英文、自研词库、每页数量、Shift 开关及重启入口。体检改查自研服务就绪状态，启动器文案和旧托盘过滤同步清理。yaml-cpp 不再进入桌面链接或构建镜像；旧 Fcitx 主题从 ISO 源文件删除。独立引擎、词库编译及选装实验前端继续与系统集成分开，未扩大其他发行版适配范围。
+
+六条路径共用 Runtime 暂存和迁移方式：
+
+1. `archiso/packages.custom.x86_64` 删除 Fcitx 插件和 yaml-cpp，列明共享运行库及会话脚本所需 util-linux/procps-ng。
+2. ISO 在容器内用 `scripts/stage-ime.sh` 将 Runtime、授权数据、来源文件与系统会话入口安装到 airootfs，并补齐二进制权限及第三方数据声明。
+3. 装机脚本同步 Live overlay 中的新服务、数据和 autostart；针对“旧 squashfs 经热更新再装机”的情况，在目标 chroot 内复用旧包退役事务。
+4. 热部署在构建容器中暂存后传输同一目录，安装时校验词库后原子替换文件，再依赖检查卸载旧包，更新启动环境和服务。
+5. OTA 收集相同 Runtime 并剥离新增 ELF；不再打包旧主题或安装旧后端。已经切换的新 updater 拒绝缺少自研 Runtime 的旧包，UI-only 也不能跳过首次迁移。
+6. `spinel-update` 使用同一安装器和会话入口。旧版本 updater 不认识新的布局，首次升级必须先 bootstrap 更新 updater 或运行本机源码升级，发布文档已说明；尚未向云端发布此次迁移包。
+
+新增 `scripts/upgrade-local.sh`：在 SpinelOS 宿主机以普通用户编译全目标、运行 CTest、暂存后才请求 sudo。它安装新的桌面二进制、UI、更新器、装机及输入会话脚本，再卸载旧包；仅在安装与包事务成功后发布系统版本。`--stage-only` 不修改实际系统。旧 Fcitx 用户词库和已有自研学习数据保留，旧引擎不再启动。包事务不使用 -Rdd；仍被其他包依赖的 yaml-cpp 保留，失败明确中止。实际迁移后需用户重启。
+
+独立安装的卸载目标限制在独立工程内，避免集成工程误用顶层安装清单删除其他桌面组件。测试专用 GTK/Qt 模块不因启用测试而自动安装进生产 Runtime。本机 Codex 图标也已持久化使用已验证的 Wayland 参数；保留原入口备份，没有关闭真实应用或改动账户资料。
+
+审查与验证：最后一次源码升级的完整 stage-only 流程通过全目标构建、27 项 CTest 及暂存，日志 `build/ime-system-acceptance.log`；独立工程 10 项通过，日志 `build/ime-system-independent-test.log`。新增系统回归覆盖实际安装布局、默认词库离线启动、授权文件、执行中 inode 的原子替换、个人数据保留、不完整包拒绝、私有会话启停与重复启动，以及假 pacman 的整笔退役、失败中止和共享库保留。JS/脚本/六路径清单检查通过，日志 `build/ime-system-verified-quick.log`；Go 未修改，本环境没有 Go 编译器，该快速检查明确跳过 Go。
+
+完整 ISO 尚未构建：修改 Dockerfile 后已尝试重建 spinelos-builder，但宿主机 Docker socket 返回 permission denied，记录在 `build/ime-system-docker-builder.log`。已验证 ISO 运行文件布局和隔离 Wayland 启动，不将其表述为 mkarchiso 已成功或完整镜像已验收。后续有 Docker 权限时运行 `./scripts/build-iso.sh`。当前没有既有 OTA 私钥或上传配置，未生成替代密钥，也未签名上传。
+
+保留的问题：前一轮 `build/ime-system-verified-upgrade.log` 中 GTK4 的 600 词突发输入紧接退格及再输入用例出现一次尾部异常：预期 1,802 字符，实际 1,800 字符，尾部为“输入 ”。这不是已证实的纯超时，也没有判定已修复；后续完整复测通过，但该极限输入问题继续跟踪，不因本次默认切换而隐去。默认词库 lue/lve 规范化、词汇覆盖与歧义排序也仍在后续日用改进范围。

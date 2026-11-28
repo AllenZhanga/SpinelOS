@@ -115,25 +115,21 @@ struct ImeStatusSnapshot {
     bool running = false;
     bool active_zh = false;
     bool traditional = false;
-    bool rime_ice = false;
     bool shift_switch = true;
     int page_size = 7;
     std::uint64_t dictionary_entries = 0;
 };
 
-void ensure_fcitx5_defaults(bool is_light);
-void sync_fcitx5_theme(bool is_light);
+void ensure_input_defaults(bool is_light);
+void sync_input_theme(bool is_light);
 void ensure_terminal_defaults(bool is_light);
 void sync_terminal_theme(bool is_light);
 ImeStatusSnapshot query_ime_status();
 void set_ime_active_mode(AppState *state, bool chinese);
 void toggle_ime_active_mode(AppState *state);
-void set_ime_traditional(AppState *state, bool traditional);
 bool set_ime_preferences(AppState *state, const std::string &payload);
 void push_ime_state(AppState *state);
-void set_ime_engine(AppState *state, const std::string &engine);
-void install_rime_ice_dict(AppState *state);
-void restart_fcitx5_daemon(AppState *state);
+void restart_input_daemon(AppState *state);
 
 void push_perms_state(AppState *state);
 void apply_flatpak_perm(AppState *state, const std::string &payload);

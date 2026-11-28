@@ -75,7 +75,7 @@ docker run --rm --platform linux/amd64 \
   -v "${ROOT_DIR}:/workspace" \
   -w /workspace \
   spinelos-builder \
-  bash -c "cmake -S desktop -B build/linux-amd64 -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux-amd64 -j\$(nproc) $( [[ ${RUN_TESTS} -eq 1 ]] && echo '&& ctest --test-dir build/linux-amd64 --output-on-failure' )"
+  bash -c "cmake -S desktop -B build/linux-amd64 -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux-amd64 -j\$(nproc) && bash scripts/stage-ime.sh build/linux-amd64 build/ime-system-stage $( [[ ${RUN_TESTS} -eq 1 ]] && echo '&& ctest --test-dir build/linux-amd64 --output-on-failure' )"
 
 BUNDLE_NAME="spinelos-ota-${VERSION}.tar.zst"
 STAGE_REL="out/.ota-stage"
@@ -90,6 +90,8 @@ done
 for helper in "${SPINEL_HELPER_BINS[@]}"; do
   cp -f "${ROOT_DIR}/archiso/airootfs/usr/local/bin/${helper}" "${STAGE_ABS}/bin/${helper}"
 done
+
+cp -a "${ROOT_DIR}/build/ime-system-stage/." "${STAGE_ABS}/"
 
 for df in "${SPINEL_DESKTOP_FILES[@]}"; do
   cp -f "${ROOT_DIR}/archiso/airootfs/usr/share/applications/${df}" "${STAGE_ABS}/assets/"
@@ -106,14 +108,12 @@ cp -f "${ROOT_DIR}/archiso/airootfs/etc/spinelos/ota.conf" "${STAGE_ABS}/etc/spi
 cp -f "${PUB_KEY}" "${STAGE_ABS}/etc/spinelos/ota-pubkey.pem"
 printf '%s\n' "${VERSION}" > "${STAGE_ABS}/etc/spinelos/bundle-version"
 
-mkdir -p "${STAGE_ABS}/full/labwc" "${STAGE_ABS}/full/portals" "${STAGE_ABS}/full/SpinelDark" \
-  "${STAGE_ABS}/full/SpinelLight" "${STAGE_ABS}/full/fcitx5-themes" \
+mkdir -p "${STAGE_ABS}/full/labwc" "${STAGE_ABS}/full/portals" "${STAGE_ABS}/full/SpinelDark" "${STAGE_ABS}/full/SpinelLight" \
   "${STAGE_ABS}/full/plymouth-theme" "${STAGE_ABS}/full/grub-theme"
 cp -a "${ROOT_DIR}/archiso/airootfs/etc/xdg/labwc/." "${STAGE_ABS}/full/labwc/"
 cp -a "${ROOT_DIR}/archiso/airootfs/etc/xdg/xdg-desktop-portal/." "${STAGE_ABS}/full/portals/"
 cp -a "${ROOT_DIR}/archiso/airootfs/usr/share/themes/SpinelDark/." "${STAGE_ABS}/full/SpinelDark/"
 cp -a "${ROOT_DIR}/archiso/airootfs/usr/share/themes/SpinelLight/." "${STAGE_ABS}/full/SpinelLight/"
-cp -a "${ROOT_DIR}/archiso/airootfs/usr/share/fcitx5/themes/." "${STAGE_ABS}/full/fcitx5-themes/"
 cp -a "${ROOT_DIR}/archiso/airootfs/usr/share/plymouth/themes/spinelos/." "${STAGE_ABS}/full/plymouth-theme/"
 cp -a "${ROOT_DIR}/archiso/airootfs/usr/share/grub/themes/spinelos/." "${STAGE_ABS}/full/grub-theme/"
 cp -f "${ROOT_DIR}/archiso/airootfs/etc/plymouth/plymouthd.conf" "${STAGE_ABS}/full/"
@@ -131,7 +131,7 @@ cp -f "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-screenshot" "${STAGE_AB
 cp -f "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-lock" "${STAGE_ABS}/full/"
 find "${STAGE_ABS}" -name '.DS_Store' -delete
 
-STRIP_TARGETS=("${SPINEL_NATIVE_BINS[@]/#/${STAGE_REL}/bin/}")
+STRIP_TARGETS=("${SPINEL_NATIVE_BINS[@]/#/${STAGE_REL}/bin/}" "${SPINEL_IME_NATIVE_BINS[@]/#/${STAGE_REL}/usr/local/bin/}")
 echo "==> [3/4] Stripping ELF binaries and creating ${BUNDLE_NAME}..."
 docker run --rm --platform linux/amd64 \
   -v "${ROOT_DIR}:/workspace" \

@@ -308,6 +308,13 @@ if [[ -f "$SFS_PATH" ]]; then
   [[ -x /usr/local/bin/spinel-webui ]] && cp -f /usr/local/bin/spinel-webui /mnt/usr/local/bin/spinel-webui
   [[ -x /usr/local/bin/spinel-terminal ]] && cp -f /usr/local/bin/spinel-terminal /mnt/usr/local/bin/spinel-terminal
   [[ -x /usr/local/bin/spinel-files ]] && cp -f /usr/local/bin/spinel-files /mnt/usr/local/bin/spinel-files
+  for ime_bin in spinel-ime spinel-ime-query spinel-ime-ctl spinel-ime-try spinel-ime-session spinel-ime-install; do
+    [[ ! -x /usr/local/bin/$ime_bin ]] || install -Dm755 "/usr/local/bin/$ime_bin" "/mnt/usr/local/bin/$ime_bin"
+  done
+  for ime_data in /usr/local/share/spinel-ime /usr/local/share/licenses/spinel-ime /usr/local/share/doc/spinel-ime; do
+    if [[ -d $ime_data ]]; then mkdir -p "/mnt$ime_data"; cp -a "$ime_data/." "/mnt$ime_data/"; fi
+  done
+
   [[ -x /usr/local/bin/spinel-sandbox ]] && cp -f /usr/local/bin/spinel-sandbox /mnt/usr/local/bin/spinel-sandbox
   [[ -x /usr/local/bin/spinel-agent-ctl ]] && cp -f /usr/local/bin/spinel-agent-ctl /mnt/usr/local/bin/spinel-agent-ctl
   [[ -x /usr/local/bin/spinel-os-mcp ]] && cp -f /usr/local/bin/spinel-os-mcp /mnt/usr/local/bin/spinel-os-mcp
@@ -322,7 +329,7 @@ if [[ -f "$SFS_PATH" ]]; then
     mkdir -p /mnt/etc/spinelos
     cp -a /etc/spinelos/. /mnt/etc/spinelos/
   fi
-  for asset in /etc/xdg/mimeapps.list \
+  for asset in /etc/xdg/labwc/autostart /etc/xdg/mimeapps.list \
     /etc/containers/registries.conf.d/10-spinel-mirrors.conf \
     /usr/share/applications/org.spinelos.files.desktop \
     /usr/share/applications/org.spinelos.Store.desktop \
@@ -357,6 +364,11 @@ fi
 
 mkdir -p /mnt/{dev,proc,sys,tmp,run,mnt}
 chmod 1777 /mnt/tmp
+# An older Live squashfs may still contain Fcitx even after a hot update.
+# Retire it inside the target root using the same migration transaction.
+if [[ -x /mnt/usr/local/bin/spinel-ime-install ]]; then
+  arch-chroot /mnt /usr/local/bin/spinel-ime-install --remove-legacy
+fi
 
 progress 55 "正在生成 fstab 并清理 Live ISO 临时配置..."
 genfstab -U /mnt > /mnt/etc/fstab

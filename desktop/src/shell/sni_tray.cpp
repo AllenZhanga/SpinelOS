@@ -1171,7 +1171,6 @@ std::vector<SniTrayItemSnapshot> list_sni_tray_items() {
         for (char &ch : hay) {
             ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         }
-        if (hay.find("fcitx") != std::string::npos) continue;
         out.push_back(kv.second->info);
     }
     std::stable_sort(out.begin(), out.end(), [](const SniTrayItemSnapshot &a, const SniTrayItemSnapshot &b) {

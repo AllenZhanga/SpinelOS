@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Same Runtime component for ISO, OTA, hot deployment and local upgrades.
+set -euo pipefail
+[[ $# == 2 ]] || { echo 'Usage: stage-ime.sh BUILD_DIRECTORY DESTDIR' >&2; exit 2; }
+build=$(realpath "$1")
+mkdir -p "$2"
+stage=$(realpath "$2")
+DESTDIR="$stage" cmake --install "$build/input-method" --prefix /usr/local --component Runtime
+for name in spinel-ime spinel-ime-query spinel-ime-ctl spinel-ime-try; do
+  [[ -x "$stage/usr/local/bin/$name" ]] || { echo "Incomplete IME payload: $name" >&2; exit 1; }
+done
+[[ -s "$stage/usr/local/share/spinel-ime/system.spindict" ]]
+for name in LICENSE AUTHORS PROVENANCE.md pinyin_simp.dict.yaml; do
+  [[ -s "$stage/usr/local/share/spinel-ime/sources/pinyin-simp/$name" ]]
+done
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+for name in spinel-ime-session spinel-ime-install start-spinel-desktop spinel-install; do
+  install -Dm755 "$repo/archiso/airootfs/usr/local/bin/$name" "$stage/usr/local/bin/$name"
+done
+install -Dm644 "$repo/archiso/airootfs/etc/xdg/labwc/autostart" "$stage/etc/xdg/labwc/autostart"

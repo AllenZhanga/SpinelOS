@@ -105,3 +105,11 @@ ssh -t <user>@<server> 'cd ~/spinel-relay-pkg && sudo ./install-ubuntu.sh'
    - GUI：「系统设置 → 系统更新」或「应用中心」确认检测到新 `version` 与 `notes` 并可执行更新；
    - CLI：`sudo spinel-update upgrade --full --yes`；
    - 离线/未登录设备：`sudo spinel-update offline /path/to/spinelos-ota-*.tar.zst --full --yes`。
+
+## 自研输入法默认切换后的打包约定
+
+输入法 Runtime、授权默认词库及系统会话入口统一由 `scripts/stage-ime.sh` 暂存。ISO 构建直接安装到 airootfs；OTA 在构建容器内暂存后收集到包内 `usr/local/`；热部署与本机升级复用同一布局。设备端 `spinel-ime-install` 先校验新文件，再依赖检查卸载旧 Fcitx 包；不要重新添加旧输入法或 yaml-cpp 到包清单。
+
+当前机器可从宿主机仓库运行 `./scripts/upgrade-local.sh`，完成编译、CTest、组件和默认输入会话安装，然后重启。这是用户信任的本地源码安装，不绕过或修改 OTA 验签。发布机缺少既有签名密钥时，不得把本机升级描述成云端 OTA 已发布。
+
+旧设备的首次切换需要先更新设备端 `spinel-update`：旧脚本只认识过去固定的 bin/full 清单，不认识新的 Runtime 布局。请先使用本机源码升级入口，或使用此发行包生成的 `bootstrap.sh`（它先安装新 updater，再调用 offline --full）。不要把这次格式迁移当作旧 updater 无需引导即可完成的普通热更新。已经切换的新版 updater 会拒绝缺少自研 Runtime 的旧包，避免旧云端清单把系统改回已删除的后端。

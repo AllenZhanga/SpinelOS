@@ -721,30 +721,8 @@ bool dispatch_ipc_command(AppState *state,
         {"ime:mode:zh", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             set_ime_active_mode(s, true);
         }},
-        {"ime:trad:simp", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
-            set_ime_traditional(s, false);
-        }},
-        {"ime:trad:trad", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
-            set_ime_traditional(s, true);
-        }},
-        {"ime:toggle-trad", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
-            ImeStatusSnapshot st = query_ime_status();
-            set_ime_traditional(s, !st.traditional);
-        }},
-        {"ime:mode:pinyin", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
-            set_ime_engine(s, "pinyin");
-        }},
-        {"ime:mode:rime", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
-            set_ime_engine(s, "rime");
-        }},
-        {"ime:install-rime-ice", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
-            install_rime_ice_dict(s);
-        }},
         {"ime:restart", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
-            restart_fcitx5_daemon(s);
-        }},
-        {"ime:config", +[](AppState *, const IpcRequest &, const IpcHostActions &) {
-            spawn_argv_logged({"fcitx5-configtool"}, "IME-Config");
+            restart_input_daemon(s);
         }},
         {"settings:perms-get", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             push_perms_state(s);

@@ -43,7 +43,6 @@ spice-vdagent
 gtk4
 gtk4-layer-shell
 webkitgtk-6.0
-yaml-cpp
 xdg-desktop-portal
 xdg-desktop-portal-gtk
 xdg-desktop-portal-wlr
@@ -107,7 +106,14 @@ noto-fonts-cjk
 noto-fonts-emoji
 ttf-dejavu
 
-# Input Method (Fcitx5 Wayland + GTK + Rime Simplified Pinyin, zero Qt6WebEngine)
-fcitx5
-fcitx5-rime
-fcitx5-gtk
+wayland
+libxkbcommon
+glib2
+pango
+cairo
+fontconfig
+util-linux
+procps-ng
+
+# Spinel Input Method is compiled from input-method/ and staged with its licensed dictionary.
+# Its runtime libraries are shared with GTK/Pango/Wayland above.

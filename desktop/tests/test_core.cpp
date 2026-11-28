@@ -226,19 +226,13 @@ void test_proxy_routes() {
     EXPECT(plan.size() == 2 && plan[0][1] == "del" && plan[1][1] == "add");
 }
 
-void test_fcitx_notification_defaults() {
-    const fs::path path = fs::path(g_get_user_config_dir()) / "fcitx5/conf/notifications.conf";
-    EXPECT(write_text_file(path.string(), "[HiddenNotifications]\n0=existing-tip\n"));
-    ensure_fcitx5_defaults(true);
-    ensure_fcitx5_defaults(true);
-
-    g_autoptr(GKeyFile) config = g_key_file_new();
-    EXPECT(g_key_file_load_from_file(config, path.c_str(), G_KEY_FILE_NONE, nullptr));
-    g_autofree char *original = g_key_file_get_string(config, "HiddenNotifications", "0", nullptr);
-    g_autofree char *hidden = g_key_file_get_string(config, "HiddenNotifications", "1", nullptr);
-    EXPECT(g_strcmp0(original, "existing-tip") == 0);
-    EXPECT(g_strcmp0(hidden, "wayland-diagnose-gnome") == 0);
-    EXPECT(!g_key_file_has_key(config, "HiddenNotifications", "2", nullptr));
+void test_input_defaults() {
+    ensure_input_defaults(true);
+    ensure_input_defaults(true);
+    EXPECT(!fs::exists(fs::path(g_get_user_config_dir()) / "fcitx5"));
+    std::ifstream flags(fs::path(home_dir()) / ".config/chromium-flags.conf");
+    const std::string text{std::istreambuf_iterator<char>(flags), {}};
+    EXPECT(text.find("--enable-wayland-ime") != std::string::npos);
 }
 
 void test_file_associations() {
@@ -893,7 +887,7 @@ void run_core_tests() {
     test_wine_launch();
     test_wine_proxy_fields();
     test_proxy_routes();
-    test_fcitx_notification_defaults();
+    test_input_defaults();
     test_file_associations();
     test_trash_restore();
     test_theme_and_wallpaper();

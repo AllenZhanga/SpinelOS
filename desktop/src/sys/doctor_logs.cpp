@@ -7,6 +7,7 @@
 #include "relay_client.hpp"
 #include "sandbox_manager.hpp"
 #include "temp_memory.hpp"
+#include "ime/control.hpp"
 
 #include <algorithm>
 #include <array>
@@ -747,21 +748,21 @@ std::vector<DoctorCheckItem> run_system_health_checks() {
         checks.push_back(std::move(it));
     }
 
-    // 5. Fcitx5 IME & Mako Notifications
+    // 5. First-party IME readiness and notification service
     {
-        bool ime_up = proc_running_name("fcitx5");
+        bool ime_up = spinel::ime::query_native_input().running;
         bool mako_up = proc_running_name("mako");
         DoctorCheckItem it;
         it.id = "ime_notify";
         it.name = "中文输入法与通知服务";
         if (ime_up && mako_up) {
             it.status = "ok";
-            it.detail = "Fcitx5 Wayland 与 Mako 通知守护均在运行";
+            it.detail = "Spinel 输入法 与 Mako 通知守护均在运行";
         } else {
             it.status = "warn";
-            it.detail = std::string(ime_up ? "Fcitx5 正常" : "Fcitx5 未运行") + " · " +
+            it.detail = std::string(ime_up ? "Spinel 输入法正常" : "Spinel 输入法未运行") + " · " +
                         (mako_up ? "Mako 正常" : "Mako 未运行");
-            it.fix_hint = "可在「外观与输入法」点重启输入法，或执行 ./scripts/dev-deploy.sh --full";
+            it.fix_hint = "可在「外观与输入法」点重启输入法，或执行 spinel-ime-session --restart";
         }
         checks.push_back(std::move(it));
     }

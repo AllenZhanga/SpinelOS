@@ -344,13 +344,6 @@ bool is_hidden_utility_app(const std::string &id, bool is_terminal) {
         "foot-server",
         "thunar-settings",
         "thunar-bulk-rename",
-        "org.fcitx.fcitx5-migrator",
-        "org.fcitx.Fcitx5",
-        "org.fcitx.fcitx5-config-qt",
-        "org.fcitx.fcitx5-qt5-gui-wrapper",
-        "org.fcitx.fcitx5-qt6-gui-wrapper",
-        "fcitx5-wayland-launcher",
-        "kcm_fcitx5",
         "kbd-layout-viewer5",
         "qv4l2",
         "qvidcap",
@@ -431,7 +424,6 @@ bool parse_desktop_file(const fs::path &path, DesktopApp &app, bool for_catalog 
     else if (app.id == "foot" || app.id == "ptyxis" || app.id == "org.gnome.Ptyxis" || app.id == "app.devsuite.Ptyxis") {
         app.name = "终端";
     }
-    else if (app.id == "fcitx5-configtool") app.name = "输入法设置";
     else app.name = !name_zh.empty() ? name_zh : name_en;
 
     if (app.name.empty()) app.name = app.id;
@@ -995,7 +987,7 @@ bool is_protected_system_process(const std::string &proc_name) {
     if (l.empty()) return true;
     static const char *kProtected[] = {
         "spinel-shell", "labwc", "xwayland", "systemd", "dbus-daemon", "dbus-broker",
-        "pipewire", "pipewire-pulse", "wireplumber", "fcitx5", "mako", "wl-clip-persist",
+        "pipewire", "pipewire-pulse", "wireplumber", "spinel-ime", "mako", "wl-clip-persist",
         "swayidle", "swaylock", "sshd", "sshd-session", "networkmanager", "bluetoothd",
         "bash", "zsh", "sh", "login", "agetty", "polkitd",
         "polkit-gnome-authentication-agent-1"

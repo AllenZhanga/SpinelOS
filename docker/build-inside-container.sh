@@ -61,11 +61,16 @@ Spinel OS — Third-Party Software & Open-Source License Notice
 
 2. Base OS & Upstream Packages:
    Spinel OS bundles upstream Linux kernel, systemd, glibc, pacman, GRUB, Plymouth,
-   labwc, Mesa, PipeWire, Fcitx5, Noto Fonts, and hardware drivers under their
+   labwc, Mesa, PipeWire, Noto Fonts, and hardware drivers under their
    respective upstream licenses (GPLv2/GPLv3, LGPL, MIT, BSD, OFL-1.1, and vendor
    firmware/driver licenses).
 
-3. GPL Source Correspondence & Package Manifest:
+3. Bundled Input Dictionary:
+   pinyin-simp text data derived from Android Pinyin IME, distributed under
+   Apache-2.0. Original data, AUTHORS, LICENSE and pinned provenance are installed
+   under /usr/local/share/spinel-ime/sources/pinyin-simp/.
+
+4. GPL Source Correspondence & Package Manifest:
    A complete package version, license, and upstream URL manifest
    (spinelos-packages-licenses.tsv) is generated alongside each ISO build.
    Upstream package sources and PKGBUILDs are archived at:
@@ -101,6 +106,8 @@ if [ -d "${WORKSPACE}/.git" ] && command -v git >/dev/null 2>&1; then
 fi
 mkdir -p "${PROFILE_DIR}/airootfs/usr/share/spinel-shell/ui"
 cp -a "${WORKSPACE}/desktop/ui/." "${PROFILE_DIR}/airootfs/usr/share/spinel-shell/ui/"
+
+bash "${WORKSPACE}/scripts/stage-ime.sh" "${BUILD_DIR}" "${PROFILE_DIR}/airootfs"
 
 # Inject Plymouth into Live ISO initramfs hooks (after udev)
 if [ -f "${PROFILE_DIR}/airootfs/etc/mkinitcpio.conf.d/archiso.conf" ]; then
@@ -227,6 +234,12 @@ file_permissions["/usr/local/bin/spinel-shell"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-webui"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-terminal"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-files"]="0:0:0755"
+file_permissions["/usr/local/bin/spinel-ime"]="0:0:0755"
+file_permissions["/usr/local/bin/spinel-ime-query"]="0:0:0755"
+file_permissions["/usr/local/bin/spinel-ime-ctl"]="0:0:0755"
+file_permissions["/usr/local/bin/spinel-ime-try"]="0:0:0755"
+file_permissions["/usr/local/bin/spinel-ime-session"]="0:0:0755"
+file_permissions["/usr/local/bin/spinel-ime-install"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-sandbox"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-proxy-route"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-wine"]="0:0:0755"

@@ -51,7 +51,7 @@ void rebuild_launcher_index(NativeShellState *ns) {
         {"系统设置 · 声音与电源", "输出设备、麦克风与功耗模式", "settings audio sound power battery", "settings:open:audio", "", "settings"},
         {"系统设置 · 键盘与快捷键", "自定义截图、锁屏、终端等全局热键", "settings shortcuts keyboard hotkeys", "settings:open:shortcuts", "", "settings"},
         {"系统设置 · 游戏性能预设", "MangoHud / GameMode / 帧率上限 / FSR", "settings perf mangohud gamemode fsr", "settings:open:perf", "", "settings"},
-        {"系统设置 · 主题壁纸与输入法", "切换浅深色主题、自定义壁纸与 Fcitx5 拼音", "settings theme wallpaper appearance ime fcitx5 rime", "settings:open:appearance", "", "settings"},
+        {"系统设置 · 主题壁纸与输入法", "切换浅深色主题、自定义壁纸与 Spinel 拼音", "settings theme wallpaper appearance ime spinel", "settings:open:appearance", "", "settings"},
         {"系统设置 · 权限与安全", "AI Agent 权限、平行沙箱与 Portal 弹窗管理", "settings permissions security flatpak polkit ai mcp", "settings:open:perms", "", "settings"},
         {"系统监视器 · 进程与资源监控", "查看实时 CPU/PSS 内存占用、搜索并结束进程", "monitor activity process cpu memory kill task", "monitor:open:procs", "", "settings"},
         {"系统监视器 · 系统日志与诊断", "查看应用、Steam、桌面壳与 AI/MCP 审计日志", "monitor console logs journalctl dmesg debug mcp", "monitor:open:logs", "", "settings"}

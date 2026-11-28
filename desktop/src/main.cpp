@@ -835,7 +835,7 @@ int main(int argc, char **argv) {
     ThemeSpec startup_theme = get_active_theme();
     if (!sandbox_mode) {
         sync_labwc_window_theme(startup_theme.is_light);
-        ensure_fcitx5_defaults(startup_theme.is_light);
+        ensure_input_defaults(startup_theme.is_light);
     }
     ensure_terminal_defaults(startup_theme.is_light);
     sync_notification_theme(startup_theme.is_light);

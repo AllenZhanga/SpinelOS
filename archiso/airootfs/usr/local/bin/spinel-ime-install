@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# SpinelOS integration only. Engine and standalone packages do not need pacman.
+set -euo pipefail
+remove_legacy_packages() {
+  # One dependency-checked transaction. Never force-remove shared libraries or
+  # silently accept an incomplete migration. User journals/configs are retained.
+  local -a old=()
+  local package
+  for package in fcitx5-rime fcitx5-gtk fcitx5-qt fcitx5-configtool fcitx5-chinese-addons fcitx5-pinyin-zhwiki rime-pinyin-simp fcitx5; do
+    if pacman -Qq "$package" >/dev/null 2>&1; then old+=("$package"); fi
+  done
+  if ((${#old[@]})); then pacman -Rns --noconfirm "${old[@]}"; fi
+  # yaml-cpp may serve unrelated applications: remove it only if unrequired.
+  if pacman -Qtq 2>/dev/null | grep -qx yaml-cpp; then pacman -Rns --noconfirm yaml-cpp; fi
+  for package in fcitx5 fcitx5-rime fcitx5-gtk; do
+    if pacman -Qq "$package" >/dev/null 2>&1; then echo "Old backend remains installed: $package" >&2; exit 1; fi
+  done
+  rm -rf /usr/share/fcitx5/themes/SpinelDark /usr/share/fcitx5/themes/SpinelLight
+}
+
+# Allow isolated package-transaction tests to source the function without installation.
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return 0; fi
+
+source_prefix=''
+root=/
+legacy_only=false
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --remove-legacy) legacy_only=true; shift ;;
+    --source) source_prefix=${2:?}; shift 2 ;;
+    --root) root=${2:?}; shift 2 ;;
+    *) echo 'Usage: spinel-ime-install --source STAGED_ROOT [--root OFFLINE_ROOT]' >&2; exit 2 ;;
+  esac
+done
+if [[ $legacy_only == true ]]; then
+  [[ $root == / && $EUID == 0 ]] || exit 1
+  remove_legacy_packages
+  exit 0
+fi
+[[ -n "$source_prefix" ]] || exit 2
+payload=$(realpath "$source_prefix")
+source_prefix="$payload/usr/local"
+root=$(realpath "$root")
+[[ $root != / || $EUID == 0 ]] || { echo 'System installation requires root.' >&2; exit 1; }
+# Validate the complete replacement before removing any installed backend.
+for name in spinel-ime spinel-ime-query spinel-ime-ctl spinel-ime-try spinel-ime-session start-spinel-desktop; do
+  [[ -x "$source_prefix/bin/$name" ]] || { echo "Missing $name" >&2; exit 1; }
+done
+for name in LICENSE AUTHORS PROVENANCE.md pinyin_simp.dict.yaml; do
+  [[ -s "$source_prefix/share/spinel-ime/sources/pinyin-simp/$name" ]] || exit 1
+done
+"$source_prefix/bin/spinel-ime-query" --binary "$source_prefix/share/spinel-ime/system.spindict" --query srf >/dev/null
+[[ -s "$payload/etc/xdg/labwc/autostart" ]] || exit 1
+# Replace each owned file by rename: an executing old ELF must not cause ETXTBSY.
+while IFS= read -r -d '' file; do
+  relative=${file#"$source_prefix/"}
+  case "$relative" in
+    bin/spinel-ime|bin/spinel-ime-query|bin/spinel-ime-ctl|bin/spinel-ime-try|bin/spinel-ime-session|bin/spinel-ime-install|bin/start-spinel-desktop|bin/spinel-shell|bin/spinel-webui|bin/spinel-files|bin/spinel-terminal|bin/spinel-sandbox|bin/spinel-agent-ctl|bin/spinel-os-mcp|bin/spinel-proxy-route|bin/spinel-update|bin/spinel-install|bin/spinel-wine|bin/spinel-pkg) mode=755 ;;
+    share/spinel-ime/*|share/spinel-shell/ui/*|share/licenses/spinel-ime/*|share/doc/spinel-ime/*) mode=644 ;;
+    *) echo "Unexpected runtime file: $relative" >&2; exit 1 ;;
+  esac
+  destination="${root%/}/usr/local/$relative"
+  if [[ $relative == share/spinel-shell/ui/* ]]; then destination="${root%/}/usr/$relative"; fi
+  mkdir -p "$(dirname "$destination")"
+  temporary=$(mktemp "$(dirname "$destination")/.spinel-ime.XXXXXX")
+  if ! install -m "$mode" "$file" "$temporary" || ! mv -fT "$temporary" "$destination"; then
+    rm -f "$temporary"; exit 1
+  fi
+done < <(find "$source_prefix" -type f -print0)
+install -Dm644 "$payload/etc/xdg/labwc/autostart" "${root%/}/etc/xdg/labwc/autostart"
+if [[ $root == / ]]; then remove_legacy_packages; fi
+if [[ -f $payload/etc/spinelos/version ]]; then install -Dm644 "$payload/etc/spinelos/version" "${root%/}/etc/spinelos/version"; fi
