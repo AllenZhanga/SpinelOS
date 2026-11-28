@@ -60,6 +60,32 @@ int main(int argc, char **argv) {
         request(socket, "clear"); injector.type("shu"); injector.tap(KEY_ESC); injector.tap(KEY_ENTER);
         expect(injector, socket, "text", hex("\r"), "terminal canceled composition leaked letters or consumed Enter");
 
+        // Exercise the application's real selection, clipboard and search
+        // focus path. Raw Ctrl+C without a selection was checked above.
+        injector.toggle(); // English, including the search entry.
+        require(request(socket, "clipboard") == "OK", "cannot prepare terminal clipboard fixture");
+        pump(injector, 100);
+        const auto shortcut = [&](unsigned key, bool shift = false) {
+            injector.key(KEY_LEFTCTRL, true);
+            if (shift) injector.key(KEY_LEFTSHIFT, true);
+            injector.tap(key);
+            if (shift) injector.key(KEY_LEFTSHIFT, false);
+            injector.key(KEY_LEFTCTRL, false);
+        };
+        shortcut(KEY_A, true); shortcut(KEY_C); pump(injector, 50);
+        require(request(socket, "text").empty(), "copying selected text sent Ctrl+C into the PTY");
+        shortcut(KEY_V);
+        expect(injector, socket, "text", hex("Spinel clipboard 中文\r"), "terminal Ctrl+C/Ctrl+V clipboard round trip failed");
+        request(socket, "clear");
+        shortcut(KEY_V, true);
+        expect(injector, socket, "text", hex("Spinel clipboard 中文\r"), "terminal legacy paste shortcut failed");
+        request(socket, "clear");
+        shortcut(KEY_F); injector.type("searchtext"); shortcut(KEY_A); shortcut(KEY_C);
+        injector.tap(KEY_ESC); shortcut(KEY_V);
+        expect(injector, socket, "text", hex("searchtext"), "search-entry copy was intercepted by terminal shortcuts");
+        injector.toggle(); // Restore Chinese for the remaining IME checks.
+        std::cout << "PASS terminal clipboard shortcuts, Shift alias and search-entry focus\n";
+
         request(socket, "canonical");
         injector.type("shurufa"); injector.tap(KEY_SPACE); injector.tap(KEY_BACKSPACE);
         injector.type("shurufa"); injector.tap(KEY_SPACE); injector.tap(KEY_ENTER);

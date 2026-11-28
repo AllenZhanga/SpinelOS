@@ -601,8 +601,8 @@ void on_vte_right_click(GtkGestureClick *gesture, int, double x, double y, gpoin
             g_signal_connect(b, "clicked", cb, w);
             gtk_box_append(GTK_BOX(box), b);
         };
-        add_btn("复制  (Ctrl+Shift+C)", "copy", G_CALLBACK(on_vte_ctx_action));
-        add_btn("粘贴  (Ctrl+Shift+V)", "paste", G_CALLBACK(on_vte_ctx_action));
+        add_btn("复制  (Ctrl+C)", "copy", G_CALLBACK(on_vte_ctx_action));
+        add_btn("粘贴  (Ctrl+V)", "paste", G_CALLBACK(on_vte_ctx_action));
         add_btn("全选  (Ctrl+Shift+A)", "select-all", G_CALLBACK(on_vte_ctx_action));
         add_btn("清空缓冲", "clear", G_CALLBACK(on_vte_ctx_action));
         gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
@@ -796,17 +796,22 @@ gboolean on_win_key_pressed(GtkEventControllerKey *, guint keyval, guint, GdkMod
         }
         return TRUE;
     }
-    // Copy / Paste / Select All
-    if (shift && (keyval == GDK_KEY_C || keyval == GDK_KEY_c)) {
-        if (TermTab *cur = active_tab(w); cur && cur->vte) {
+    // Clipboard shortcuts belong to the focused terminal; search entries keep
+    // their own GTK editing shortcuts. Keep Shift variants as optional aliases.
+    TermTab *cur = active_tab(w);
+    const bool clipboard = !alt && !(state & (GDK_SUPER_MASK | GDK_META_MASK | GDK_HYPER_MASK));
+    if (clipboard && cur && cur->vte && gtk_widget_has_focus(GTK_WIDGET(cur->vte)) &&
+        (keyval == GDK_KEY_C || keyval == GDK_KEY_c)) {
+        if (vte_terminal_get_has_selection(cur->vte)) {
             vte_terminal_copy_clipboard_format(cur->vte, VTE_FORMAT_TEXT);
+            return TRUE;
         }
-        return TRUE;
+        // With no selection Ctrl+C must still reach the PTY as an interrupt.
+        return shift ? TRUE : FALSE;
     }
-    if (shift && (keyval == GDK_KEY_V || keyval == GDK_KEY_v)) {
-        if (TermTab *cur = active_tab(w); cur && cur->vte) {
-            vte_terminal_paste_clipboard(cur->vte);
-        }
+    if (clipboard && cur && cur->vte && gtk_widget_has_focus(GTK_WIDGET(cur->vte)) &&
+        (keyval == GDK_KEY_V || keyval == GDK_KEY_v)) {
+        vte_terminal_paste_clipboard(cur->vte);
         return TRUE;
     }
     if (shift && (keyval == GDK_KEY_A || keyval == GDK_KEY_a)) {

@@ -48,6 +48,11 @@ def main():
                             response = captured.hex()
                         elif command == b"clear":
                             captured.clear()
+                        elif command == b"clipboard":
+                            tty.setraw(0)
+                            captured.clear()
+                            # Reset screen and scrollback so selection has a stable payload.
+                            os.write(1, "\x1bcSpinel clipboard 中文".encode())
                         elif command == b"canonical":
                             mode = termios.tcgetattr(0)
                             mode[0] |= termios.ICRNL | 0x4000  # Linux IUTF8: erase a whole UTF-8 character.
