@@ -427,6 +427,12 @@ target_include_directories(spinel-ime-gtk-tests PRIVATE "${CMAKE_CURRENT_BINARY_
 target_link_libraries(spinel-ime-gtk-tests PRIVATE PkgConfig::WAYLAND_CLIENT PkgConfig::XKBCOMMON)
 target_compile_options(spinel-ime-gtk-tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
 
+add_executable(spinel-ime-electron-tests tests/test_ime_electron.cpp "${VKEYBOARD_HDR}" "${VKEYBOARD_SRC}" "${VPOINTER_HDR}" "${VPOINTER_SRC}")
+target_include_directories(spinel-ime-electron-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(spinel-ime-electron-tests PRIVATE spinel-ime-core PkgConfig::WAYLAND_CLIENT PkgConfig::XKBCOMMON)
+target_compile_options(spinel-ime-electron-tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
+set(SPINEL_IME_ELECTRON_PROBE "" CACHE FILEPATH "Launcher produced by tests/prepare_ime_electron.py")
+
 add_executable(spinel-ime-tests tests/test_ime.cpp)
 target_link_libraries(spinel-ime-tests PRIVATE spinel-ime-core)
 target_compile_options(spinel-ime-tests PRIVATE -Wall -Wextra)
@@ -454,6 +460,14 @@ if(LABWC_EXECUTABLE AND Python3_Interpreter_FOUND)
         --compiler "$<TARGET_FILE:spinel-ime-query>"
         --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/ime_wayland_fixture.tsv")
     set_tests_properties(spinel_ime_gtk PROPERTIES TIMEOUT 40)
+    if(SPINEL_IME_ELECTRON_PROBE)
+        add_test(NAME spinel_ime_electron COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_ime_wayland.py"
+            --labwc "${LABWC_EXECUTABLE}" --service "$<TARGET_FILE:spinel-ime>"
+            --client "$<TARGET_FILE:spinel-ime-electron-tests>" --probe "${SPINEL_IME_ELECTRON_PROBE}"
+            --compiler "$<TARGET_FILE:spinel-ime-query>" --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/ime_wayland_fixture.tsv")
+        set_tests_properties(spinel_ime_electron PROPERTIES TIMEOUT 40)
+    endif()
 endif()
 configure_file(../archiso/airootfs/usr/local/bin/spinel-wine spinel-wine COPYONLY)
 configure_file(../archiso/airootfs/usr/local/bin/spinel-pkg spinel-pkg COPYONLY)

@@ -74,6 +74,8 @@ struct Seat {
     std::unique_ptr<Frame> frame;
     wl_callback *ack = nullptr;
     guint flush_source = 0;
+    guint focus_source = 0;
+    gint64 focus_guard_until = 0;
     enum class StateWait { None, Commit, Key } state_wait = StateWait::None;
     guint state_timeout = 0;
     bool dirty = false, virtual_ready = false;
@@ -327,6 +329,7 @@ void Seat::cancel_text() {
 void Seat::release_grab() {
     stop_repeat();
     clear_state_wait();
+    Frontend::remove_source(focus_source); focus_source = 0;
     Frontend::remove_source(flush_source); flush_source = 0;
     if (ack) { wl_callback_destroy(ack); ack = nullptr; }
     frame.reset(); outgoing.clear(); dirty = false;
@@ -414,6 +417,10 @@ void Seat::done() {
         pending_hash != surrounding_hash || pending_cursor != surrounding_cursor || pending_anchor != surrounding_anchor);
     bool cleared = false;
     if (pending_reset || !pending_active || bypass()) {
+        // Chromium suppresses non-key IM updates for 100 ms when resetting an
+        // open composition. Keep new text queued through that interval instead
+        // of losing it after a field switch. Raw keys still pass normally.
+        if (session.composing()) focus_guard_until = g_get_monotonic_time() + 100000;
         release_grab();
         session.focus_out();
         have_surrounding = false;
@@ -557,6 +564,15 @@ void Seat::flush_packets() {
             }
         }
         if (state_wait == StateWait::Key) { owner.flush(); return; }
+        const auto delay = focus_guard_until - g_get_monotonic_time();
+        if (delay > 0) {
+            if (!focus_source) focus_source = g_timeout_add(static_cast<guint>((delay + 999) / 1000), +[](gpointer data) -> gboolean {
+                auto &self = *static_cast<Seat *>(data);
+                self.focus_source = 0; self.schedule_flush();
+                return G_SOURCE_REMOVE;
+            }, this);
+            owner.flush(); return;
+        }
         auto next = std::make_unique<Frame>();
         while (!outgoing.empty() && outgoing.front().kind == Packet::Kind::Commit &&
                next->text.size() + outgoing.front().result.committed.size() <= max_text_bytes) {

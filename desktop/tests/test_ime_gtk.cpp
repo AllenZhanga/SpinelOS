@@ -1,57 +1,6 @@
-#include "ime_wayland_test_support.hpp"
+#include "ime_editor_test_support.hpp"
 
-#include <poll.h>
-#include <iostream>
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <sys/time.h>
-
-namespace {
 using namespace spinel::ime::testing;
-
-void pump(Injector &injector, int milliseconds) {
-    wl_display_dispatch_pending(injector.display);
-    wl_display_flush(injector.display);
-    pollfd fd{wl_display_get_fd(injector.display), POLLIN, 0};
-    if (poll(&fd, 1, milliseconds) > 0) require(wl_display_dispatch(injector.display) >= 0, "injector connection closed");
-}
-
-std::string request(const std::string &path, std::string_view command) {
-    const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    require(fd >= 0, "cannot create GTK probe connection");
-    sockaddr_un address{}; address.sun_family = AF_UNIX;
-    require(path.size() < sizeof(address.sun_path), "GTK probe socket path is too long");
-    std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
-    if (connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0) { close(fd); return {}; }
-    timeval timeout{1, 0}; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    const std::string line = std::string(command) + '\n';
-    require(write(fd, line.data(), line.size()) == static_cast<ssize_t>(line.size()), "cannot write GTK probe command");
-    std::string response;
-    char buffer[1024];
-    for (;;) {
-        const auto size = read(fd, buffer, sizeof(buffer));
-        if (size <= 0) break;
-        response.append(buffer, static_cast<std::size_t>(size));
-        if (response.ends_with('\n')) break;
-        require(response.size() <= 8192, "GTK probe response is too large");
-    }
-    close(fd);
-    if (response.ends_with('\n')) response.pop_back();
-    return response;
-}
-
-void expect(Injector &injector, const std::string &path, const char *command, const std::string &value, const char *message) {
-    const auto deadline = Clock::now() + std::chrono::seconds(4);
-    std::string actual;
-    while (Clock::now() < deadline) {
-        pump(injector, 10);
-        actual = request(path, command);
-        if (actual == value) return;
-    }
-    std::cerr << "GTK " << command << " expected='" << value << "' actual='" << actual << "'\n";
-    throw std::runtime_error(message);
-}
-}
 
 int main(int argc, char **argv) {
     if (argc != 4) return 2;

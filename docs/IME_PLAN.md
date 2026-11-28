@@ -120,7 +120,7 @@ M2 以约 54 万词条作为固定内存基线，初始预算为服务加载峰�
 | M1 转换核心 | 词库导入、前缀索引、整句解码、基础编辑会话、查询工具 | 独立 CTest 通过，实际词库可查询 `shurufa`，转换核心链接依赖可审计 | 已完成 |
 | M2 数据与学习 | 二进制索引、只读映射、学习记录、数据恢复、分段选词 | 损坏数据、更新中断、学习撤销和并发查询回归通过 | 已完成 |
 | M3 原生 Wayland | 输入服务、键盘路由、候选窗、顶栏与设置接入 | 嵌套合成器连续输入、焦点切换和崩溃恢复通过 | 开发中，候选窗与真实 GTK4 输入已验证 |
-| M4 应用兼容 | GTK/Qt 模块、XIM、容器接入 | 首批应用矩阵逐项验收 | 待开发 |
+| M4 应用兼容 | GTK/Qt 模块、XIM、容器接入 | 首批应用矩阵逐项验收 | 开发中，GTK4 与 Electron 原生协议已回归 |
 | M5 日用与交付 | 首选质量、性能优化、生产切换与发布 | 固定语料评测、长时输入、六处部署一致性及回滚演练通过 | 待开发 |
 
 ## M1 开发记录（2026-11-28）
@@ -204,6 +204,33 @@ M2 仍为构建目录内的核心与工具交付。生产桌面输入服务、�
 标点结束组合时优先采用当前高亮的完整候选；只有前缀匹配的未知英文保留原文，避免把 `https` 等字符串中的前缀擅自转换。真实 GTK4 与原始协议测试使用独立 D-Bus、运行目录和无物理输出的 labwc，不向用户当前桌面注入测试输入。
 
 宿主机全目标 Release 构建及 7 个 CTest 套件通过，协议与真实 GTK4 输入各连续回归 10 次通过。转换核心、候选渲染和 Wayland 服务通过 ASan/UBSan；另用带 ASan/UBSan 的服务及测试驱动对接 Release GTK4 测试应用通过回归。直接对 GTK4 测试应用启用 LSan 会报告 GTK/Fontconfig 全局字体缓存的退出残留，该项未计入自研模块内存检查通过的结论。自研候选渲染使用自有字体映射并在退出时释放字体资源，服务子进程的异常退出也纳入回归失败判断。
+
+### M4 Electron 原生协议开发记录（2026-11-28）
+
+新增独立 Electron 测试应用，覆盖 textarea、contenteditable 和受控赋值的 textarea。按键通过独立 Wayland 虚拟键盘注入，应用侧记录真实 DOM composition/input 事件并检查原生编辑器值；不使用 JavaScript 合成按键。Chromium 在文本框内显示预编辑内容属于正常组合输入，测试同时验证其处于组合事件中、确认后被中文替换，以及是否出现非组合状态的拼音字符。
+
+本机使用当前 Codex 包中的同版运行时（报告 Chromium/Electron 158.0.8127.89），仅复制运行二进制和基础资源，使用自有测试 ASAR，不复制原应用代码、登录态或配置。准备工具不修改运行时的安全 fuse；测试启动参数禁用沙箱以支持独立无物理输出合成器，并阻止测试页面的外部网络请求。该启动器仅用于回归，不安装为系统应用，也不作为生产启动配置。
+
+三类编辑器均通过 `shurufa` 的完整预编辑与中文替换、各连续 100 次确认、快速退格与继续输入、快速中英文切换、小数与中文标点、取消组合。另覆盖连续 10 次带组合文本的字段切换，以及密码框直通、不学习。使用 552,180 条完整词库通过相同真实编辑器回归。
+
+焦点回归发现，Chromium 在重置尚未结束的组合时会短暂忽略输入法更新，新字段的第一次中文确认可能被丢弃。其 `InputMethodAuraLinux` 实现包含 100 ms 的非按键提交抑制区间。服务在带组合文本的上下文结束后保留随后到达的文字直到该区间结束，原始按键仍正常转发。回归同时尊重 Chromium 在失焦时自行确认原始预编辑的行为，并验证新输入只到达新字段。[Chromium 输入法状态机](https://github.com/chromium/chromium/blob/main/ui/base/ime/linux/input_method_auralinux.cc)
+
+本阶段宿主机全目标构建及 8 个 CTest 套件通过，Electron 套件连续通过 10 轮（共 3,000 次连续词语确认及 100 次带组合文本的焦点切换）。转换核心、渲染、协议和 Electron 驱动及自研服务通过 ASan/UBSan。Electron 测试运行时自身未经过本项目的 sanitizer 编译。截图 `build/ime-electron-popup.png` 已确认候选窗与预编辑字母完整。此项验证当前运行时的测试编辑器，不等同于已经验收真实 Codex 编辑器的所有行为。
+
+当前仍有明确的延迟问题：本机 Electron 在部分原始按键后未及时回报文本状态，快速英文直输路径触发逐键 100 ms 回退等待。测试确认文字顺序，但该等待尚未通过日用延迟验收。后续继续优化应用状态确认及工具包接入，并完成顶栏、设置、Qt/XIM 与生产部署。
+
+可使用调用方提供的 Electron 运行时复现：
+
+```bash
+python3 desktop/tests/prepare_ime_electron.py \
+  --executable /path/to/electron --output build/ime-electron-runtime
+cmake -S desktop -B build/linux-amd64 -DCMAKE_BUILD_TYPE=Release \
+  -DSPINEL_IME_ELECTRON_PROBE="$PWD/build/ime-electron-runtime/run-probe"
+cmake --build build/linux-amd64 -j4
+ctest --test-dir build/linux-amd64 -R spinel_ime_electron --output-on-failure
+```
+
+Electron 测试需要显式提供运行时并准备测试启动器；未配置此项时，CTest 不注册该可选套件，不能据此声称通过 Electron 兼容验收。
 
 转换核心测试使用自有的小型词库，覆盖整句组词、隔音符、末音节补全、同音候选、排序去重、无匹配输入和无效词库。会话测试覆盖输入、删除、光标、翻页、选择、提交、取消和焦点结束。
 
