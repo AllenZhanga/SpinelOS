@@ -1069,6 +1069,7 @@
           <div class="perf-row">
             <div class="perf-row-info"><label for="ime-dictionary"><strong>拼音词库</strong></label><span class="muted-hint" id="ime-dict-status">检测中</span></div>
             <select id="ime-dictionary" class="spinel-select set-select-sm">
+              <option value="spinel" hidden>Spinel 词库</option>
               <option value="builtin">内置拼音</option>
               <option value="ice">雾凇拼音</option>
             </select>
@@ -1094,7 +1095,7 @@
             <input id="ime-test-input" type="text" class="search-input" placeholder="试试输入 shurufa" autocomplete="off" spellcheck="false" />
           </div>
         </div>
-        <details class="ime-maintenance">
+        <details class="ime-maintenance" id="ime-maintenance">
           <summary>输入法维护</summary>
           <div class="footer-actions wrap">
             <button type="button" class="btn small" id="btn-ime-ice" data-cmd="ime:install-rime-ice">安装雾凇词库</button>

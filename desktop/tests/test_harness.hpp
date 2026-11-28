@@ -61,6 +61,7 @@ inline void expect(bool cond, const char *expr, int line, const char *file) {
 
 void run_core_tests();
 void run_sys_tests();
+void run_native_ime_controls();
 void run_sandbox_ai_tests();
 
 }  // namespace spinel_test

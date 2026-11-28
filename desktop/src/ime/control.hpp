@@ -1,0 +1,29 @@
+#pragma once
+
+#include "preferences.hpp"
+#include <cstdint>
+#include <string>
+#include <optional>
+
+namespace spinel::ime {
+
+inline constexpr char control_name[] = "org.spinelos.InputMethod1";
+inline constexpr char control_path[] = "/org/spinelos/InputMethod1";
+inline constexpr char control_interface[] = "org.spinelos.InputMethod1";
+
+struct ControlState {
+    bool present = false, running = false, chinese = true, active = false, learning = true;
+    Preferences preferences;
+    std::uint64_t dictionary_entries = 0;
+};
+
+// No auto-start: a status query must never switch the desktop's input backend.
+ControlState query_native_input();
+bool set_native_input_mode(bool chinese, std::string &error);
+struct PreferencePatch {
+    std::optional<std::size_t> page_size;
+    std::optional<bool> shift_switch, light;
+};
+bool set_native_input_preferences(const PreferencePatch &preferences, std::string &error);
+
+}  // namespace spinel::ime

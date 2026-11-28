@@ -3,6 +3,7 @@
 #include "common.hpp"
 #include "native_shell.hpp"
 #include "theme_manager.hpp"
+#include "ime/control.hpp"
 
 #include <sys/stat.h>
 #include <yaml-cpp/yaml.h>
@@ -18,6 +19,15 @@
 namespace fs = std::filesystem;
 
 namespace {
+
+bool native_input_selected(const spinel::ime::ControlState &status) {
+    return status.present || g_strcmp0(g_getenv("SPINEL_INPUT_BACKEND"), "spinel") == 0;
+}
+
+void ime_feedback(AppState *state, bool ok, const std::string &message) {
+    if (state && state->settings_view) eval_js(state->settings_view,
+        "window.__spinelImeFeedback?.(" + std::string(ok ? "true" : "false") + ",\"" + json_escape(message) + "\");");
+}
 
 bool is_valid_output_name(const std::string &s) {
     if (s.empty() || s.size() > 32) return false;
@@ -600,6 +610,7 @@ void apply_display_mode(AppState *state, const std::string &payload) {
 }
 
 void ensure_fcitx5_defaults(bool is_light) {
+    if (native_input_selected(spinel::ime::query_native_input())) { sync_fcitx5_theme(is_light); return; }
     std::error_code ec;
     fs::path fdir = fs::path(home_dir()) / ".config/fcitx5";
     fs::create_directories(fdir / "conf", ec);
@@ -634,6 +645,15 @@ void ensure_fcitx5_defaults(bool is_light) {
 }
 
 void sync_fcitx5_theme(bool is_light) {
+    const auto native = spinel::ime::query_native_input();
+    if (native_input_selected(native)) {
+        if (native.running && native.preferences.light != is_light) {
+            spinel::ime::PreferencePatch update; update.light = is_light;
+            std::string error;
+            if (!spinel::ime::set_native_input_preferences(update, error)) append_app_log("[IME] Cannot sync native input theme: " + error);
+        }
+        return;
+    }
     write_fcitx5_classicui(is_light, false);
     reload_fcitx5_classicui_and_config(false);
 }
@@ -676,8 +696,18 @@ fi
 
 ImeStatusSnapshot query_ime_status() {
     ImeStatusSnapshot snap;
+    const auto native = spinel::ime::query_native_input();
+    if (native_input_selected(native)) {
+        snap.native = true; snap.installed = native.present || has_executable("spinel-ime");
+        snap.running = native.running; snap.active_zh = native.running && native.chinese;
+        snap.page_size = static_cast<int>(native.preferences.page_size); snap.shift_switch = native.preferences.shift_switch;
+        snap.dictionary_entries = native.dictionary_entries;
+        return snap;
+    }
     snap.installed = has_executable("fcitx5");
-    snap.traditional = load_ime_prefs().traditional;
+    const auto preferences = load_ime_prefs();
+    snap.traditional = preferences.traditional;
+    snap.page_size = preferences.page_size; snap.shift_switch = preferences.shift_switch;
     std::error_code ec;
     snap.rime_ice = fs::exists(fs::path(home_dir()) / ".local/share/fcitx5/rime/rime_ice.schema.yaml", ec);
 
@@ -720,6 +750,15 @@ ImeStatusSnapshot query_ime_status() {
 }
 
 void set_ime_active_mode(AppState *state, bool chinese) {
+    const auto native = spinel::ime::query_native_input();
+    if (native_input_selected(native)) {
+        std::string error;
+        const bool ok = native.running && spinel::ime::set_native_input_mode(chinese, error);
+        if (!ok) ime_feedback(state, false, "无法连接 Spinel 输入法，请检查输入法是否已启动。");
+        native_shell_sync_telemetry(state);
+        if (state && state->settings_view) push_ime_state(state);
+        return;
+    }
     bool called_dbus = false;
     g_autoptr(GDBusConnection) bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr);
     if (bus) {
@@ -752,6 +791,10 @@ void toggle_ime_active_mode(AppState *state) {
 }
 
 void set_ime_traditional(AppState *state, bool traditional) {
+    if (query_ime_status().native) {
+        ime_feedback(state, !traditional, traditional ? "当前 Spinel 输入法支持简体中文。" : "当前已使用简体中文。");
+        return;
+    }
     ImePrefs p = load_ime_prefs();
     p.traditional = traditional;
     save_ime_prefs(p);
@@ -794,6 +837,15 @@ void set_ime_traditional(AppState *state, bool traditional) {
 void push_ime_state(AppState *state) {
     if (!state || !state->settings_view) return;
     ImeStatusSnapshot snap = query_ime_status();
+    if (snap.native) {
+        std::ostringstream js;
+        js << "window.__spinelImeState?.({backend:'spinel',installed:" << (snap.installed ? "true" : "false")
+           << ",running:" << (snap.running ? "true" : "false") << ",active_zh:" << (snap.active_zh ? "true" : "false")
+           << ",traditional:false,has_pinyin:true,rime_installed:false,rime_ice:false,has_configtool:false,dictionary:'spinel',page_size:"
+           << snap.page_size << ",shift_switch:" << (snap.shift_switch ? "true" : "false")
+           << ",dictionary_entries:" << snap.dictionary_entries << "});";
+        eval_js(state->settings_view, js.str()); return;
+    }
     bool installed = snap.installed;
     bool rime_ok = has_rime_addon_installed();
     bool has_pinyin = has_pinyin_addon_installed();
@@ -820,6 +872,25 @@ void push_ime_state(AppState *state) {
 }
 
 bool set_ime_preferences(AppState *state, const std::string &payload) {
+    const auto native = spinel::ime::query_native_input();
+    if (native_input_selected(native)) {
+        spinel::ime::PreferencePatch update;
+        bool valid = true;
+        for (const auto &line : split_lines(payload)) {
+            if (line == "ime:preferences-set" || line.empty()) continue;
+            const auto equal = line.find('=');
+            if (equal == std::string::npos) { valid = false; break; }
+            const auto key = line.substr(0, equal), value = line.substr(equal + 1);
+            if (key == "page_size" && !update.page_size && value.size() == 1 && value[0] >= '3' && value[0] <= '9') update.page_size = value[0] - '0';
+            else if (key == "shift_switch" && !update.shift_switch && (value == "true" || value == "false")) update.shift_switch = value == "true";
+            else { valid = false; break; }
+        }
+        std::string error;
+        const bool ok = valid && native.running && spinel::ime::set_native_input_preferences(update, error);
+        ime_feedback(state, ok, ok ? "输入法设置已保存并生效。" : "无法保存输入法设置，请检查配置与输入服务。");
+        if (state && state->settings_view) push_ime_state(state);
+        return ok;
+    }
     ImePrefs prefs = load_ime_prefs();
     bool valid = true;
     bool changed = false;
@@ -867,6 +938,7 @@ bool set_ime_preferences(AppState *state, const std::string &payload) {
 }
 
 void restart_fcitx5_daemon(AppState *state) {
+    if (query_ime_status().native) { ime_feedback(state, false, "请注销后重新登录以重新启动 Spinel 输入法。"); return; }
     if (!has_executable("fcitx5")) {
         if (state && state->settings_view) {
             eval_js(state->settings_view,
@@ -898,6 +970,7 @@ void restart_fcitx5_daemon(AppState *state) {
 }
 
 void set_ime_engine(AppState *state, const std::string &engine) {
+    if (query_ime_status().native) { ime_feedback(state, false, "当前使用 Spinel 输入法与自研词库索引。"); return; }
     if (engine == "en" || engine == "zh") {
         set_ime_active_mode(state, engine == "zh");
         return;
@@ -945,6 +1018,7 @@ void set_ime_engine(AppState *state, const std::string &engine) {
 }
 
 void install_rime_ice_dict(AppState *state) {
+    if (query_ime_status().native) { ime_feedback(state, false, "当前使用 Spinel 输入法与自研词库索引。"); return; }
     if (!state) return;
     if (!launch_async_task("ime:rime-ice", [state]() {
         fs::path rime_dir = fs::path(home_dir()) / ".local/share/fcitx5/rime";

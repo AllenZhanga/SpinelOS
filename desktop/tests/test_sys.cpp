@@ -1,4 +1,5 @@
 #include "test_harness.hpp"
+#include "ime/control.hpp"
 #include <yaml-cpp/yaml.h>
 
 namespace spinel_test {
@@ -667,6 +668,43 @@ void run_sys_tests() {
     test_ipc_router();
     test_dock_quit_and_store_helpers();
     test_temp_memory_cleanup();
+}
+
+void run_native_ime_controls() {
+    using namespace spinel::ime;
+    const auto original = query_native_input();
+    EXPECT(original.running);
+    if (!original.running) return;
+    auto status = query_ime_status();
+    EXPECT(status.native && status.installed && status.running && status.dictionary_entries > 0);
+    set_ime_active_mode(nullptr, false);
+    EXPECT(!query_ime_status().active_zh);
+    set_ime_active_mode(nullptr, true);
+    EXPECT(query_ime_status().active_zh);
+    EXPECT(set_ime_preferences(nullptr, "ime:preferences-set\npage_size=9\nshift_switch=false"));
+    status = query_ime_status();
+    EXPECT(status.page_size == 9 && !status.shift_switch);
+    const auto before = query_native_input().preferences;
+    for (const auto &payload : {"page_size=2", "shift_switch=maybe", "page_size=3\nunrecognized=true", "shift_switch=false\nshift_switch=true", ""})
+        EXPECT(!set_ime_preferences(nullptr, std::string("ime:preferences-set\n") + payload));
+    EXPECT(query_native_input().preferences == before);
+    sync_fcitx5_theme(false);
+    EXPECT(!query_native_input().preferences.light);
+    ensure_fcitx5_defaults(true);
+    EXPECT(query_native_input().preferences.light);
+    set_ime_traditional(nullptr, true);
+    set_ime_engine(nullptr, "rime");
+    install_rime_ice_dict(nullptr);
+    restart_fcitx5_daemon(nullptr);
+    EXPECT(!fs::exists(fs::path(home_dir()) / ".config/fcitx5"));
+    EXPECT(!fs::exists(fs::path(home_dir()) / ".local/share/fcitx5"));
+    EXPECT(!fs::exists(fs::path(home_dir()) / ".config/spinelos/ime.conf"));
+    std::string error;
+    PreferencePatch restore;
+    restore.page_size = original.preferences.page_size; restore.shift_switch = original.preferences.shift_switch;
+    restore.light = original.preferences.light;
+    EXPECT(set_native_input_preferences(restore, error));
+    EXPECT(set_native_input_mode(original.chinese, error));
 }
 
 }  // namespace spinel_test

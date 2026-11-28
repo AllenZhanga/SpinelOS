@@ -10,6 +10,12 @@ Session::Session(const Decoder &decoder, std::size_t page_size)
     if (page_size == 0 || page_size > 9) throw std::invalid_argument("candidate page size must be between 1 and 9");
 }
 
+void Session::set_page_size(std::size_t page_size) {
+    if (page_size == 0 || page_size > 9) throw std::invalid_argument("candidate page size must be between 1 and 9");
+    page_size_ = page_size;
+    ++revision_;
+}
+
 void Session::clear() {
     input_.clear();
     cursor_ = 0;

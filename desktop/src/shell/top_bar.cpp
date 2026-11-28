@@ -500,6 +500,7 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
         gtk_box_append(GTK_BOX(n->ime_menu_box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
 
         GtkWidget *trad_btn = make_cmd_button(n->app_state, nullptr, "spinel-ctx-item", "ime:toggle-trad");
+        gtk_widget_set_visible(trad_btn, !st.native);
         GtkWidget *trad_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
         GtkWidget *trad_lbl = gtk_label_new("简繁体切换");
         gtk_widget_set_hexpand(trad_lbl, TRUE);

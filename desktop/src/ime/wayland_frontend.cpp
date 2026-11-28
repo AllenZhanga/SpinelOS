@@ -2,6 +2,7 @@
 #include "session.hpp"
 #include "user_dictionary.hpp"
 #include "candidate_window.hpp"
+#include "control_server.hpp"
 
 #include "input-method-unstable-v2-client-protocol.h"
 #include "text-input-unstable-v3-client-protocol.h"
@@ -167,7 +168,7 @@ struct Seat {
 };
 
 struct Frontend {
-    const WaylandOptions &options;
+    WaylandOptions options;
     UserDictionary *personal;
     const Dictionary &dictionary;
     wl_display *display = nullptr;
@@ -179,6 +180,8 @@ struct Frontend {
     zwp_virtual_keyboard_manager_v1 *virtual_manager = nullptr;
     xkb_context *context = nullptr;
     GMainLoop *loop = nullptr;
+    std::unique_ptr<ControlServer> control;
+    bool reported_mode = true;
     std::vector<std::unique_ptr<Seat>> seats;
     struct Learning { std::string query, text; std::uint32_t count = 1; };
     std::deque<Learning> learning;
@@ -218,6 +221,7 @@ struct Frontend {
     Frontend(const Dictionary &dictionary, UserDictionary *user, const WaylandOptions &settings)
         : options(settings), personal(user), dictionary(dictionary) {}
     ~Frontend() {
+        control.reset();
         if (loop) {
             for (const auto id : sources) remove_source(id);
             remove_source(input_source);
@@ -285,6 +289,20 @@ struct Frontend {
         }, this);
     }
     int run();
+    ControlState control_state() const {
+        ControlState result;
+        result.present = result.running = true;
+        result.chinese = seats.empty() ? options.chinese : seats.front()->session.chinese();
+        for (const auto &seat : seats) if (seat->active) { result.active = true; result.chinese = seat->session.chinese(); break; }
+        result.learning = personal && options.learning;
+        result.preferences = {options.page_size, options.shift_switch, options.light};
+        result.dictionary_entries = dictionary.size();
+        return result;
+    }
+    void control_changed() {
+        reported_mode = control_state().chinese;
+        if (control) control->changed();
+    }
     void update_outputs() { for (const auto &seat : seats) if (seat->popup) seat->popup->refresh_outputs(); }
 };
 
@@ -558,6 +576,7 @@ void Seat::done() {
     pending_reset = false;
     pending_external = false;
     update_popup();
+    owner.control_changed();
     if (!active || bypass()) { owner.flush(); return; }
     if (!grab) {
         grab = zwp_input_method_v2_grab_keyboard(method);
@@ -594,6 +613,7 @@ void Seat::done() {
 }
 
 void Seat::publish(const KeyResult &result) {
+    if (owner.control && owner.reported_mode != session.chinese()) owner.control_changed();
     if (!active || !method || bypass()) return;
     owner.trace(*this, "publish", static_cast<std::uint32_t>(result.committed.size()));
     if (!result.committed.empty()) {
@@ -988,6 +1008,26 @@ int Frontend::run() {
     for (auto &seat : seats) seat->initialize();
     if (wl_display_roundtrip(display) < 0 || exit_code) return exit_code ? exit_code : 1;
     for (auto &seat : seats) seat->setup_popup();
+    if (options.control_bus) {
+        control = std::make_unique<ControlServer>([&] { return control_state(); }, [&](bool chinese) {
+            options.chinese = chinese;
+            for (const auto &seat : seats) seat->publish(seat->session.set_chinese(chinese));
+            control_changed();
+        }, [&](const Preferences &preferences, std::string &error) {
+            if (!save_preferences(options.preferences_path, preferences, error)) return false;
+            options.page_size = preferences.page_size; options.shift_switch = preferences.shift_switch; options.light = preferences.light;
+            for (const auto &seat : seats) {
+                seat->shift_tap = false;
+                seat->session.set_page_size(preferences.page_size);
+                seat->popup->set_light(preferences.light);
+                seat->update_popup();
+            }
+            control_changed(); return true;
+        }, [&] { stop(1, "Input control bus connection closed"); });
+        std::string error;
+        if (!control->start(error)) { std::cerr << "Cannot start input control: " << error << '\n'; return 1; }
+        control_changed();
+    }
     running = true;
     input_source = g_unix_fd_add(wl_display_get_fd(display), static_cast<GIOCondition>(G_IO_IN | G_IO_HUP | G_IO_ERR),
         +[](gint, GIOCondition condition, gpointer data) -> gboolean {

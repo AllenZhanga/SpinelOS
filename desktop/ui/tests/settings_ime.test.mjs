@@ -12,12 +12,17 @@ function createSettings() {
   const commands = [];
   const elements = new Map();
   for (const id of ["ime-status-chip", "ime-mode-desc", "ime-dict-status", "ime-dictionary",
-    "ime-page-size", "ime-shift-switch", "btn-ime-ice"]) {
+    "ime-page-size", "ime-shift-switch", "btn-ime-ice", "ime-script", "ime-maintenance"]) {
     const attributes = new Map();
     const classes = new Set();
     const events = new Map();
+    const options = (id === "ime-script" ? ["simp", "trad"] : (id === "ime-dictionary" ? ["builtin", "ice", "spinel"] : [])).map(value => ({
+      value, hidden: value === "spinel", toggleAttribute() {}
+    }));
     elements.set(id, {
-      value: "", textContent: "", disabled: false, events,
+      value: "", textContent: "", disabled: false, hidden: false, events, options,
+      querySelector(selector) { return selector === '[value="spinel"]' ? options.find(option => option.value === "spinel") : null; },
+      toggleAttribute(name, enabled) { if (name === "hidden") this.hidden = enabled; },
       classList: {
         toggle(name, enabled) { enabled ? classes.add(name) : classes.delete(name); },
         contains(name) { return classes.has(name); }
@@ -52,6 +57,27 @@ test("IME settings show the selected dictionary even when Ice is installed", () 
   assert.equal(elements.get("ime-shift-switch").classList.contains("is-on"), false);
   assert.equal(elements.get("ime-mode-desc").textContent.includes("Shift"), false);
   assert.equal(elements.get("btn-ime-ice").textContent, "更新雾凇词库");
+});
+
+test("native IME settings show owned capabilities and return cleanly to the legacy backend", () => {
+  const { window, elements } = createSettings();
+  window.__spinelImeState({ backend: "spinel", installed: true, running: true, active_zh: true,
+    dictionary_entries: 552180, page_size: 3, shift_switch: false });
+  assert.equal(elements.get("ime-status-chip").textContent, "Spinel 输入法");
+  assert.equal(elements.get("ime-script").disabled, true);
+  assert.equal(elements.get("ime-dictionary").value, "spinel");
+  assert.equal(elements.get("ime-dictionary").disabled, true);
+  assert.match(elements.get("ime-dict-status").textContent, /552[,\s]?180/);
+  assert.equal(elements.get("ime-maintenance").hidden, true);
+  assert.equal(elements.get("ime-page-size").disabled, false);
+  window.__spinelImeState({ backend: "spinel", installed: true, running: false });
+  assert.equal(elements.get("ime-page-size").disabled, true);
+  assert.equal(elements.get("ime-shift-switch").disabled, true);
+  window.__spinelImeState({ installed: true, running: true, rime_installed: true, dictionary: "builtin" });
+  assert.equal(elements.get("ime-maintenance").hidden, false);
+  assert.equal(elements.get("ime-dictionary").value, "builtin");
+  assert.equal(elements.get("ime-dictionary").disabled, false);
+  assert.equal(elements.get("ime-script").disabled, false);
 });
 
 test("IME controls send preferences through the bridge and wait for confirmed state", () => {

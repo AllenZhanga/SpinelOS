@@ -110,11 +110,15 @@ std::string collect_doctor_summary_json();
 std::string collect_redacted_logs_tail(const std::string &source, size_t max_lines = 80);
 
 struct ImeStatusSnapshot {
+    bool native = false;
     bool installed = false;
     bool running = false;
     bool active_zh = false;
     bool traditional = false;
     bool rime_ice = false;
+    bool shift_switch = true;
+    int page_size = 7;
+    std::uint64_t dictionary_entries = 0;
 };
 
 void ensure_fcitx5_defaults(bool is_light);

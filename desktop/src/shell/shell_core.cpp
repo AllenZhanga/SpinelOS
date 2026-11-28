@@ -1092,6 +1092,13 @@ GtkWidget *make_glyph_icon_btn(AppState *state, BarGlyph kind, const char *toolt
 void sync_bar_ime_ui(NativeShellState *ns) {
     if (!ns || !ns->bar_ime_lbl) return;
     ImeStatusSnapshot st = query_ime_status();
+    if (ns->bar_ime_btn) {
+        const std::string language = !st.running ? "输入法未启动" :
+            (st.active_zh ? (st.traditional ? "中文输入 · 繁体" : "中文输入 · 简体") : "英文输入");
+        const std::string tip = language + (st.shift_switch ? "（点击菜单 · 右键或 Shift / Ctrl+Space 切换）" :
+            "（点击菜单 · 右键或 Ctrl+Space 切换）");
+        gtk_widget_set_tooltip_text(ns->bar_ime_btn, tip.c_str());
+    }
     const char *txt = st.active_zh ? (st.traditional ? "繁" : "中") : "EN";
     const char *cur_txt = gtk_label_get_text(GTK_LABEL(ns->bar_ime_lbl));
     if (g_strcmp0(cur_txt, txt) == 0 &&
@@ -1102,11 +1109,6 @@ void sync_bar_ime_ui(NativeShellState *ns) {
     if (ns->bar_ime_btn) {
         if (st.active_zh) gtk_widget_add_css_class(ns->bar_ime_btn, "zh");
         else gtk_widget_remove_css_class(ns->bar_ime_btn, "zh");
-        gtk_widget_set_tooltip_text(
-            ns->bar_ime_btn,
-            st.active_zh ? (st.traditional ? "中文输入 · 繁体（点击菜单 · 右键或 Shift / Ctrl+Space 切英文）"
-                                           : "中文输入 · 简体（点击菜单 · 右键或 Shift / Ctrl+Space 切英文）")
-                         : "英文输入（点击菜单 · 右键或 Shift / Ctrl+Space 切中文）");
     }
 }
 

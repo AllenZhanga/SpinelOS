@@ -1,6 +1,7 @@
 #include "ime/session.hpp"
 #include "ime/storage.hpp"
 #include "ime/user_dictionary.hpp"
+#include "ime/preferences.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -552,6 +553,47 @@ void test_user_dictionary() {
     std::filesystem::remove_all(directory, ignored);
 }
 
+void test_preferences() {
+    Preferences preferences;
+    std::string error;
+    EXPECT(parse_preferences("# input\nversion=1\npage_size=3\nshift_switch=false\nlight=false\n", preferences, error));
+    EXPECT(preferences.page_size == 3 && !preferences.shift_switch && !preferences.light);
+    const auto original = preferences;
+    for (const auto text : {"page_size=2", "page_size=12", "page_size=5\npage_size=7", "shift_switch=yes", "version=2", "unexpected=true"}) {
+        EXPECT(!parse_preferences(text, preferences, error));
+        EXPECT(preferences == original);
+    }
+    EXPECT(!parse_preferences(std::string(4097, '#'), preferences, error));
+    char temporary[] = "/tmp/spinel-ime-preferences.XXXXXX";
+    const auto directory = mkdtemp(temporary);
+    EXPECT(directory != nullptr);
+    if (!directory) return;
+    const auto path = std::filesystem::path(directory) / "input.conf";
+    EXPECT(save_preferences(path, preferences, error));
+    Preferences loaded;
+    EXPECT(load_preferences(path, loaded, error) && loaded == preferences);
+    std::filesystem::create_symlink(path, std::filesystem::path(directory) / "link.conf");
+    EXPECT(!load_preferences(std::filesystem::path(directory) / "link.conf", loaded, error));
+    EXPECT(loaded == preferences);
+    std::filesystem::create_directory(std::filesystem::path(directory) / "blocked.conf");
+    EXPECT(!save_preferences(std::filesystem::path(directory) / "blocked.conf", {}, error));
+    EXPECT(load_preferences(path, loaded, error) && loaded == preferences);
+    std::error_code ignored;
+    std::filesystem::remove_all(directory, ignored);
+
+    const auto dictionary = fixture();
+    const Decoder decoder(dictionary);
+    Session session(decoder, 7);
+    type(session, "shi");
+    session.handle(Key::NextPage);
+    const auto selected = session.candidates()[session.selected()].text;
+    const auto revision = session.revision();
+    session.set_page_size(3);
+    EXPECT(session.preedit() == "shi" && session.revision() > revision);
+    EXPECT(session.candidate_page().size() <= 3);
+    EXPECT(session.handle(Key::Space).committed == selected);
+}
+
 }  // namespace
 
 int main() {
@@ -562,6 +604,7 @@ int main() {
     test_segment_selection();
     test_binary_dictionary();
     test_user_dictionary();
+    test_preferences();
     if (failures) {
         std::cerr << failures << " input method assertion(s) failed\n";
         return 1;

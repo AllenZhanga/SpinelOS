@@ -37,9 +37,11 @@ struct TempHomeGuard {
     bool had_wayland = false;
     std::string old_display;
     bool had_display = false;
+    std::string old_input_backend;
+    bool had_input_backend = false;
     fs::path tmp_dir;
 
-    TempHomeGuard() {
+    explicit TempHomeGuard(bool preserve_test_bus = false) {
         const char *h = std::getenv("HOME");
         if (h) {
             had_home = true;
@@ -65,6 +67,9 @@ struct TempHomeGuard {
             had_display = true;
             old_display = disp;
         }
+        if (const char *backend = std::getenv("SPINEL_INPUT_BACKEND")) {
+            had_input_backend = true; old_input_backend = backend;
+        }
         tmp_dir = fs::temp_directory_path() / ("spinel-test-" + std::to_string(::getpid()));
         std::error_code ec;
         fs::remove_all(tmp_dir, ec);
@@ -73,9 +78,10 @@ struct TempHomeGuard {
         setenv("XDG_DATA_HOME", (tmp_dir / "data").c_str(), 1);
         setenv("XDG_CONFIG_HOME", (tmp_dir / "config").c_str(), 1);
         setenv("SPINEL_TEST_ISOLATED", "1", 1);
-        unsetenv("DBUS_SESSION_BUS_ADDRESS");
+        if (!preserve_test_bus) unsetenv("DBUS_SESSION_BUS_ADDRESS");
         unsetenv("WAYLAND_DISPLAY");
         unsetenv("DISPLAY");
+        unsetenv("SPINEL_INPUT_BACKEND");
     }
 
     ~TempHomeGuard() {
@@ -94,6 +100,8 @@ struct TempHomeGuard {
         else unsetenv("WAYLAND_DISPLAY");
         if (had_display) setenv("DISPLAY", old_display.c_str(), 1);
         else unsetenv("DISPLAY");
+        if (had_input_backend) setenv("SPINEL_INPUT_BACKEND", old_input_backend.c_str(), 1);
+        else unsetenv("SPINEL_INPUT_BACKEND");
         unsetenv("SPINEL_TEST_ISOLATED");
         std::error_code ec;
         fs::remove_all(tmp_dir, ec);
@@ -156,7 +164,6 @@ void test_builtin_wallpaper_ipc() {
 }  // namespace spinel_test
 
 int main(int argc, char **argv) {
-    spinel_test::TempHomeGuard guard;
     std::string suite = "all";
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -164,6 +171,15 @@ int main(int argc, char **argv) {
             suite = argv[++i];
         }
     }
+    const bool private_input_bus = suite == "sys-native-ime";
+    if (private_input_bus) {
+        const char *runtime = std::getenv("XDG_RUNTIME_DIR"), *marker = std::getenv("SPINEL_IME_AUTOSTART_MARKER");
+        if (!runtime || !marker || !std::string(runtime).starts_with("/tmp/spinel-ime-wayland-") ||
+            fs::path(marker) != fs::path(runtime) / "unexpected-input-autostart" || !std::getenv("DBUS_SESSION_BUS_ADDRESS")) {
+            std::cerr << "Native control tests require the isolated input harness.\n"; return 2;
+        }
+    }
+    spinel_test::TempHomeGuard guard(private_input_bus);
 
     if (suite == "all" || suite == "core") {
         spinel_test::run_core_tests();
@@ -171,8 +187,9 @@ int main(int argc, char **argv) {
         spinel_test::test_desktop_icon_layout();
     }
     if (suite == "all" || suite == "sys") spinel_test::run_sys_tests();
+    if (private_input_bus) spinel_test::run_native_ime_controls();
     if (suite == "all" || suite == "ai") spinel_test::run_sandbox_ai_tests();
-    if (suite != "all" && suite != "core" && suite != "sys" && suite != "ai") {
+    if (suite != "all" && suite != "core" && suite != "sys" && suite != "ai" && !private_input_bus) {
         std::cerr << "Unknown test suite: " << suite << "\n";
         return 2;
     }

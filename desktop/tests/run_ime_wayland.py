@@ -17,6 +17,7 @@ def main():
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--dictionary")
     parser.add_argument("--probe")
+    parser.add_argument("--system-probe")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="spinel-ime-wayland-") as temporary:
         root = Path(temporary)
@@ -35,11 +36,24 @@ def main():
         arguments = [str(Path(args.client).resolve()), str(Path(args.service).resolve()), str(dictionary)]
         if args.probe:
             arguments.append(str(Path(args.probe).resolve()))
+        if args.system_probe:
+            arguments.append(str(Path(args.system_probe).resolve()))
         command = shlex.join(arguments)
         runner.write_text("#!/bin/sh\n" + command + "\nresult=$?\nprintf '%s' \"$result\" > " + shlex.quote(str(status)) + "\nexit \"$result\"\n")
         runner.chmod(0o700)
+        # A private activation trap proves status clients never auto-start an
+        # input backend merely by asking whether it is running.
+        data = root / "data"
+        services = data / "dbus-1/services"
+        services.mkdir(parents=True)
+        marker = runtime / "unexpected-input-autostart"
+        trap = root / "activation-trap.sh"
+        trap.write_text("#!/bin/sh\n: > " + shlex.quote(str(marker)) + "\n")
+        (services / "org.spinelos.InputMethod1.service").write_text(
+            "[D-BUS Service]\nName=org.spinelos.InputMethod1\nExec=" + shlex.join(["/bin/sh", str(trap)]) + "\n")
         environment = os.environ.copy()
         environment.update({"XDG_RUNTIME_DIR": str(runtime), "XDG_CONFIG_HOME": str(config),
+                            "XDG_DATA_HOME": str(data), "SPINEL_IME_AUTOSTART_MARKER": str(marker),
                             "XDG_CONFIG_DIRS": str(config), "XDG_CACHE_HOME": str(root / "cache"),
                             "WLR_BACKENDS": "headless", "WLR_RENDERER": "pixman", "GSETTINGS_BACKEND": "memory",
                             "GTK_IM_MODULE": "wayland", "GDK_BACKEND": "wayland", "GSK_RENDERER": "cairo",

@@ -2,11 +2,14 @@
 
 #include "decoder.hpp"
 #include <cstdint>
+#include <filesystem>
 
 namespace spinel::ime {
 
 struct WaylandOptions {
     int ready_fd = -1;
+    std::filesystem::path preferences_path;
+    bool control_bus = true;
     std::size_t page_size = 7;
     bool chinese = true;
     bool shift_switch = true;

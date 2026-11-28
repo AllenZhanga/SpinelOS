@@ -182,6 +182,7 @@ target_include_directories(spinel-shell PRIVATE
 )
 
 target_link_libraries(spinel-shell PRIVATE
+    spinel-ime-control-client
     yaml-cpp::yaml-cpp
     PkgConfig::GTK4
     PkgConfig::GIO_UNIX
@@ -230,6 +231,7 @@ target_include_directories(spinel-webui PRIVATE
 )
 
 target_link_libraries(spinel-webui PRIVATE
+    spinel-ime-control-client
     yaml-cpp::yaml-cpp
     PkgConfig::GTK4
     PkgConfig::GIO_UNIX
@@ -360,6 +362,7 @@ target_compile_options(spinel-os-mcp PRIVATE
 )
 
 add_library(spinel-ime-core STATIC
+    src/ime/preferences.cpp
     src/ime/dictionary.cpp
     src/ime/dictionary_binary.cpp
     src/ime/storage.cpp
@@ -399,7 +402,12 @@ target_include_directories(spinel-ime-renderer PUBLIC "${CMAKE_CURRENT_SOURCE_DI
 target_link_libraries(spinel-ime-renderer PUBLIC PkgConfig::PANGOCAIRO PkgConfig::FONTCONFIG)
 target_compile_options(spinel-ime-renderer PRIVATE -Wall -Wextra)
 
-add_executable(spinel-ime src/ime/main.cpp src/ime/wayland_frontend.cpp src/ime/candidate_window.cpp
+add_library(spinel-ime-control-client STATIC src/ime/control_client.cpp)
+target_include_directories(spinel-ime-control-client PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(spinel-ime-control-client PUBLIC PkgConfig::GIO_UNIX)
+target_compile_options(spinel-ime-control-client PRIVATE -Wall -Wextra)
+
+add_executable(spinel-ime src/ime/main.cpp src/ime/wayland_frontend.cpp src/ime/candidate_window.cpp src/ime/control_server.cpp
     "${IME_HDR}" "${IME_SRC}" "${VKEYBOARD_HDR}" "${VKEYBOARD_SRC}" "${TEXT_INPUT_HDR}")
 target_include_directories(spinel-ime PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(spinel-ime PRIVATE spinel-ime-core spinel-ime-renderer PkgConfig::WAYLAND_CLIENT PkgConfig::XKBCOMMON PkgConfig::GIO_UNIX)
@@ -426,6 +434,11 @@ add_executable(spinel-ime-gtk-tests tests/test_ime_gtk.cpp "${VKEYBOARD_HDR}" "$
 target_include_directories(spinel-ime-gtk-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(spinel-ime-gtk-tests PRIVATE spinel-ime-core PkgConfig::WAYLAND_CLIENT PkgConfig::XKBCOMMON)
 target_compile_options(spinel-ime-gtk-tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
+
+add_executable(spinel-ime-control-tests tests/test_ime_control.cpp "${VKEYBOARD_HDR}" "${VKEYBOARD_SRC}" "${VPOINTER_HDR}" "${VPOINTER_SRC}")
+target_include_directories(spinel-ime-control-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(spinel-ime-control-tests PRIVATE spinel-ime-control-client PkgConfig::WAYLAND_CLIENT PkgConfig::XKBCOMMON)
+target_compile_options(spinel-ime-control-tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
 
 add_executable(spinel-ime-electron-tests tests/test_ime_electron.cpp "${VKEYBOARD_HDR}" "${VKEYBOARD_SRC}" "${VPOINTER_HDR}" "${VPOINTER_SRC}")
 target_include_directories(spinel-ime-electron-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
@@ -461,6 +474,13 @@ if(LABWC_EXECUTABLE AND Python3_Interpreter_FOUND)
         --compiler "$<TARGET_FILE:spinel-ime-query>"
         --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/ime_wayland_fixture.tsv")
     set_tests_properties(spinel_ime_gtk PROPERTIES TIMEOUT 40)
+    add_test(NAME spinel_ime_control COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_ime_wayland.py"
+        --labwc "${LABWC_EXECUTABLE}" --service "$<TARGET_FILE:spinel-ime>"
+        --client "$<TARGET_FILE:spinel-ime-control-tests>" --probe "$<TARGET_FILE:spinel-ime-gtk-probe>"
+        --system-probe "$<TARGET_FILE:spinel-tests>"
+        --compiler "$<TARGET_FILE:spinel-ime-query>" --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/ime_wayland_fixture.tsv")
+    set_tests_properties(spinel_ime_control PROPERTIES TIMEOUT 40)
     if(SPINEL_IME_ELECTRON_PROBE)
         add_test(NAME spinel_ime_electron COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_ime_wayland.py"
@@ -526,6 +546,7 @@ target_include_directories(spinel-tests PRIVATE
 )
 
 target_link_libraries(spinel-tests PRIVATE
+    spinel-ime-control-client
     yaml-cpp::yaml-cpp
     PkgConfig::GTK4
     PkgConfig::GIO_UNIX
