@@ -204,7 +204,7 @@ apply_stage_and_restart() {
       echo "==> Installing vte4 runtime for Spinel Terminal..."
       pacman -Sy --noconfirm --needed vte4
     fi
-    for bin in spinel-wine spinel-shell spinel-webui spinel-terminal spinel-files spinel-sandbox spinel-agent-ctl spinel-os-mcp spinel-update; do
+    for bin in spinel-wine spinel-pkg spinel-shell spinel-webui spinel-terminal spinel-files spinel-sandbox spinel-agent-ctl spinel-os-mcp spinel-update; do
       if [[ -f "${stage_dir}/bin/${bin}" ]]; then
         install -Dm755 "${stage_dir}/bin/${bin}" "/usr/local/bin/${bin}"
       fi
@@ -215,7 +215,7 @@ apply_stage_and_restart() {
       fi
     done
     gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
-    for dfile in org.spinelos.files.desktop org.spinelos.Store.desktop org.spinelos.Games.desktop org.spinelos.WindowsApps.desktop org.spinelos.WineOpen.desktop; do
+    for dfile in org.spinelos.files.desktop org.spinelos.Store.desktop org.spinelos.Games.desktop org.spinelos.WindowsApps.desktop org.spinelos.WineOpen.desktop org.spinelos.PkgInstall.desktop; do
       if [[ -f "${stage_dir}/assets/${dfile}" ]]; then
         install -Dm644 "${stage_dir}/assets/${dfile}" "/usr/share/applications/${dfile}"
       fi
@@ -251,7 +251,7 @@ apply_stage_and_restart() {
   if [[ "${MODE}" == "full" ]]; then
     echo "==> Updating system packages, SpinelDark theme, Plymouth splash, labwc & system scripts (--full)..."
     local -a full_pkgs=(
-      flatpak bubblewrap ffmpeg vte4 zstd curl openssl plymouth mako libnotify swaylock swayidle grim slurp brightnessctl power-profiles-daemon
+      flatpak bubblewrap podman distrobox ffmpeg vte4 zstd curl openssl plymouth mako libnotify swaylock swayidle grim slurp brightnessctl power-profiles-daemon
       zram-generator btrfs-progs ntfs-3g exfatprogs snapper reflector
       spice-vdagent file-roller 7zip gvfs mousepad ristretto papers cups cups-pdf system-config-printer
       wlr-randr wl-clipboard wl-clip-persist os-prober
@@ -337,6 +337,15 @@ apply_stage_and_restart() {
     [[ -f "${stage_dir}/full/49-spinelos-udisks.rules" ]] && install -Dm644 "${stage_dir}/full/49-spinelos-udisks.rules" /etc/polkit-1/rules.d/49-spinelos-udisks.rules
     systemctl reload-or-restart polkit.service 2>/dev/null || true
     [[ -f "${stage_dir}/full/75-spinel-fonts.conf" ]] && install -Dm644 "${stage_dir}/full/75-spinel-fonts.conf" /etc/fonts/conf.d/75-spinel-fonts.conf
+    [[ -f "${stage_dir}/full/10-spinel-mirrors.conf" ]] && install -Dm644 "${stage_dir}/full/10-spinel-mirrors.conf" /etc/containers/registries.conf.d/10-spinel-mirrors.conf
+    if [[ -n "${TARGET_USER}" && "${TARGET_USER}" != "root" ]]; then
+      for subf in /etc/subuid /etc/subgid; do
+        touch "${subf}"
+        if ! grep -q "^${TARGET_USER}:" "${subf}" 2>/dev/null; then
+          printf '%s:100000:65536\n' "${TARGET_USER}" >> "${subf}"
+        fi
+      done
+    fi
     if [[ -f /usr/share/fontconfig/conf.avail/70-no-bitmaps-except-emoji.conf ]]; then
       ln -sf /usr/share/fontconfig/conf.avail/70-no-bitmaps-except-emoji.conf /etc/fonts/conf.d/70-no-bitmaps-except-emoji.conf
     fi

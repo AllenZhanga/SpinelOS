@@ -75,6 +75,9 @@ if [ "$MODE" != "ui" ]; then
     sudo pacman -Sy --noconfirm --needed vte4
   fi
   sudo install -Dm755 /tmp/spinel-dev/spinel-wine /usr/local/bin/spinel-wine
+  if [ -f /tmp/spinel-dev/spinel-pkg ]; then
+    sudo install -Dm755 /tmp/spinel-dev/spinel-pkg /usr/local/bin/spinel-pkg
+  fi
   sudo install -Dm755 /tmp/spinel-dev/spinel-shell /usr/local/bin/spinel-shell
   sudo install -Dm755 /tmp/spinel-dev/spinel-webui /usr/local/bin/spinel-webui
   sudo install -Dm755 /tmp/spinel-dev/spinel-terminal /usr/local/bin/spinel-terminal
@@ -102,11 +105,14 @@ if [ "$MODE" != "ui" ]; then
     fi
   done
   sudo gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
-  for dfile in org.spinelos.files.desktop org.spinelos.Store.desktop org.spinelos.Games.desktop org.spinelos.WindowsApps.desktop org.spinelos.WineOpen.desktop; do
+  for dfile in org.spinelos.files.desktop org.spinelos.Store.desktop org.spinelos.Games.desktop org.spinelos.WindowsApps.desktop org.spinelos.WineOpen.desktop org.spinelos.PkgInstall.desktop; do
     if [ -f "/tmp/spinel-dev/${dfile}" ]; then
       sudo install -Dm644 "/tmp/spinel-dev/${dfile}" "/usr/share/applications/${dfile}"
     fi
   done
+  if [ -f /tmp/spinel-dev/10-spinel-mirrors.conf ]; then
+    sudo install -Dm644 /tmp/spinel-dev/10-spinel-mirrors.conf /etc/containers/registries.conf.d/10-spinel-mirrors.conf
+  fi
   if [ -f /tmp/spinel-dev/org.spinelos.FileManager1.service ]; then
     sudo install -Dm644 /tmp/spinel-dev/org.spinelos.FileManager1.service /usr/share/dbus-1/services/org.spinelos.FileManager1.service
   fi
@@ -130,12 +136,18 @@ sudo cp -a /tmp/spinel-dev/ui/. /usr/share/spinel-shell/ui/
 if [ "$MODE" = "full" ]; then
   echo "==> Updating SpinelDark theme, Plymouth splash, labwc/terminal config & desktop packages..."
   sudo pacman -Syu --noconfirm --needed \
-    flatpak bubblewrap ffmpeg vte4 plymouth mako libnotify swaylock swayidle grim slurp brightnessctl power-profiles-daemon \
+    flatpak bubblewrap podman distrobox ffmpeg vte4 plymouth mako libnotify swaylock swayidle grim slurp brightnessctl power-profiles-daemon \
     zram-generator btrfs-progs ntfs-3g exfatprogs snapper reflector \
     spice-vdagent file-roller 7zip gvfs mousepad ristretto papers cups cups-pdf system-config-printer \
     wlr-randr wl-clipboard wl-clip-persist os-prober \
     polkit-gnome xdg-desktop-portal-gtk noto-fonts-cjk noto-fonts-emoji \
     fcitx5 fcitx5-rime fcitx5-gtk
+  for subf in /etc/subuid /etc/subgid; do
+    sudo touch "${subf}"
+    if ! grep -q "^${USER}:" "${subf}" 2>/dev/null; then
+      printf '%s:100000:65536\n' "${USER}" | sudo tee -a "${subf}" >/dev/null
+    fi
+  done
   fc-cache -f >/dev/null 2>&1 || true
   for legacy_ime in fcitx5-pinyin-zhwiki rime-pinyin-simp fcitx5-chinese-addons fcitx5-configtool fcitx5-qt; do
     if pacman -Qq "$legacy_ime" >/dev/null 2>&1; then
@@ -368,6 +380,7 @@ if [[ "${MODE}" != "ui" ]]; then
   done
   RSYNC_ITEMS+=(
     "${ROOT_DIR}/archiso/airootfs/etc/spinelos/ota.conf"
+    "${ROOT_DIR}/archiso/airootfs/etc/containers/registries.conf.d/10-spinel-mirrors.conf"
     "${ROOT_DIR}/archiso/airootfs/usr/share/dbus-1/services/org.spinelos.FileManager1.service"
     "${ROOT_DIR}/archiso/airootfs/etc/xdg/mimeapps.list"
   )

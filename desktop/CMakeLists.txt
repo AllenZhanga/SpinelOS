@@ -256,6 +256,7 @@ add_executable(spinel-files
     src/file_associations.cpp
     src/files_theme.cpp
     src/windows_apps_window.cpp
+    src/linux_pkg_window.cpp
     src/common.cpp
     src/sandbox_manager.cpp
     src/wine_launcher.cpp
@@ -352,6 +353,7 @@ target_compile_options(spinel-os-mcp PRIVATE
 
 enable_testing()
 configure_file(../archiso/airootfs/usr/local/bin/spinel-wine spinel-wine COPYONLY)
+configure_file(../archiso/airootfs/usr/local/bin/spinel-pkg spinel-pkg COPYONLY)
 
 add_executable(spinel-tests
     tests/spinel_tests.cpp
@@ -409,11 +411,12 @@ add_test(NAME spinel_unit_tests_sys COMMAND spinel-tests --suite sys)
 add_test(NAME spinel_unit_tests_ai COMMAND spinel-tests --suite ai)
 
 install(TARGETS spinel-shell spinel-webui spinel-terminal spinel-files spinel-sandbox spinel-agent-ctl spinel-os-mcp DESTINATION bin)
-install(PROGRAMS ../archiso/airootfs/usr/local/bin/spinel-wine DESTINATION bin)
+install(PROGRAMS ../archiso/airootfs/usr/local/bin/spinel-wine ../archiso/airootfs/usr/local/bin/spinel-pkg DESTINATION bin)
 install(DIRECTORY ui/ DESTINATION share/spinel-shell/ui)
 install(FILES
     ../archiso/airootfs/usr/share/applications/org.spinelos.WindowsApps.desktop
     ../archiso/airootfs/usr/share/applications/org.spinelos.WineOpen.desktop
+    ../archiso/airootfs/usr/share/applications/org.spinelos.PkgInstall.desktop
     DESTINATION share/applications)
 install(FILES ../archiso/airootfs/usr/share/icons/hicolor/scalable/apps/org.spinelos.WindowsApps.svg
     DESTINATION share/icons/hicolor/scalable/apps)

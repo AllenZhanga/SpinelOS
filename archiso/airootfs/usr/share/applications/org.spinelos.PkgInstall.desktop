@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Spinel Package Installer
+Name[zh_CN]=Spinel 软件包安装器 (.deb / .rpm)
+Exec=spinel-files --install-pkg %f
+Icon=system-software-install
+Terminal=false
+StartupNotify=true
+NoDisplay=true
+MimeType=application/vnd.debian.binary-package;application/x-deb;application/x-debian-package;application/x-rpm;application/x-redhat-package-manager;

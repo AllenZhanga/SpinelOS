@@ -123,6 +123,7 @@ cp -f "${ROOT_DIR}/archiso/airootfs/etc/systemd/zram-generator.conf" "${STAGE_AB
 cp -f "${ROOT_DIR}/archiso/airootfs/etc/udev/rules.d/90-spinel-backlight.rules" "${STAGE_ABS}/full/"
 cp -f "${ROOT_DIR}/archiso/airootfs/etc/polkit-1/rules.d/49-spinelos-udisks.rules" "${STAGE_ABS}/full/"
 cp -f "${ROOT_DIR}/archiso/airootfs/etc/fonts/conf.d/75-spinel-fonts.conf" "${STAGE_ABS}/full/"
+cp -f "${ROOT_DIR}/archiso/airootfs/etc/containers/registries.conf.d/10-spinel-mirrors.conf" "${STAGE_ABS}/full/"
 cp -f "${ROOT_DIR}/archiso/airootfs/usr/local/bin/start-spinel-desktop" "${STAGE_ABS}/full/"
 cp -f "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-install" "${STAGE_ABS}/full/"
 cp -f "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-screenshot" "${STAGE_ABS}/full/"

@@ -69,6 +69,8 @@ reflector
 flatpak
 # Parallel Sandbox & Cloud Continuity
 bubblewrap
+podman
+distrobox
 ffmpeg
 file-roller
 7zip

@@ -6,6 +6,19 @@
 
 namespace fs = std::filesystem;
 
+LinuxPackageKind detect_linux_package_kind(const fs::path &path) {
+    std::error_code ec;
+    if (path.empty() || !fs::is_regular_file(path, ec)) return LinuxPackageKind::None;
+    const std::string ext = path.extension().string();
+    if (g_ascii_strcasecmp(ext.c_str(), ".deb") == 0) return LinuxPackageKind::Deb;
+    if (g_ascii_strcasecmp(ext.c_str(), ".rpm") == 0) return LinuxPackageKind::Rpm;
+    return LinuxPackageKind::None;
+}
+
+bool is_linux_package_file(const fs::path &path) {
+    return detect_linux_package_kind(path) != LinuxPackageKind::None;
+}
+
 bool FileOpenType::can_set_default() const {
     return !g_content_type_is_unknown(content_type.c_str()) || !unknown_extension.empty();
 }
@@ -32,12 +45,21 @@ std::optional<FileOpenType> query_file_open_type(GFile *file, GError **error) {
     }
 
     const char *detected_type = g_file_info_get_content_type(info);
-    FileOpenType type{detected_type ? detected_type : "application/octet-stream", {}, false};
+    FileOpenType type{detected_type ? detected_type : "application/octet-stream", {}, false, false};
     g_autofree char *path = g_file_get_path(file);
     if (path && is_windows_executable(path)) {
         // Use one type for .exe files regardless of case or the detected PE subtype.
         type.content_type = "application/vnd.microsoft.portable-executable";
         type.windows_exe = true;
+    } else if (path) {
+        const auto pkg_kind = detect_linux_package_kind(path);
+        if (pkg_kind == LinuxPackageKind::Deb) {
+            type.content_type = "application/vnd.debian.binary-package";
+            type.linux_pkg = true;
+        } else if (pkg_kind == LinuxPackageKind::Rpm) {
+            type.content_type = "application/x-rpm";
+            type.linux_pkg = true;
+        }
     }
     if (path && g_content_type_is_unknown(type.content_type.c_str())) {
         const auto extension = fs::path(path).extension().string();

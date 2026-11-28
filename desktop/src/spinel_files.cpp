@@ -5,6 +5,7 @@
 #include "sandbox_manager.hpp"
 #include "wine_launcher.hpp"
 #include "windows_apps_window.hpp"
+#include "linux_pkg_window.hpp"
 
 #include <gtk/gtk.h>
 
@@ -757,6 +758,10 @@ bool is_wine_open_app(GAppInfo *app) {
     return app && g_strcmp0(g_app_info_get_id(app), wine_open_desktop_id) == 0;
 }
 
+bool is_pkg_install_app(GAppInfo *app) {
+    return app && g_strcmp0(g_app_info_get_id(app), pkg_install_desktop_id) == 0;
+}
+
 bool launch_file_app(FilesWin *fw, GAppInfo *app, GFile *file) {
     if (is_wine_open_app(app)) {
         g_autofree char *path = g_file_get_path(file);
@@ -765,6 +770,15 @@ bool launch_file_app(FilesWin *fw, GAppInfo *app, GFile *file) {
             return false;
         }
         return run_with_wine(fw, path);
+    }
+    if (is_pkg_install_app(app)) {
+        g_autofree char *path = g_file_get_path(file);
+        if (!path) {
+            show_error_alert(fw, "无法安装软件包", "请先将此文件复制到本地再安装。");
+            return false;
+        }
+        show_linux_pkg_install_window(fw->app, path);
+        return true;
     }
     g_autoptr(GdkAppLaunchContext) context = gdk_display_get_app_launch_context(
         gtk_widget_get_display(GTK_WIDGET(fw->win)));
@@ -801,6 +815,7 @@ void choose_file_app(FilesWin *fw, GFile *file, const FileOpenType &type, GAppIn
         new OpenWithDialog{fw, G_FILE(g_object_ref(file)), type, nullptr, nullptr, nullptr, {}});
     auto add_app = [&](GAppInfo *app) {
         if (!app || (is_wine_open_app(app) && !type.windows_exe) ||
+            (is_pkg_install_app(app) && !type.linux_pkg) ||
             (!g_app_info_supports_files(app) && !g_app_info_supports_uris(app))) return;
         for (auto *existing : dialog->apps) {
             if (g_app_info_equal(existing, app)) return;
@@ -811,7 +826,7 @@ void choose_file_app(FilesWin *fw, GFile *file, const FileOpenType &type, GAppIn
     GList *recommended = g_app_info_get_recommended_for_type(type.content_type.c_str());
     for (auto *entry = recommended; entry; entry = entry->next) {
         auto *app = G_APP_INFO(entry->data);
-        if (g_app_info_should_show(app) || is_wine_open_app(app)) add_app(app);
+        if (g_app_info_should_show(app) || is_wine_open_app(app) || is_pkg_install_app(app)) add_app(app);
     }
     g_list_free_full(recommended, g_object_unref);
 
@@ -908,8 +923,13 @@ void open_item_action(FilesWin *fw, const fs::path &path, bool choose_app = fals
         show_error_alert(fw, "无法打开文件", error->message);
         return;
     }
+    if (type->linux_pkg && !choose_app) {
+        show_linux_pkg_install_window(fw->app, path);
+        return;
+    }
     g_autoptr(GAppInfo) app = g_app_info_get_default_for_type(type->content_type.c_str(), false);
     if (is_wine_open_app(app) && !type->windows_exe) g_clear_object(&app);
+    if (is_pkg_install_app(app) && !type->linux_pkg) g_clear_object(&app);
     if (choose_app || !app) {
         choose_file_app(fw, file, *type, app);
     } else {
@@ -1680,9 +1700,14 @@ void show_context_menu(FilesWin *fw, GtkWidget *anchor, double x, double y, cons
         std::error_code ec;
         bool is_dir = fs::is_directory(item_path, ec);
         bool is_windows_exe = is_windows_executable(item_path);
+        LinuxPackageKind pkg_kind = detect_linux_package_kind(item_path);
         bool is_exec_file = !is_dir && !is_windows_exe && (::access(item_path.c_str(), X_OK) == 0);
         if (is_windows_exe) {
             add_btn("用 Wine 运行", false, [fw, item_path]() { run_with_wine(fw, item_path); });
+        } else if (pkg_kind != LinuxPackageKind::None) {
+            const char *lbl = (pkg_kind == LinuxPackageKind::Deb) ? "安装到兼容容器 (.deb)" : "安装到兼容容器 (.rpm)";
+            add_btn(lbl, false, [fw, item_path]() { show_linux_pkg_install_window(fw->app, item_path); });
+            add_btn("管理已安装 .deb / .rpm 应用…", false, [fw]() { show_linux_pkgs_window(fw->app); });
         } else if (is_exec_file) {
             add_btn("执行", false, [fw, item_path]() { execute_file_direct(fw, item_path); });
             add_btn("在终端中运行", false, [item_path]() { execute_file_in_terminal(item_path, false); });
@@ -2956,6 +2981,27 @@ int main(int argc, char **argv) {
         g_signal_connect(app, "activate", G_CALLBACK(+[](GtkApplication *gapp, gpointer) {
             show_windows_apps_window(gapp);
         }), nullptr);
+        return g_application_run(G_APPLICATION(app), 0, nullptr);
+    }
+
+    if (argc >= 2 && std::string_view(argv[1]) == "--linux-apps") {
+        g_autoptr(GtkApplication) app = gtk_application_new("org.spinelos.LinuxApps", G_APPLICATION_DEFAULT_FLAGS);
+        g_signal_connect(app, "activate", G_CALLBACK(+[](GtkApplication *gapp, gpointer) {
+            show_linux_pkgs_window(gapp);
+        }), nullptr);
+        return g_application_run(G_APPLICATION(app), 0, nullptr);
+    }
+
+    if (argc >= 3 && std::string_view(argv[1]) == "--install-pkg" && argv[2] && *argv[2]) {
+        std::string pkg_arg = argv[2];
+        if (pkg_arg.rfind("file://", 0) == 0) {
+            g_autofree char *decoded = g_filename_from_uri(pkg_arg.c_str(), nullptr, nullptr);
+            if (decoded && *decoded) pkg_arg = decoded;
+        }
+        g_autoptr(GtkApplication) app = gtk_application_new("org.spinelos.PkgInstall", G_APPLICATION_NON_UNIQUE);
+        g_signal_connect(app, "activate", G_CALLBACK(+[](GtkApplication *gapp, gpointer d) {
+            show_linux_pkg_install_window(gapp, *static_cast<std::string *>(d));
+        }), &pkg_arg);
         return g_application_run(G_APPLICATION(app), 0, nullptr);
     }
 

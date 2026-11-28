@@ -41,6 +41,7 @@ for f in \
   "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-install" \
   "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-update" \
   "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-wine" \
+  "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-pkg" \
   "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-lock" \
   "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-screenshot"; do
   bash -n "${f}"
@@ -64,7 +65,7 @@ for bin in "${SPINEL_NATIVE_BINS[@]}"; do
   require_token "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-update" "${bin}"
 done
 
-for pkg in "${SPINEL_REQUIRED_IME_PKGS[@]}"; do
+for pkg in "${SPINEL_REQUIRED_IME_PKGS[@]}" podman distrobox; do
   require_token "${ROOT_DIR}/archiso/packages.custom.x86_64" "${pkg}"
   require_token "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-update" "${pkg}"
   require_token "${ROOT_DIR}/scripts/dev-deploy.sh" "${pkg}"

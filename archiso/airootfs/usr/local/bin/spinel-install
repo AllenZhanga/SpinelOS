@@ -312,17 +312,20 @@ if [[ -f "$SFS_PATH" ]]; then
   [[ -x /usr/local/bin/spinel-agent-ctl ]] && cp -f /usr/local/bin/spinel-agent-ctl /mnt/usr/local/bin/spinel-agent-ctl
   [[ -x /usr/local/bin/spinel-os-mcp ]] && cp -f /usr/local/bin/spinel-os-mcp /mnt/usr/local/bin/spinel-os-mcp
   [[ -x /usr/local/bin/spinel-wine ]] && cp -f /usr/local/bin/spinel-wine /mnt/usr/local/bin/spinel-wine
+  [[ -x /usr/local/bin/spinel-pkg ]] && cp -f /usr/local/bin/spinel-pkg /mnt/usr/local/bin/spinel-pkg
   [[ -x /usr/local/bin/spinel-update ]] && cp -f /usr/local/bin/spinel-update /mnt/usr/local/bin/spinel-update
   if [[ -d /etc/spinelos ]]; then
     mkdir -p /mnt/etc/spinelos
     cp -a /etc/spinelos/. /mnt/etc/spinelos/
   fi
   for asset in /etc/xdg/mimeapps.list \
+    /etc/containers/registries.conf.d/10-spinel-mirrors.conf \
     /usr/share/applications/org.spinelos.files.desktop \
     /usr/share/applications/org.spinelos.Store.desktop \
     /usr/share/applications/org.spinelos.Games.desktop \
     /usr/share/applications/org.spinelos.WindowsApps.desktop \
     /usr/share/applications/org.spinelos.WineOpen.desktop \
+    /usr/share/applications/org.spinelos.PkgInstall.desktop \
     /usr/share/icons/hicolor/scalable/apps/spinel-files.svg \
     /usr/share/icons/hicolor/scalable/apps/org.spinelos.Store.svg \
     /usr/share/icons/hicolor/scalable/apps/org.spinelos.Games.svg \
@@ -421,6 +424,15 @@ if id -u "${USERNAME}" >/dev/null 2>&1; then
 else
   useradd -m -G wheel,video,audio,input,render -s /bin/bash "${USERNAME}"
 fi
+for subf in /etc/subuid /etc/subgid; do
+  touch "${subf}"
+  if [[ "${USERNAME}" != "gamer" ]]; then
+    sed -i '/^gamer:/d' "${subf}"
+  fi
+  if ! grep -q "^${USERNAME}:" "${subf}"; then
+    printf '%s:100000:65536\n' "${USERNAME}" >> "${subf}"
+  fi
+done
 systemctl enable cups.service >/dev/null 2>&1 || true
 EOF
 

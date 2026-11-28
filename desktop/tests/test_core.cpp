@@ -144,6 +144,9 @@ void test_file_associations() {
     EXPECT(write_text_file((base / "second.txt").string(), "another document\n"));
     EXPECT(write_text_file((base / "document.PDF").string(), "%PDF-1.4\n"));
     EXPECT(write_text_file((base / "Application.EXE").string(), "fixture with an uppercase extension\n"));
+    EXPECT(write_text_file((base / "app.DEB").string(), "deb package fixture\n"));
+    EXPECT(write_text_file((base / "tool.rpm").string(), "rpm package fixture\n"));
+    fs::create_directories(base / "dir.deb");
     auto query = [&](const char *name) {
         g_autoptr(GFile) file = g_file_new_for_path((base / name).c_str());
         return query_file_open_type(file, nullptr);
@@ -151,9 +154,17 @@ void test_file_associations() {
     const auto text = query("notes.txt");
     const auto pdf = query("document.PDF");
     const auto exe = query("Application.EXE");
-    EXPECT(text && text->content_type == "text/plain" && !text->windows_exe && text->can_set_default());
-    EXPECT(pdf && pdf->content_type == "application/pdf" && !pdf->windows_exe);
-    EXPECT(exe && exe->content_type == "application/vnd.microsoft.portable-executable" && exe->windows_exe);
+    const auto deb = query("app.DEB");
+    const auto rpm = query("tool.rpm");
+    EXPECT(text && text->content_type == "text/plain" && !text->windows_exe && !text->linux_pkg && text->can_set_default());
+    EXPECT(pdf && pdf->content_type == "application/pdf" && !pdf->windows_exe && !pdf->linux_pkg);
+    EXPECT(exe && exe->content_type == "application/vnd.microsoft.portable-executable" && exe->windows_exe && !exe->linux_pkg);
+    EXPECT(deb && deb->content_type == "application/vnd.debian.binary-package" && deb->linux_pkg && !deb->windows_exe);
+    EXPECT(rpm && rpm->content_type == "application/x-rpm" && rpm->linux_pkg && !rpm->windows_exe);
+    EXPECT(detect_linux_package_kind(base / "app.DEB") == LinuxPackageKind::Deb);
+    EXPECT(detect_linux_package_kind(base / "tool.rpm") == LinuxPackageKind::Rpm);
+    EXPECT(detect_linux_package_kind(base / "dir.deb") == LinuxPackageKind::None);
+    EXPECT(!is_linux_package_file(base / "notes.txt"));
     EXPECT(!query("."));
     if (!text) return;
 
