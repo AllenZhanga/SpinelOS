@@ -67,6 +67,12 @@ def main():
         ' --ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3 --disable-gpu --no-sandbox'
         ' --password-store=basic --user-data-dir="${XDG_RUNTIME_DIR:?}/electron-profile" "$@"\n')
     launcher.chmod(0o700)
+    x11 = output / "run-probe-x11"
+    x11.write_text("#!/bin/sh\nexport GDK_BACKEND=x11 XMODIFIERS=@im=spinel\n"
+        'if [ "${SPINEL_IME_TEST_GTK3_ADAPTER:-}" = 1 ]; then export GTK_IM_MODULE=spinel SPINEL_IME_GTK3_DIRECT_KEYS=1; else export GTK_IM_MODULE=xim; fi\nexec ' + shlex.quote(str(runtime)) +
+        ' --ozone-platform=x11 --gtk-version=3 --disable-gpu --no-sandbox'
+        ' --password-store=basic --user-data-dir="${XDG_RUNTIME_DIR:?}/electron-profile-x11" "$@"\n')
+    x11.chmod(0o700)
     print(launcher)
 
 

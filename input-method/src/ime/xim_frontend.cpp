@@ -83,10 +83,29 @@ struct XimFrontend::Impl {
     bool popup_visible = false;
     guint source = 0, idle = 0;
     bool registered = false;
+    bool tracing = g_strcmp0(g_getenv("SPINEL_IME_TRACE_XIM"), "1") == 0;
+    std::deque<std::pair<unsigned, std::size_t>> trace;
+    std::deque<std::pair<unsigned, std::size_t>> transitions;
+
+    void record(unsigned kind, std::size_t value) {
+        if (!tracing) return;
+        if (kind >= 512) {
+            if (transitions.size() == 32) transitions.pop_front();
+            transitions.emplace_back(kind, value); return;
+        }
+        if (trace.size() == 256) trace.pop_front();
+        trace.emplace_back(kind, value);
+    }
 
     Impl(const Dictionary &dictionary, Preferences preferences, bool chinese, std::function<void()> changed)
         : dictionary(dictionary), preferences(preferences), default_chinese(chinese), changed(std::move(changed)) {}
     ~Impl() {
+        if (tracing) {
+            for (const auto &[kind, value] : transitions)
+                std::cerr << "XIM " << (kind == 512 ? "state=" : "style=") << value << '\n';
+            for (const auto &[kind, bytes] : trace)
+                std::cerr << "XIM " << (kind & 256 ? "send=" : "opcode=") << (kind & 255) << " bytes=" << bytes << '\n';
+        }
         if (source) g_source_remove(source);
         if (idle) g_source_remove(idle);
         if (connection && !xcb_connection_has_error(connection)) {
@@ -96,6 +115,10 @@ struct XimFrontend::Impl {
             if (colormap) xcb_free_colormap(connection, colormap);
             if (window) xcb_destroy_window(connection, window);
             xcb_flush(connection);
+            // Process exit is not a server-side X11 barrier. Ensure removal
+            // of our directory entry has been processed before disconnecting,
+            // so another client cannot observe a stale registration on exit.
+            auto barrier = owned(xcb_get_input_focus_reply(connection, xcb_get_input_focus(connection), nullptr));
         }
         if (keyboard_state) xkb_state_unref(keyboard_state);
         if (keymap) xkb_keymap_unref(keymap);
@@ -144,7 +167,7 @@ struct XimFrontend::Impl {
     }
     void send(Client &client, std::uint8_t opcode, const Writer &body) {
         const auto packet = body.packet(opcode);
-        if (g_strcmp0(g_getenv("SPINEL_IME_TRACE_XIM"), "1") == 0) std::cerr << "XIM send=" << static_cast<unsigned>(opcode) << " bytes=" << packet.size() << '\n';
+        record(256 | opcode, packet.size());
         for (std::size_t at = 0; at < packet.size(); at += 20) {
             xcb_client_message_event_t event{};
             event.response_type = XCB_CLIENT_MESSAGE; event.format = 8; event.window = client.window;
@@ -322,7 +345,7 @@ bool XimFrontend::Impl::start(std::string &error) {
 void XimFrontend::Impl::packet(Client &client, std::span<const std::uint8_t> bytes) {
     if (bytes[1]) throw ProtocolError("unsupported XIM minor opcode");
     const auto opcode = bytes[0];
-    if (g_strcmp0(g_getenv("SPINEL_IME_TRACE_XIM"), "1") == 0) std::cerr << "XIM opcode=" << static_cast<unsigned>(opcode) << " bytes=" << bytes.size() << '\n';
+    record(opcode, bytes.size());
     Reader input(bytes.subspan(4), *client.order);
     if (opcode == 1) {
         if (client.connected) throw ProtocolError("duplicate XIM connection");
@@ -381,6 +404,7 @@ void XimFrontend::Impl::packet(Client &client, std::span<const std::uint8_t> byt
         context->values = values({}, input.bytes(input.u16()), *client.order);
         if (!context->values.client) throw ProtocolError("XIM client window is required");
         if (!context->values.focus) context->values.focus = context->values.client;
+        record(513, context->values.style);
         while (!client.next_id || client.contexts.contains(client.next_id)) ++client.next_id;
         const auto id = client.next_id++; client.contexts.emplace(id, std::move(context));
         auto output = response(client, id); send(client, 51, output); return;
@@ -570,14 +594,14 @@ void XimFrontend::Impl::forward(Client &client, Reader &input, std::span<const s
     Reader event(wire, *client.order);
     const auto type = event.u8() & 0x7f; const auto code = event.u8(); event.u16(); const auto time = event.u32();
     event.u32(); const auto target = event.u32(); event.skip(12); const auto state = event.u16(); event.skip(2);
-    if ((type != XCB_KEY_PRESS && type != XCB_KEY_RELEASE) || code < xkb_keymap_min_keycode(keymap) || code > xkb_keymap_max_keycode(keymap)) throw ProtocolError("invalid XIM key event");
+    if (type != XCB_KEY_PRESS && type != XCB_KEY_RELEASE) throw ProtocolError("invalid XIM key event type");
+    if (code < xkb_keymap_min_keycode(keymap) || code > xkb_keymap_max_keycode(keymap)) throw ProtocolError("XIM keycode is outside the keyboard map");
     // XIM routes by the focused IC, not the event's window. GTK3 filters a
     // toplevel XKeyEvent through an IC attached to the entry's child window.
     const bool active = client.conversion && context.focused && focused == std::pair{client.communication,id} && context.values.enabled;
     const std::uint32_t debug_flags = context.focused | ((focused == std::pair{client.communication,id}) << 1) |
         ((target == context.values.focus) << 2) | (context.values.enabled << 3) | (client.conversion << 4) | (context.session.chinese() << 5) | ((state & 255) << 8);
-    if (debug_flags != context.debug_flags && g_strcmp0(g_getenv("SPINEL_IME_TRACE_XIM"), "1") == 0)
-        std::cerr << "XIM input-state=" << debug_flags << '\n';
+    if (debug_flags != context.debug_flags) record(512, debug_flags);
     context.debug_flags = debug_flags;
     xkb_state_update_mask(keyboard_state, state & 255, 0, 0, 0, 0, (state >> 13) & 3);
     const auto symbol = xkb_state_key_get_one_sym(keyboard_state, code);
@@ -590,7 +614,7 @@ void XimFrontend::Impl::forward(Client &client, Reader &input, std::span<const s
         if (active && shift && context.shift_tap && preferences.shift_switch && time - context.shift_time < 400) result = context.session.set_chinese(!context.session.chinese());
         if (shift) context.shift_tap = false;
     } else {
-        if (shift) { context.shift_tap = context.down.empty(); context.shift_time = time; }
+        if (shift) { context.shift_tap = context.down.empty() && !(state & (XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_1 | XCB_MOD_MASK_4)); context.shift_time = time; }
         else context.shift_tap = false;
         const auto character = xkb_keysym_to_utf32(symbol);
         if (active && (state & XCB_MOD_MASK_CONTROL) && !(state & (XCB_MOD_MASK_1 | XCB_MOD_MASK_4)) && symbol == XKB_KEY_space) {

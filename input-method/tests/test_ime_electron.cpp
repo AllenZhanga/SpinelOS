@@ -35,11 +35,36 @@ void verify_editor(Injector &injector, const std::string &socket, const std::str
     std::cout << "PASS " << name << " composition, DOM value and input events\n";
 
     clear(injector, socket);
+    injector.toggle(); injector.type("abc"); injector.toggle();
+    injector.type("shurufa"); injector.tap(KEY_SPACE);
+    expect(injector, socket, "text", "abc输入法", "Electron rapid mode switch reordered text");
+    std::cout << "PASS " << name << " rapid mode transitions\n";
+
+    clear(injector, socket);
+    injector.tap(KEY_LEFTSHIFT); injector.type("abc"); injector.tap(KEY_LEFTSHIFT);
+    expect(injector, socket, "text", "abc", "Electron Shift switch did not preserve English text");
+    require(spinel::ime::query_native_input().chinese, "Electron Shift switch did not restore Chinese mode");
+    std::string preference_error;
+    spinel::ime::PreferencePatch patch; patch.shift_switch = false;
+    require(spinel::ime::set_native_input_preferences(patch, preference_error), "cannot disable Shift switch");
+    injector.tap(KEY_LEFTSHIFT); pump(injector, 30);
+    require(spinel::ime::query_native_input().chinese, "disabled Shift switch changed the language");
+    patch.shift_switch = true;
+    require(spinel::ime::set_native_input_preferences(patch, preference_error), "cannot enable Shift switch");
+    std::cout << "PASS " << name << " Shift switching and preference\n";
+
+    clear(injector, socket);
     std::string expected;
     for (int i = 0; i < 100; ++i) { injector.type("shurufa"); injector.tap(KEY_SPACE); expected += "输入法"; }
     expect(injector, socket, "text", expected, "Electron continuous input lost or duplicated text");
     require(request(socket, "leaked") == "0", "continuous Chinese input leaked raw Latin text");
     std::cout << "PASS " << name << " continuous 100-word input\n";
+
+    clear(injector, socket);
+    injector.type("shurufa"); injector.tap(KEY_SPACE); injector.tap(KEY_BACKSPACE);
+    injector.type("shurufa"); injector.tap(KEY_SPACE);
+    expect(injector, socket, "text", "输入输入法", "Electron rapid editing reordered Backspace");
+    std::cout << "PASS " << name << " rapid editing\n";
 
     if (name == "plain") {
         clear(injector, socket);
@@ -51,18 +76,6 @@ void verify_editor(Injector &injector, const std::string &socket, const std::str
         expect(injector, socket, "text", large, "Electron multi-frame burst or subsequent editing lost text", std::chrono::seconds(10));
         std::cout << "PASS Electron burst beyond the protocol context limit and immediate editing\n";
     }
-
-    clear(injector, socket);
-    injector.type("shurufa"); injector.tap(KEY_SPACE); injector.tap(KEY_BACKSPACE);
-    injector.type("shurufa"); injector.tap(KEY_SPACE);
-    expect(injector, socket, "text", "输入输入法", "Electron rapid editing reordered Backspace");
-    std::cout << "PASS " << name << " rapid editing\n";
-
-    clear(injector, socket);
-    injector.toggle(); injector.type("abc"); injector.toggle();
-    injector.type("shurufa"); injector.tap(KEY_SPACE);
-    expect(injector, socket, "text", "abc输入法", "Electron rapid mode switch reordered text");
-    std::cout << "PASS " << name << " rapid mode transitions\n";
 
     clear(injector, socket);
     injector.toggle();
@@ -107,13 +120,15 @@ void verify_editor(Injector &injector, const std::string &socket, const std::str
 }
 
 int main(int argc, char **argv) {
-    if (argc != 4) return 2;
+    if (argc != 4 && (argc != 5 || std::string_view(argv[4]) != "xim")) return 2;
     std::string socket;
     try {
         const char *runtime = std::getenv("XDG_RUNTIME_DIR"); require(runtime, "test runtime is missing");
+        const bool xim = argc == 5;
+        if (xim) require(std::string_view(runtime).starts_with("/tmp/spinel-ime-wayland-") && std::getenv("DISPLAY"), "private XWayland display is missing");
         socket = std::string(runtime) + "/electron-control.sock";
         const std::string personal = std::string(runtime) + "/electron-personal.log";
-        Child service; service.start(argv[1], argv[2], personal);
+        Child service; service.start(argv[1], argv[2], personal, true, true, xim);
         Injector injector; injector.initialize();
         Child application; application.start_args({argv[3], "--socket", socket});
         expect(injector, socket, "ready", "1", "Electron input field did not become active");
@@ -143,7 +158,7 @@ int main(int argc, char **argv) {
         spinel::ime::UserDictionary learned;
         require(learned.open(personal).ok, "cannot reopen Electron learning log");
         const auto words = learned.lookup("shurufa");
-        require(words.size() == 1 && words[0].text == "输入法" && words[0].count == 932,
+        require(xim ? words.empty() : words.size() == 1 && words[0].text == "输入法" && words[0].count == 932,
                 "Electron confirmed input was lost or duplicated in persistent learning");
         require(learned.lookup("mimaceshi").empty(), "Electron password input entered personal learning data");
         std::cout << "Real Electron editor input integration tests passed\n";

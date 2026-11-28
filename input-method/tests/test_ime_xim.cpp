@@ -132,8 +132,8 @@ int main(int argc, char **argv) {
         const auto status = service.stop(); require(WIFEXITED(status) && WEXITSTATUS(status) == 0, "XIM service did not stop cleanly");
         require(!std::filesystem::exists(personal), "legacy XIM input unexpectedly created learning data");
         const auto names = directory.read();
-        require(std::find(names.begin(), names.end(), directory.sentinel) != names.end() &&
-            std::find(names.begin(), names.end(), directory.selection) == names.end(), "XIM shutdown damaged another server's registration");
+        require(std::find(names.begin(), names.end(), directory.sentinel) != names.end(), "XIM shutdown removed another server's registration");
+        require(std::find(names.begin(), names.end(), directory.selection) == names.end(), "XIM shutdown left its own registration behind");
         XSetSelectionOwner(directory.display, directory.selection, directory.owner, CurrentTime); XSync(directory.display, False);
         Child conflict; conflict.start_args({argv[1], "--dictionary", argv[2], "--no-learning", "--xim"});
         const auto conflict_status = conflict.stop(0);

@@ -79,6 +79,7 @@ def main():
             cache.write_text(quoted(args.gtk3_module) + '\n"spinel" "Spinel Input Method" "spinel-ime" "" "zh"\n\n' +
                              quoted(args.gtk3_xim_module) + '\n"xim" "X Input Method" "gtk30" "" "ko:ja:th:zh"\n')
             environment["GTK_IM_MODULE_FILE"] = str(cache)
+            environment["SPINEL_IME_TEST_GTK3_ADAPTER"] = "1"
         environment.pop("WAYLAND_DISPLAY", None)
         environment.pop("DISPLAY", None)
         bus = shutil.which("dbus-run-session")

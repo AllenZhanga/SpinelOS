@@ -1,8 +1,10 @@
 #include <gtk/gtk.h>
 #include <gtk/gtkimmodule.h>
 #include <gdk/gdkx.h>
+#include <gdk/gdkkeysyms.h>
 #include <cstring>
 #include <initializer_list>
+#include "control.hpp"
 
 // Toolkit adapter only: GTK's native XIM/Wayland transport talks to the
 // standalone Spinel service. No conversion engine runs in the application.
@@ -30,13 +32,54 @@ static void select_transport(GtkIMContext *context, const char *id) {
 struct SpinelGtkContext {
     GtkIMContext parent;
     GtkIMContext *transport;
-    bool focused, transport_focused, bypass, muted, x11;
+    bool focused, transport_focused, bypass, muted, x11, composing, use_preedit;
     GdkRectangle cursor;
     bool have_cursor;
     guint cursor_source;
+    GDBusConnection *bus;
+    guint status_subscription, owner_subscription;
+    bool known_mode, chinese, shift_switch, shift_tap, local_shift, direct_keys;
+    guint32 shift_time;
 };
 struct SpinelGtkContextClass { GtkIMContextClass parent; };
 G_DEFINE_DYNAMIC_TYPE(SpinelGtkContext, spinel_gtk_context, GTK_TYPE_IM_CONTEXT)
+
+static void receive_mode(SpinelGtkContext *self, GVariant *response) {
+    self->known_mode = false;
+    if (!response || !g_variant_is_of_type(response, G_VARIANT_TYPE("(a{sv})"))) return;
+    g_autoptr(GVariant) state = g_variant_get_child_value(response, 0);
+    guint32 version = 0; gboolean chinese = true, active = false;
+    if (g_variant_lookup(state, "version", "u", &version) && version == 1 &&
+        g_variant_lookup(state, "active", "b", &active) && active &&
+        g_variant_lookup(state, "chinese", "b", &chinese)) {
+        gboolean shift_switch = false;
+        g_variant_lookup(state, "shift_switch", "b", &shift_switch);
+        self->known_mode = true; self->chinese = chinese; self->shift_switch = shift_switch;
+    }
+}
+static void refresh_mode(SpinelGtkContext *self) {
+    if (!self->direct_keys || !self->x11 || self->bypass) return;
+    self->known_mode = false;
+    if (!self->bus) {
+        self->bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr);
+        if (!self->bus) return;
+        self->owner_subscription = g_dbus_connection_signal_subscribe(self->bus, "org.freedesktop.DBus",
+            "org.freedesktop.DBus", "NameOwnerChanged", "/org/freedesktop/DBus", spinel::ime::control_name, G_DBUS_SIGNAL_FLAGS_NONE,
+            +[](GDBusConnection *, const char *, const char *, const char *, const char *, GVariant *, void *data) {
+                auto *self = static_cast<SpinelGtkContext *>(data);
+                self->known_mode = false; self->shift_tap = false;
+            }, self, nullptr);
+        self->status_subscription = g_dbus_connection_signal_subscribe(self->bus, spinel::ime::control_name,
+            spinel::ime::control_interface, "StateChanged", spinel::ime::control_path, nullptr, G_DBUS_SIGNAL_FLAGS_NONE,
+            +[](GDBusConnection *, const char *, const char *, const char *, const char *, GVariant *state, void *data) {
+                auto *self = static_cast<SpinelGtkContext *>(data);
+                if (self->focused && !self->bypass) receive_mode(self, state);
+            }, self, nullptr);
+    }
+    g_autoptr(GVariant) response = g_dbus_connection_call_sync(self->bus, spinel::ime::control_name, spinel::ime::control_path,
+        spinel::ime::control_interface, "GetState", nullptr, G_VARIANT_TYPE("(a{sv})"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 150, nullptr, nullptr);
+    receive_mode(self, response);
+}
 
 static void update(SpinelGtkContext *self) {
     if (!self->transport) return;
@@ -49,6 +92,7 @@ static void update(SpinelGtkContext *self) {
     const bool changed = bypass != self->bypass;
     self->bypass = bypass;
     if (changed) {
+        self->composing = false; self->known_mode = false; self->shift_tap = false;
         if (self->cursor_source) { g_source_remove(self->cursor_source); self->cursor_source = 0; }
         self->have_cursor = false;
         self->muted = true;
@@ -65,12 +109,18 @@ static void update(SpinelGtkContext *self) {
         gtk_im_context_focus_in(self->transport);
         self->transport_focused = true;
     }
+    if (changed && self->focused && self->x11 && !self->bypass) {
+        const GdkRectangle cursor{0, 0, 1, 1};
+        gtk_im_context_set_cursor_location(self->transport, &cursor); refresh_mode(self);
+    }
     if (changed) g_signal_emit_by_name(self, "preedit-changed");
 }
 
 static void spinel_gtk_context_init(SpinelGtkContext *self) {
     self->transport = GTK_IM_CONTEXT(g_object_new(spinel_gtk_transport_get_type(), nullptr));
     self->x11 = true;
+    self->use_preedit = true;
+    self->direct_keys = g_strcmp0(g_getenv("SPINEL_IME_GTK3_DIRECT_KEYS"), "1") == 0;
     select_transport(self->transport, "xim");
     g_signal_connect(self, "notify::input-purpose", G_CALLBACK(+[](GObject *object, GParamSpec *, void *) {
         update(reinterpret_cast<SpinelGtkContext *>(object));
@@ -82,7 +132,11 @@ static void spinel_gtk_context_init(SpinelGtkContext *self) {
         g_signal_connect(self->transport, name, G_CALLBACK(+[](GtkIMContext *transport, void *data) {
             auto *self = static_cast<SpinelGtkContext *>(data);
             auto *hint = g_signal_get_invocation_hint(transport);
-            if (!self->muted && !self->bypass && hint) g_signal_emit_by_name(self, g_signal_name(hint->signal_id));
+            if (!self->muted && !self->bypass && hint) {
+                char *text = nullptr; gtk_im_context_get_preedit_string(transport, &text, nullptr, nullptr);
+                self->composing = text && *text; g_free(text);
+                g_signal_emit_by_name(self, g_signal_name(hint->signal_id));
+            }
         }), self);
     }
     g_signal_connect(self->transport, "commit", G_CALLBACK(+[](GtkIMContext *, const char *text, void *data) {
@@ -105,6 +159,11 @@ static void spinel_gtk_context_class_init(SpinelGtkContextClass *klass) {
     auto *object = G_OBJECT_CLASS(klass);
     object->dispose = +[](GObject *object) {
         auto *self = reinterpret_cast<SpinelGtkContext *>(object);
+        if (self->bus) {
+            if (self->status_subscription) g_dbus_connection_signal_unsubscribe(self->bus, self->status_subscription);
+            if (self->owner_subscription) g_dbus_connection_signal_unsubscribe(self->bus, self->owner_subscription);
+            self->status_subscription = self->owner_subscription = 0; g_clear_object(&self->bus);
+        }
         if (self->transport) {
             if (self->cursor_source) { g_source_remove(self->cursor_source); self->cursor_source = 0; }
             g_signal_handlers_disconnect_by_data(self->transport, self);
@@ -124,7 +183,64 @@ static void spinel_gtk_context_class_init(SpinelGtkContextClass *klass) {
     };
     context->filter_keypress = +[](GtkIMContext *context, GdkEventKey *event) -> gboolean {
         auto *self = reinterpret_cast<SpinelGtkContext *>(context);
-        return gtk_im_context_filter_keypress(self->transport, event);
+        const bool shift = event->keyval == GDK_KEY_Shift_L || event->keyval == GDK_KEY_Shift_R;
+        if (event->type == GDK_KEY_PRESS && !shift) self->shift_tap = false;
+        if (self->direct_keys && self->x11 && !self->bypass && shift) {
+            if (event->type == GDK_KEY_PRESS) {
+                self->local_shift = self->known_mode;
+                self->shift_tap = self->local_shift && !(event->state & (GDK_CONTROL_MASK | GDK_MOD1_MASK | GDK_SUPER_MASK | GDK_SHIFT_MASK));
+                self->shift_time = event->time;
+            }
+            // Handle taps locally so Shift+selection keys that bypass XIM
+            // cannot look like an isolated Shift tap to the server. The
+            // standalone control interface supplies mode and preference state.
+            if (self->local_shift) {
+                if (event->type == GDK_KEY_RELEASE) {
+                    if (self->shift_tap && self->known_mode && self->shift_switch && event->time - self->shift_time < 400) {
+                        g_autoptr(GVariant) response = g_dbus_connection_call_sync(self->bus, spinel::ime::control_name,
+                            spinel::ime::control_path, spinel::ime::control_interface, "SetChinese",
+                            g_variant_new("(b)", !self->chinese), G_VARIANT_TYPE("()"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 150, nullptr, nullptr);
+                        refresh_mode(self);
+                    }
+                    self->shift_tap = false; self->local_shift = false;
+                }
+                return FALSE;
+            }
+        }
+        if (self->direct_keys && self->x11 && !self->bypass) switch (event->keyval) {
+            // Modifier state is already present on subsequent XKeyEvents.
+            // Replaying these through XIM can re-press Control in Chromium
+            // after its physical release and turn later pinyin into shortcuts.
+            case GDK_KEY_Control_L: case GDK_KEY_Control_R: case GDK_KEY_Alt_L: case GDK_KEY_Alt_R:
+            case GDK_KEY_Super_L: case GDK_KEY_Super_R: case GDK_KEY_ISO_Level3_Shift: return FALSE;
+            default: break;
+        }
+        const bool toggle = event->keyval == GDK_KEY_space && (event->state & GDK_CONTROL_MASK) &&
+            !(event->state & (GDK_MOD1_MASK | GDK_SUPER_MASK));
+        if (self->x11 && !self->bypass && self->known_mode && !self->chinese && !toggle && !shift)
+            return FALSE;
+        bool editing = false;
+        switch (event->keyval) {
+            case GDK_KEY_BackSpace: case GDK_KEY_Delete: case GDK_KEY_Left: case GDK_KEY_Right:
+            case GDK_KEY_Up: case GDK_KEY_Down: case GDK_KEY_Home: case GDK_KEY_End:
+            case GDK_KEY_Page_Up: case GDK_KEY_Page_Down: case GDK_KEY_Tab: case GDK_KEY_ISO_Left_Tab:
+            case GDK_KEY_Return: case GDK_KEY_KP_Enter: case GDK_KEY_Escape: editing = true; break;
+            default: break;
+        }
+        if (self->direct_keys && self->x11 && !self->bypass && self->use_preedit && !self->composing && editing) {
+            // Outside composition, deliver editor keys directly to the app.
+            // Looping them through XIM re-inserts XEvents after Chromium has
+            // already accepted later composition events. Reset the empty IC
+            // through focus notifications so server-side editing state also
+            // advances before the next converted key, without a raw echo.
+            if (event->type == GDK_KEY_PRESS && self->transport_focused) {
+                gtk_im_context_focus_out(self->transport); gtk_im_context_focus_in(self->transport);
+            }
+            return FALSE;
+        }
+        const auto filtered = gtk_im_context_filter_keypress(self->transport, event);
+        if (self->x11 && (toggle || (shift && event->type == GDK_KEY_RELEASE))) refresh_mode(self);
+        return filtered;
     };
     context->get_preedit_string = +[](GtkIMContext *context, char **text, PangoAttrList **attributes, int *cursor) {
         auto *self = reinterpret_cast<SpinelGtkContext *>(context);
@@ -135,9 +251,15 @@ static void spinel_gtk_context_class_init(SpinelGtkContextClass *klass) {
     };
     context->focus_in = +[](GtkIMContext *context) {
         auto *self = reinterpret_cast<SpinelGtkContext *>(context); self->focused = true; update(self);
+        if (self->x11 && !self->bypass) {
+            // Flush focus registration before querying this IC's mode.
+            const GdkRectangle cursor = self->have_cursor ? self->cursor : GdkRectangle{0, 0, 1, 1};
+            gtk_im_context_set_cursor_location(self->transport, &cursor); refresh_mode(self);
+        }
     };
     context->focus_out = +[](GtkIMContext *context) {
         auto *self = reinterpret_cast<SpinelGtkContext *>(context); self->focused = false;
+        self->known_mode = false; self->shift_tap = false; self->local_shift = false;
         if (self->cursor_source) { g_source_remove(self->cursor_source); self->cursor_source = 0; }
         self->have_cursor = false;
         if (self->transport_focused) gtk_im_context_focus_out(self->transport);
@@ -157,7 +279,7 @@ static void spinel_gtk_context_class_init(SpinelGtkContextClass *klass) {
         }, self, nullptr);
     };
     context->set_use_preedit = +[](GtkIMContext *context, gboolean enabled) {
-        auto *self = reinterpret_cast<SpinelGtkContext *>(context); self->have_cursor = false;
+        auto *self = reinterpret_cast<SpinelGtkContext *>(context); self->have_cursor = false; self->use_preedit = enabled;
         gtk_im_context_set_use_preedit(self->transport, enabled);
     };
     context->set_surrounding = +[](GtkIMContext *context, const char *text, int length, int cursor) {

@@ -51,6 +51,27 @@ GTK3/4 原生 Wayland 编辑器已进行隔离回归。应用若被全局 `GTK_I
 
 GTK3 模块安装后需使用目标系统的 `gtk-query-immodules-3.0` 更新模块缓存；自定义用户前缀可生成独立缓存并通过 `GTK_IM_MODULE_FILE` 指定。不要将 GTK3 的模块设置直接套到 GTK4。本机 GTK4 4.24.2 没有内置 XIM 模块，GTK4/X11 接入尚未实现。
 
+### 用户前缀的 GTK3 / XWayland 构建示例
+
+在独立源码目录中执行，目标系统需提供 XCB、xkbcommon-x11、Cairo-XCB 与 GTK3 开发文件：
+
+```bash
+cmake -S . -B build-x11 -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX="$HOME/.local" -DSPINEL_IME_BUILD_TESTS=OFF \
+  -DSPINEL_IME_BUILD_XIM=ON -DSPINEL_IME_BUILD_GTK3=ON \
+  -DSPINEL_IME_GTK3_MODULE_DIR=lib/spinel-ime/gtk3
+cmake --build build-x11 -j4
+cmake --install build-x11
+mkdir -p "${XDG_DATA_HOME:-$HOME/.local/share}/spinel-ime"
+spinel_gtk_libdir="$(pkg-config --variable=libdir gtk+-3.0)"
+spinel_gtk_abi="$(pkg-config --variable=gtk_binary_version gtk+-3.0)"
+gtk-query-immodules-3.0 "$HOME/.local/lib/spinel-ime/gtk3/im-spinel.so" \
+  "$spinel_gtk_libdir/gtk-3.0/$spinel_gtk_abi/immodules/im-xim.so" \
+  > "${XDG_DATA_HOME:-$HOME/.local/share}/spinel-ime/gtk3-immodules.cache"
+```
+
+`gtk-query-immodules-3.0` 若不在 PATH，使用目标发行版提供的工具路径。上例使用独立缓存，保留系统的 XIM 传输模块，未修改系统 GTK 缓存。应用通过 `GTK_IM_MODULE_FILE` 指向生成文件，并设置 `GTK_IM_MODULE=spinel XMODIFIERS=@im=spinel`。服务使用 `spinel-ime --xim`；词库及其他输入法退出方式仍遵循主说明。不要将宿主机库路径直接复制进不同容器中的应用，其模块和传输库必须能在应用自己的运行环境加载。
+
 ### Qt6
 
 `SPINEL_IME_BUILD_QT6=ON` 构建可选的原生 Wayland 输入模块，需要 Qt6 GuiPrivate 开发文件。模块使用 QPA 私有接口，**必须按目标应用实际使用的 Qt 版本重新构建**，不可把本机 Qt 6.12.1 的模块复制给另一 Qt ABI 的应用。
@@ -65,7 +86,21 @@ XIM 客户端通过 `XMODIFIERS=@im=spinel` 选择服务。协议本身缺少可
 
 ### Electron / Chromium
 
-已在隔离的本机 Electron 运行时中验证 textarea、contenteditable 及受控编辑器。该结果不代替真实 Codex 日用验收。应用需要使用可用的 Wayland 文本输入路径，具体启动设置取决于应用携带的 Chromium/Electron 版本。
+已在隔离的本机 Electron 运行时中验证 Wayland 与 XWayland/GTK3 两条路径的 textarea、contenteditable 及受控编辑器。测试运行时与当前 Codex 的 Electron 可执行文件一致，但应用代码替换成自有测试编辑器，并使用宿主机图形库；**这不代替真实 Codex 界面及其 Ubuntu 应用环境的日用验收**。
+
+原生 Wayland 路径需要应用启用可用的文本输入支持，具体启动参数取决于其 Chromium/Electron 版本。XWayland 路径需要启用 XIM 的服务、可选 GTK3 模块与模块缓存，并对该应用设置：
+
+```bash
+GDK_BACKEND=x11 GTK_IM_MODULE=spinel XMODIFIERS=@im=spinel \
+  GTK_IM_MODULE_FILE=/absolute/path/to/gtk3-immodules.cache \
+  SPINEL_IME_GTK3_DIRECT_KEYS=1 /path/to/electron-app --ozone-platform=x11 --gtk-version=3
+```
+
+路径需替换成目标安装位置；应用已经运行时，二次启动可能只将请求转交旧进程，不会切换其已加载模块。此处不要求关闭应用安全沙箱。
+
+`SPINEL_IME_GTK3_DIRECT_KEYS=1` 是显式的实验性 Electron 兼容模式：普通英文、修饰键和非组合态编辑键直接交给应用，避免 XIM 回送与 Chromium 已处理的事件交错。它通过独立服务的会话 D-Bus 状态与偏好接口处理语言模式及 Shift 切换，**要求保持控制接口启用，不能搭配 `--no-control`**。状态查询发生在焦点及模式切换时，不按每个英文字母查询；查询不会自动启动服务。不要对普通 GTK3 应用或整场会话全局设置这个变量，普通 GTK3 的标准传输也有独立回归。
+
+两条 Electron 路径均覆盖完整 `shurufa`、连续 100/600 词、紧接退格、快速中英切换、Shift 切换与偏好、英文选区替换、十次焦点变化及密码直通。XIM 路径不学习文字；服务中断恢复、跨应用模式一致性与真实 Codex 日用体验仍待继续验收。
 
 ## 附加测试选项
 
@@ -75,7 +110,7 @@ cmake -S . -B build-tests \
   -DSPINEL_IME_TEST_QT6=ON -DSPINEL_IME_BUILD_XIM=ON
 ```
 
-附加测试要求相应 GTK/Qt 开发包；Xlib 探针还需要 X11 开发库及可用的 XWayland。Electron 回归通过 `SPINEL_IME_ELECTRON_PROBE` 接收测试启动器，完整词库压力回归通过 `SPINEL_IME_TEST_DICTIONARY` 指定外部编译词库。所有输入注入测试运行在私有 headless labwc，会话 D-Bus、配置和运行目录独立于用户实际桌面。
+附加测试要求相应 GTK/Qt 开发包；Xlib 探针还需要 X11 开发库及可用的 XWayland。Electron 回归通过 `SPINEL_IME_ELECTRON_PROBE` 接收 Wayland 测试启动器，`SPINEL_IME_ELECTRON_X11_PROBE` 接收 X11 启动器（同时启用 XIM 与 GTK3 测试），完整词库压力回归通过 `SPINEL_IME_TEST_DICTIONARY` 指定外部编译词库。所有输入注入测试运行在私有 headless labwc，会话 D-Bus、配置和运行目录独立于用户实际桌面。
 
 ## SpinelOS 集成边界
 
