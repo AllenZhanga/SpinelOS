@@ -86,6 +86,22 @@ void test_system_control_configs() {
     raddon_buf << raddon_ifs.rdbuf();
     EXPECT(raddon_buf.str().find("SwitchInputMethodBehavior=Commit raw input") != std::string::npos);
 
+    auto read_classicui = []() {
+        std::ifstream ifs(fs::path(home_dir()) / ".config/fcitx5/conf/classicui.conf");
+        std::ostringstream buf;
+        buf << ifs.rdbuf();
+        return buf.str();
+    };
+    const std::string cui_light = read_classicui();
+    EXPECT(cui_light.find("Theme=SpinelLight\n") != std::string::npos);
+    EXPECT(cui_light.find("DarkTheme=SpinelDark\n") != std::string::npos);
+    EXPECT(cui_light.find("UseDarkTheme=False\n") != std::string::npos);
+    sync_fcitx5_theme(false);
+    const std::string cui_dark = read_classicui();
+    EXPECT(cui_dark.find("Theme=SpinelDark\n") != std::string::npos);
+    EXPECT(cui_dark.find("DarkTheme=SpinelDark\n") != std::string::npos);
+    EXPECT(cui_dark.find("UseDarkTheme=False\n") != std::string::npos);
+
     EXPECT(fs::exists(fs::path(home_dir()) / ".config/electron-flags.conf"));
     EXPECT(fs::exists(fs::path(home_dir()) / ".config/code-flags.conf"));
 

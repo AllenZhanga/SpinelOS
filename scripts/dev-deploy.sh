@@ -353,7 +353,12 @@ if command -v wl-clip-persist >/dev/null 2>&1; then
 fi
 
 if command -v fcitx5 >/dev/null 2>&1; then
-  sleep 0.4
+  for _ in $(seq 1 30); do
+    if command -v gdbus >/dev/null 2>&1 && gdbus call --session --dest org.spinelos.shell --object-path /org/spinelos/shell --method org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.1
+  done
   launch_bg sh -c 'exec fcitx5 >/tmp/spinel-fcitx5.log 2>&1'
 fi
 echo "Done! spinel-shell restarted on ${WAYLAND_DISPLAY}."

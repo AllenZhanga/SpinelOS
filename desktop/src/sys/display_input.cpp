@@ -118,7 +118,9 @@ void write_fcitx5_classicui(bool is_light, bool force_overwrite) {
             << "WheelForPaging=True\n"
             << "PreferTextIcon=False\n"
             << "Font=\"Noto Sans CJK SC 12\"\n"
-            << "Theme=" << theme_name << "\n";
+            << "Theme=" << theme_name << "\n"
+            << "DarkTheme=SpinelDark\n"
+            << "UseDarkTheme=False\n";
         write_text_file(cui.string(), out.str());
         return;
     }
@@ -127,6 +129,8 @@ void write_fcitx5_classicui(bool is_light, bool force_overwrite) {
     std::ostringstream out;
     std::string line;
     bool replaced_theme = false;
+    bool replaced_dark_theme = false;
+    bool replaced_use_dark = false;
     bool replaced_font = false;
     bool has_frac = false;
     bool has_wheel = false;
@@ -134,6 +138,12 @@ void write_fcitx5_classicui(bool is_light, bool force_overwrite) {
         if (line.rfind("Theme=", 0) == 0) {
             out << "Theme=" << theme_name << "\n";
             replaced_theme = true;
+        } else if (line.rfind("DarkTheme=", 0) == 0) {
+            out << "DarkTheme=SpinelDark\n";
+            replaced_dark_theme = true;
+        } else if (line.rfind("UseDarkTheme=", 0) == 0) {
+            out << "UseDarkTheme=False\n";
+            replaced_use_dark = true;
         } else if (line == "Font=\"Noto Sans CJK SC 11\"") {
             out << "Font=\"Noto Sans CJK SC 12\"\n";
             replaced_font = true;
@@ -145,12 +155,38 @@ void write_fcitx5_classicui(bool is_light, bool force_overwrite) {
     }
     ifs.close();
     if (!replaced_theme) out << "Theme=" << theme_name << "\n";
+    if (!replaced_dark_theme) out << "DarkTheme=SpinelDark\n";
+    if (!replaced_use_dark) out << "UseDarkTheme=False\n";
     if (!replaced_font && out.str().find("Font=") == std::string::npos) {
         out << "Font=\"Noto Sans CJK SC 12\"\n";
     }
     if (!has_frac) out << "EnableFractionalScale=True\n";
     if (!has_wheel) out << "WheelForPaging=True\n";
     write_text_file(cui.string(), out.str());
+}
+
+void reload_fcitx5_classicui_and_config() {
+    std::string pg_out;
+    int pg_rc = 1;
+    if (!run_argv_capture({"pgrep", "-x", "fcitx5"}, pg_out, pg_rc) || pg_rc != 0) {
+        return;
+    }
+    bool reloaded = false;
+    g_autoptr(GDBusConnection) bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr);
+    if (bus) {
+        g_autoptr(GVariant) r1 = g_dbus_connection_call_sync(
+            bus, "org.fcitx.Fcitx5", "/controller", "org.fcitx.Fcitx.Controller1",
+            "ReloadAddonConfig", g_variant_new("(s)", "classicui"), nullptr,
+            G_DBUS_CALL_FLAGS_NO_AUTO_START, 500, nullptr, nullptr);
+        g_autoptr(GVariant) r2 = g_dbus_connection_call_sync(
+            bus, "org.fcitx.Fcitx5", "/controller", "org.fcitx.Fcitx.Controller1",
+            "ReloadConfig", nullptr, nullptr,
+            G_DBUS_CALL_FLAGS_NO_AUTO_START, 500, nullptr, nullptr);
+        reloaded = (r1 != nullptr && r2 != nullptr);
+    }
+    if (!reloaded && has_executable("fcitx5-remote")) {
+        spawn_argv_detached({"fcitx5-remote", "-r"});
+    }
 }
 
 void write_fcitx5_global_config() {
@@ -443,21 +479,12 @@ void ensure_fcitx5_defaults(bool is_light) {
         write_fcitx5_profile(default_ime_engine());
     }
     write_fcitx5_classicui(is_light, !fs::exists(fdir / "conf/classicui.conf", ec));
-
-    if (has_executable("fcitx5-remote")) {
-        std::string pg_out;
-        int pg_rc = 1;
-        if (run_argv_capture({"pgrep", "-x", "fcitx5"}, pg_out, pg_rc) && pg_rc == 0) {
-            spawn_argv_detached({"fcitx5-remote", "-r"});
-        }
-    }
+    reload_fcitx5_classicui_and_config();
 }
 
 void sync_fcitx5_theme(bool is_light) {
     write_fcitx5_classicui(is_light, false);
-    if (has_executable("fcitx5-remote")) {
-        spawn_argv_detached({"fcitx5-remote", "-r"});
-    }
+    reload_fcitx5_classicui_and_config();
 }
 
 void sync_terminal_theme(bool is_light) {
@@ -647,6 +674,7 @@ void restart_fcitx5_daemon(AppState *state) {
     stop_fcitx5_sync();
     write_fcitx5_global_config();
     write_fcitx5_rime_addon_conf();
+    write_fcitx5_classicui(get_active_theme().is_light, false);
     ImePrefs prefs = load_ime_prefs();
     std::error_code ec;
     bool has_ice = fs::exists(fs::path(home_dir()) / ".local/share/fcitx5/rime/rime_ice.schema.yaml", ec);
