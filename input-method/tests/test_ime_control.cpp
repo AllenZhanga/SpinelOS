@@ -28,11 +28,11 @@ void reject(GDBusConnection *bus, GVariantBuilder &builder) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 5) return 2;
+    if (argc != 4 && argc != 5) return 2;
     try {
         const char *runtime = std::getenv("XDG_RUNTIME_DIR"), *config = std::getenv("XDG_CONFIG_HOME");
         require(runtime && config, "isolated input test directories are missing");
-        const auto path = std::filesystem::path(config) / "spinelos/native-ime.conf";
+        const auto path = std::filesystem::path(config) / "spinel-ime/config.conf";
         const auto personal = (std::filesystem::path(runtime) / "control-personal.log").string();
         const auto socket = (std::filesystem::path(runtime) / "control-gtk.sock").string();
         absent();
@@ -40,9 +40,23 @@ int main(int argc, char **argv) {
         auto state = query_native_input();
         require(state.present && state.running && state.chinese && state.dictionary_entries > 0, "native status is incomplete");
         require(!std::filesystem::exists(path), "status query unexpectedly wrote preferences");
-        Child system_probe; system_probe.start_args({argv[4], "--suite", "sys-native-ime"});
-        const auto system_status = system_probe.stop(0);
-        require(WIFEXITED(system_status) && WEXITSTATUS(system_status) == 0, "shell input controls failed against the native service");
+        const char *tool = std::getenv("SPINEL_IME_TEST_CONTROL_TOOL");
+        require(tool, "standalone control tool is missing");
+        auto cli = [&](std::vector<std::string> arguments, int expected = 0) {
+            arguments.insert(arguments.begin(), tool);
+            Child process; process.start_args(arguments);
+            const auto status = process.stop(0);
+            require(WIFEXITED(status) && WEXITSTATUS(status) == expected, "standalone control command failed");
+        };
+        cli({"status"}); cli({"english"}); require(!query_native_input().chinese, "CLI did not select English");
+        cli({"toggle"}); require(query_native_input().chinese, "CLI did not switch back to Chinese");
+        cli({"set", "page-size", "5"}); require(query_native_input().preferences.page_size == 5, "CLI did not set candidate count");
+        cli({"set", "page-size", "10"}, 2); require(query_native_input().preferences.page_size == 5, "invalid CLI arguments changed settings");
+        if (argc == 5) {
+            Child system_probe; system_probe.start_args({argv[4], "--suite", "sys-native-ime"});
+            const auto system_status = system_probe.stop(0);
+            require(WIFEXITED(system_status) && WEXITSTATUS(system_status) == 0, "shell input controls failed against the native service");
+        }
         g_autoptr(GDBusConnection) bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr);
         require(bus, "cannot connect input control client");
         int signals = 0;
@@ -104,6 +118,7 @@ int main(int argc, char **argv) {
         auto stopped = service.stop();
         require(WIFEXITED(stopped) && WEXITSTATUS(stopped) == 0, "input service did not stop cleanly");
         absent();
+        cli({"status"}, 1);
         service.start(argv[1], argv[2], personal);
         require(query_native_input().preferences == expected, "preferences did not survive service restart");
         struct stat info{}; require(stat(path.c_str(), &info) == 0 && !(info.st_mode & 0077), "input preferences are not private");

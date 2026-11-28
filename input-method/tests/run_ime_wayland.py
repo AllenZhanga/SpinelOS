@@ -18,6 +18,10 @@ def main():
     parser.add_argument("--dictionary")
     parser.add_argument("--probe")
     parser.add_argument("--system-probe")
+    parser.add_argument("--editor-xim", action="store_true")
+    parser.add_argument("--gtk3-module")
+    parser.add_argument("--gtk3-xim-module")
+    parser.add_argument("--control-tool")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="spinel-ime-wayland-") as temporary:
         root = Path(temporary)
@@ -40,6 +44,8 @@ def main():
             arguments.append(str(Path(args.probe).resolve()))
         if args.system_probe:
             arguments.append(str(Path(args.system_probe).resolve()))
+        if args.editor_xim:
+            arguments.append("xim")
         command = shlex.join(arguments)
         runner.write_text("#!/bin/sh\n" + command + "\nresult=$?\nprintf '%s' \"$result\" > " + shlex.quote(str(status)) + "\nexit \"$result\"\n")
         runner.chmod(0o700)
@@ -60,6 +66,19 @@ def main():
                             "WLR_BACKENDS": "headless", "WLR_RENDERER": "pixman", "GSETTINGS_BACKEND": "memory",
                             "GTK_IM_MODULE": "wayland", "GDK_BACKEND": "wayland", "GSK_RENDERER": "cairo",
                             "NO_AT_BRIDGE": "1", "GTK_A11Y": "test", "GDK_DEBUG": "no-portals"})
+        environment["GIO_USE_VFS"] = "local"
+        if args.control_tool:
+            environment["SPINEL_IME_TEST_CONTROL_TOOL"] = str(Path(args.control_tool).resolve())
+        if args.gtk3_module:
+            if not args.gtk3_xim_module:
+                raise RuntimeError("the GTK3 adapter test requires the system XIM transport")
+            cache = root / "gtk3-immodules.cache"
+            # Test-only module registry: no writes to GTK's system module cache.
+            def quoted(path):
+                return '"' + str(Path(path).resolve()).replace('\\', '\\\\').replace('"', '\\"') + '"'
+            cache.write_text(quoted(args.gtk3_module) + '\n"spinel" "Spinel Input Method" "spinel-ime" "" "zh"\n\n' +
+                             quoted(args.gtk3_xim_module) + '\n"xim" "X Input Method" "gtk30" "" "ko:ja:th:zh"\n')
+            environment["GTK_IM_MODULE_FILE"] = str(cache)
         environment.pop("WAYLAND_DISPLAY", None)
         environment.pop("DISPLAY", None)
         bus = shutil.which("dbus-run-session")

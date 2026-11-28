@@ -235,6 +235,9 @@ int main(int argc,char **argv) {
     if (argc!=3) { std::cerr << "Usage: spinel-ime-wayland-tests SERVICE BINARY_DICTIONARY\n";return 2; }
     try {
         const char *runtime=std::getenv("XDG_RUNTIME_DIR");require(runtime,"test runtime is missing");
+        Child check; check.start_args({argv[1], "--check-environment"});
+        const auto checked = check.stop(0);
+        require(WIFEXITED(checked) && WEXITSTATUS(checked) == 0, "environment inspection rejected the compatible private session");
         const auto personal=(std::filesystem::path(runtime)/"ime-personal.log").string();
         Child service;service.start(argv[1],argv[2],personal);
         Injector injector;injector.initialize();

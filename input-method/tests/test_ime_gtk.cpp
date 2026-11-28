@@ -3,13 +3,32 @@
 
 using namespace spinel::ime::testing;
 
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define SPINEL_IME_ASAN_TEST 1
+#endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) || defined(SPINEL_IME_ASAN_TEST)
+// Sanitizer instrumentation adds substantial cost to 9,600 synchronous XIM
+// key events. Keep the same workload and assertions with a larger test budget.
+constexpr auto burst_timeout = std::chrono::seconds(25);
+#else
+constexpr auto burst_timeout = std::chrono::seconds(10);
+#endif
+
 int main(int argc, char **argv) {
-    if (argc != 4) return 2;
+    if (argc != 4 && (argc != 5 || std::string_view(argv[4]) != "xim")) return 2;
     try {
         const char *runtime = std::getenv("XDG_RUNTIME_DIR"); require(runtime, "test runtime is missing");
+        const bool xim = argc == 5;
+        if (xim) {
+            require(std::string_view(runtime).starts_with("/tmp/spinel-ime-wayland-") && std::getenv("DISPLAY"), "private XWayland display is missing");
+            setenv("GDK_BACKEND", "x11", 1); setenv("GTK_IM_MODULE", "spinel", 1);
+            setenv("XMODIFIERS", "@im=spinel", 1); setenv("SPINEL_IME_TEST_XIM", "1", 1);
+        }
         const std::string socket = std::string(runtime) + "/gtk-control.sock";
         const std::string personal = std::string(runtime) + "/gtk-personal.log";
-        Child service; service.start(argv[1], argv[2], personal);
+        Child service; service.start(argv[1], argv[2], personal, true, true, xim);
         Injector injector; injector.initialize();
         Child application; application.start_args({argv[3], "--socket", socket});
         expect(injector, socket, "ready", "1", "editor input field did not become active");
@@ -38,7 +57,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 600; ++i) { injector.type("shurufa"); injector.tap(KEY_SPACE); large += "输入法"; }
         injector.tap(KEY_BACKSPACE); injector.type("shurufa"); injector.tap(KEY_SPACE);
         large.resize(large.size() - std::string("法").size()); large += "输入法";
-        expect(injector, socket, "text", large, "editor multi-frame burst or subsequent editing lost text", std::chrono::seconds(10));
+        expect(injector, socket, "text", large, "editor multi-frame burst or subsequent editing lost text", burst_timeout);
         std::cout << "PASS native editor burst beyond the protocol context limit and immediate editing\n";
 
         request(socket, "clear"); pump(injector, 30);
@@ -101,14 +120,26 @@ int main(int argc, char **argv) {
         }
         std::cout << "PASS native editor 10 consecutive composition focus changes\n";
 
+        if (xim) { injector.type("shu"); expect(injector, socket, "preedit", "shu", "XIM composition failed before changing field purpose"); }
         request(socket, "password"); pump(injector, 30); injector.type("mimaceshi");
         expect(injector, socket, "text", "mimaceshi", "editor password field did not receive raw text");
         require(request(socket, "preedit").empty(), "editor password field has a composition");
         std::cout << "PASS native editor password input\n";
+        if (xim) {
+            request(socket, "normal"); pump(injector, 30); injector.type("shurufa"); injector.tap(KEY_SPACE);
+            expect(injector, socket, "text", "输入法", "XIM input did not recover after leaving a password field");
+        }
         request(socket, "quit");
         const auto application_status = application.stop(0), service_status = service.stop();
         require(WIFEXITED(application_status) && WEXITSTATUS(application_status) == 0, "editor probe did not exit cleanly");
         require(WIFEXITED(service_status) && WEXITSTATUS(service_status) == 0, "input service did not exit cleanly");
+        if (xim) {
+            spinel::ime::UserDictionary learned;
+            require(learned.open(personal).ok && learned.lookup("shurufa").empty() && learned.lookup("mimaceshi").empty(),
+                    "XIM editor input unexpectedly learned converted or password text");
+            std::cout << "XIM native editor input integration tests passed\n";
+            return 0;
+        }
         spinel::ime::UserDictionary learned;
         require(learned.open(personal).ok, "cannot reopen GTK learning log");
         const auto words = learned.lookup("shurufa");

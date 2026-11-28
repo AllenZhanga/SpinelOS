@@ -26,7 +26,7 @@ Spinel 输入法将自行实现输入服务、拼音转换、候选排序、编�
 ## 模块组织
 
 ```text
-desktop/src/ime/
+input-method/src/ime/
   dictionary.*       文本导入、校验与查询索引
   decoder.*          词图搜索与候选排序
   session.*          组合文本、光标、候选和提交状态
@@ -121,7 +121,7 @@ M2 以约 54 万词条作为固定内存基线，初始预算为服务加载峰�
 | M2 数据与学习 | 二进制索引、只读映射、学习记录、数据恢复、分段选词 | 损坏数据、更新中断、学习撤销和并发查询回归通过 | 已完成 |
 | M3 原生 Wayland | 输入服务、键盘路由、候选窗、顶栏与设置接入 | 嵌套合成器连续输入、焦点切换和崩溃恢复通过 | 开发中，候选窗、GTK4、顶栏与设置控制已验证 |
 | M4 应用兼容 | GTK/Qt 模块、XIM、容器接入 | 首批应用矩阵逐项验收 | 开发中，GTK3/4、Qt6 自研适配、Electron、实际 Spinel 终端及 Xlib/XIM 探针已回归 |
-| M5 日用与交付 | 首选质量、性能优化、生产切换与发布 | 固定语料评测、长时输入、六处部署一致性及回滚演练通过 | 待开发 |
+| M5 日用与交付 | 首选质量、性能优化、独立安装、生产切换与发布 | 固定语料评测、独立构建安装、长时输入、六处部署一致性及回滚演练通过 | 开发中，独立软件交付与本机日用验收并行推进 |
 
 ## M1 开发记录（2026-11-28）
 
@@ -222,7 +222,7 @@ M2 仍为构建目录内的核心与工具交付。生产桌面输入服务、�
 可使用调用方提供的 Electron 运行时复现：
 
 ```bash
-python3 desktop/tests/prepare_ime_electron.py \
+python3 input-method/tests/prepare_ime_electron.py \
   --executable /path/to/electron --output build/ime-electron-runtime
 cmake -S desktop -B build/linux-amd64 -DCMAKE_BUILD_TYPE=Release \
   -DSPINEL_IME_ELECTRON_PROBE="$PWD/build/ime-electron-runtime/run-probe"
@@ -294,7 +294,27 @@ Qt6 原生适配测试发现，正常字段之间切换后再修改密码提示�
 
 最终全目标宿主机构建与 16 个 CTest 套件通过，日志为 `build/ime-xim-reviewed-{build,test}.log`；sanitizer 专项日志为 `build/ime-xim-latest-asan-test.log`。首次使用私有 `/tmp` 的全量运行中 Qt 探针曾启动超时，单独运行及最终全量重跑均通过，尚未确定该次超时原因，不将重跑通过描述为修复。
 
-实际 GTK3 X11、Qt XCB、服务失联恢复和真实 Codex 验收尚未完成；上述探针不代替这些应用的兼容性结论。
+Qt XCB、服务失联恢复和真实 Codex 验收尚未完成；上述探针不代替这些应用的兼容性结论。后续 GTK3 X11 验证见下节。
+
+### M5 独立软件与运行环境（2026-11-28）
+
+按用户确认的方向，将源码、协议、测试和打包规则迁入自包含的 `input-method/`。它可以单独复制或从源码包解出构建；桌面工程通过子项目接入，只链接控制客户端。基础服务要求 Linux、Wayland、xkbcommon、GLib/GIO、Cairo/Pango、Fontconfig 和中文字体，不要求 SpinelOS、Spinel Shell、WebKit、VTE、GTK、Qt、Fcitx 或 Rime。Qt/GTK 适配独立为可选构建项。
+
+新增 [独立安装说明](../input-method/README.md) 和 [运行环境与兼容范围](../input-method/docs/RUNTIME.md)。当前运行后端要求可访问的 input-method-v2、virtual-keyboard-v1、wl_compositor、wl_shm 和版本至少为 5 的 wl_seat；不按发行版或桌面品牌放行。主要验证环境仍为 labwc 0.20.3，GNOME、KDE、纯 X11 和其他架构不宣称已支持。
+
+新增 `spinel-ime --check-environment`，通过有 2 秒期限的 registry 检查报告接口及最低版本，不注册输入法、不抓键盘。它不验证授权、其他后端占用或应用适配。新增版本查询和独立控制工具 `spinel-ime-ctl`，提供状态、中英文及候选偏好控制。默认配置迁到输入法自己的 `$XDG_CONFIG_HOME/spinel-ime/config.conf`；词库优先查找用户数据目录，再查安装前缀，支持显式路径，不依赖仓库或 SpinelOS 配置目录。通过 `--no-control` 可关闭会话 D-Bus 控制。
+
+GNUInstallDirs 安装规则、安装清单卸载、CPack 源码与二进制 tar 包、Arch 本地打包工具已加入独立工程。Arch 配方按实际源码包生成 SHA-256，不自动安装依赖或切换现有输入法。软件包不捆绑尚未完成授权整理的第三方词库，协议声明保留原始版权。集成构建默认关闭输入法安装；本轮核对的系统包、ISO、安装器、热部署、OTA、设备更新六条生产路径没有切换到新后端。
+
+新增独立安装回归，验证三个命令可执行、文档与许可安装、默认安装词库解析、用户词库优先及卸载保留外部数据。源码包另在仓库外解包、构建、安装到含空格的前缀；检查服务没有 GTK/Qt/WebKit/VTE 动态依赖，使用安装前缀的自编测试词库在私有 headless labwc 中以 `--no-control` 启动成功，再卸载。没有借用 Spinel 桌面或真实会话 D-Bus。
+
+真实 GTK3 X11 回归暴露并修复窗口路由、预编辑反馈与同步回调问题：GTK 将顶层按键交给子窗口 IC；预编辑需要逐字符反馈；GTK 在预编辑回调内同步更新 IC，直接跟随按键 ACK 会让嵌套请求误读协议。服务通过客户端同步屏障完成回调后再释放按键等待，重复按键释放不再重发预编辑；候选窗光标更新只重新定位，避免重绘相同内容。
+
+GTK3 自带 XIM 接入没有可靠处理密码用途，新增轻量 GTK3 适配：正常字段使用系统原生 XIM/Wayland 传输，密码、PIN、数字、邮件等用途切换到简单键盘上下文，并销毁 XIC，避免残留 Xlib 过滤器吞键。光标位置合并后在回调之外发送，结束组合使用 PREEDIT_DONE，避免重置后重复空 DRAW。转换和候选始终来自独立自研服务。覆盖完整预编辑、连续 100/600 词、退格与混输、10 次字段切换、组合过程中进入密码字段、原文输入及恢复中文，并核对 XIM 不学习文字。
+
+宿主机全目标构建与 18 个 CTest 套件通过，独立工程 8 个套件通过。转换核心、XIM 协议、服务、驱动与 CLI 通过 ASan/UBSan；GTK3 GUI 检查仅排除 Fontconfig 全局缓存及 GTK 3.24.52 自带 im-xim 的预编辑数组退出残留（本用例 3 个上下文共 252 字节），规则见 `input-method/tests/gtk3-platform.lsan`，不用于服务或驱动。GTK3 的 sanitizer 600 词用例使用 25 秒预算，Release 保留 10 秒。并行编译 Arch 包时曾因 CPU 竞争超出该 Release 门槛，停止并行编译后全量回归通过；这不代表高负载延迟已验收。headless 应用回归使用 CTest 资源锁，避免彼此争用测试资源。
+
+用户已确认独立试用窗口「基本正常」。当前真实 Codex 进程经只读检查，位于本机 Ubuntu 24.04.5 应用环境，使用 X11；它不是已经回归的 Wayland 测试编辑器。后续优先验证这条实际应用链路，再处理本机启用、退出、恢复原后端与日用交付。
 
 转换核心测试使用自有的小型词库，覆盖整句组词、隔音符、末音节补全、同音候选、排序去重、无匹配输入和无效词库。会话测试覆盖输入、删除、光标、翻页、选择、提交、取消和焦点结束。
 

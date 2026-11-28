@@ -43,7 +43,11 @@ struct Probe {
     }
     std::string command(const std::string &name) {
         auto *entry = fields[active].entry;
-        if (name == "ready") return window && gtk_window_is_active(GTK_WINDOW(window)) && gtk_window_get_focus(GTK_WINDOW(window)) ? "1" : "0";
+        if (name == "ready") {
+            auto *focus = window ? gtk_window_get_focus(GTK_WINDOW(window)) : nullptr;
+            return focus && gtk_window_is_active(GTK_WINDOW(window)) &&
+                (focus == entry || gtk_widget_is_ancestor(focus, entry)) ? "1" : "0";
+        }
         if (name == "toolkit") return GTK_MAJOR_VERSION >= 4 ? "GTK4" : "GTK3";
         if (name == "text") return text(entry);
         if (name == "text1") return text(fields[0].entry);

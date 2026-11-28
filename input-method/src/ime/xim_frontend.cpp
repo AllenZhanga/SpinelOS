@@ -37,12 +37,13 @@ struct Context {
     Session session;
     Values values;
     std::map<std::uint8_t, bool> down;
-    bool focused = false, started = false, starting = false, pending_sync = false;
+    bool focused = false, started = false, starting = false, pending_sync = false, key_barrier = false;
     std::size_t waiting_client = 0;
     bool shift_tap = false, last_digit = false, single_quote = false, double_quote = false;
     std::uint32_t shift_time = 0;
     std::size_t preedit_length = 0;
     std::size_t preedit_limit = max_text_bytes;
+    std::uint64_t preedit_revision = 0, callback_epoch = 0;
     std::uint32_t debug_flags = 0;
     Context(const Dictionary &dictionary, Preferences preferences, bool chinese) : decoder(dictionary), session(decoder, preferences.page_size) { session.set_chinese(chinese); }
 };
@@ -143,6 +144,7 @@ struct XimFrontend::Impl {
     }
     void send(Client &client, std::uint8_t opcode, const Writer &body) {
         const auto packet = body.packet(opcode);
+        if (g_strcmp0(g_getenv("SPINEL_IME_TRACE_XIM"), "1") == 0) std::cerr << "XIM send=" << static_cast<unsigned>(opcode) << " bytes=" << packet.size() << '\n';
         for (std::size_t at = 0; at < packet.size(); at += 20) {
             xcb_client_message_event_t event{};
             event.response_type = XCB_CLIENT_MESSAGE; event.format = 8; event.window = client.window;
@@ -153,6 +155,14 @@ struct XimFrontend::Impl {
         xcb_flush(connection);
     }
     void sync_reply(Client &client, std::uint16_t id) { auto output = response(client, id); send(client, 62, output); }
+    void finish_key(Client &client, std::uint16_t id, Context &context) {
+        if (!context.pending_sync || context.starting || context.key_barrier) return;
+        // A callback may issue a nested synchronous IC request. Wait until
+        // the callback stream has reached the client before releasing its
+        // original key wait, so the nested IC reply stays ahead of key ACKs.
+        context.key_barrier = true; ++context.waiting_client;
+        auto output = response(client, id); send(client, 61, output);
+    }
     void error(Client &client, std::uint16_t id, std::uint16_t code) {
         auto output = response(client); output.u16(id); output.u16(client.opened ? (id ? 3 : 1) : 0);
         output.u16(code); output.u16(0); output.u16(0); send(client, 20, output);
@@ -162,20 +172,33 @@ struct XimFrontend::Impl {
         auto text = context.session.preedit();
         const bool composing = !text.empty();
         if (!text.empty() && !context.started) {
-            if (!context.starting) { auto output = response(client, id); send(client, 73, output); context.starting = true; }
+            if (!context.starting) { auto output = response(client, id); send(client, 73, output); context.starting = true; ++context.callback_epoch; }
             return;
         }
         if (!context.started) return;
+        if (!composing) {
+            // PREEDIT_DONE ends and clears the client composition. A redundant
+            // empty DRAW after RESET races toolkits that already cleared it.
+            auto done = response(client, id); send(client, 78, done);
+            context.started = false; context.preedit_length = 0;
+            context.preedit_revision = context.session.revision(); ++context.callback_epoch;
+            return;
+        }
+        if (context.preedit_revision == context.session.revision()) return;
         const auto characters = static_cast<std::size_t>(g_utf8_strlen(text.c_str(), text.size()));
         if (characters > context.preedit_limit) text.resize(g_utf8_offset_to_pointer(text.c_str(), context.preedit_limit) - text.c_str());
         auto output = response(client, id);
         const auto caret = g_utf8_strlen(text.data(), std::min(text.size(), context.session.converted().size() + context.session.cursor()));
-        output.u32(caret); output.u32(0); output.u32(context.preedit_length); output.u32(2);
+        const auto length = static_cast<std::size_t>(g_utf8_strlen(text.c_str(), text.size()));
+        // Include one feedback value per character. GTK3's XIM context reads
+        // this array whenever replacement text is present.
+        output.u32(caret); output.u32(0); output.u32(context.preedit_length); output.u32(text.empty() ? 3 : 0);
         const auto encoded = client.utf8 ? text : compound_text(text);
-        output.u16(encoded.size()); output.string(encoded); output.align(); output.u16(0); output.u16(0);
+        output.u16(encoded.size()); output.string(encoded); output.align(); output.u16(length * 4); output.u16(0);
+        for (std::size_t i = 0; i < length; ++i) output.u32(2); // XIMUnderline
         send(client, 75, output);
+        context.preedit_revision = context.session.revision(); ++context.callback_epoch;
         context.preedit_length = g_utf8_strlen(text.c_str(), text.size());
-        if (!composing) { auto done = response(client, id); send(client, 78, done); context.started = false; }
     }
     void commit(Client &client, std::uint16_t id, Context &context, std::string_view text, bool synchronous) {
         while (!text.empty()) {
@@ -204,7 +227,7 @@ struct XimFrontend::Impl {
         if (found != clients.end()) { xcb_destroy_window(connection, communication); clients.erase(found); }
     }
     void hide_popup() { if (popup && popup_visible) xcb_unmap_window(connection, popup); popup_visible = false; popup_owner.reset(); xcb_flush(connection); }
-    void draw_popup(bool force = false);
+    void draw_popup(bool force = false, bool reposition = false);
     void forward(Client &client, Reader &input, std::span<const std::uint8_t> body);
     void packet(Client &client, std::span<const std::uint8_t> bytes);
     void event(xcb_generic_event_t *event);
@@ -308,6 +331,11 @@ void XimFrontend::Impl::packet(Client &client, std::span<const std::uint8_t> byt
         input.finish(); Writer output(*client.order); output.u16(major); output.u16(0); send(client, 2, output); client.connected = true; return;
     }
     if (!client.connected) throw ProtocolError("XIM connection is not established");
+    if (opcode == 20) {
+        input.u16(); input.u16(); const auto flags = input.u16(), code = input.u16();
+        if (g_strcmp0(g_getenv("SPINEL_IME_TRACE_XIM"), "1") == 0) std::cerr << "XIM client-error flags=" << flags << " code=" << code << '\n';
+        return;
+    }
     if (opcode == 3) { Writer output(*client.order); send(client, 4, output); client.connected = false; return; }
     if (opcode == 30) {
         if (client.opened) throw ProtocolError("XIM is already open");
@@ -370,9 +398,12 @@ void XimFrontend::Impl::packet(Client &client, std::span<const std::uint8_t> byt
     if (opcode == 54) {
         const auto size = input.u16(); input.skip(2);
         auto next = values(context.values, input.bytes(size), *client.order);
-        if (context.values.enabled && !next.enabled) cancel(client, id, context);
+        const bool disabled = context.values.enabled && !next.enabled;
+        if (disabled) cancel(client, id, context, false);
         context.values = std::move(next);
-        auto output = response(client, id); send(client, 55, output); draw_popup(true); return;
+        auto output = response(client, id); send(client, 55, output);
+        if (disabled) preedit(client, id, context);
+        draw_popup(false, true); return;
     }
     if (opcode == 56) {
         Reader requested(input.bytes(input.u16()), *client.order); Writer values(*client.order);
@@ -399,14 +430,20 @@ void XimFrontend::Impl::packet(Client &client, std::span<const std::uint8_t> byt
         forward(client, input, bytes.subspan(4)); return;
     }
     if (opcode == 61) { sync_reply(client, id); return; }
-    if (opcode == 62) { if (!context.waiting_client) throw ProtocolError("unexpected XIM acknowledgment"); --context.waiting_client; }
+    if (opcode == 62) {
+        if (!context.waiting_client) throw ProtocolError("unexpected XIM acknowledgment");
+        --context.waiting_client;
+        if (!context.waiting_client && context.key_barrier) {
+            context.key_barrier = false; context.pending_sync = false; sync_reply(client, id);
+        }
+    }
     else if (opcode == 74) {
         if (!context.starting) throw ProtocolError("unexpected XIM preedit acknowledgment");
         const auto maximum = static_cast<std::int32_t>(input.u32());
         if (maximum < -1) throw ProtocolError("invalid XIM preedit capacity");
         context.preedit_limit = maximum < 0 ? max_text_bytes : std::min<std::size_t>(maximum, max_text_bytes);
         context.starting = false; context.started = true; preedit(client, id, context);
-        if (context.pending_sync) { context.pending_sync = false; sync_reply(client, id); }
+        finish_key(client, id, context);
     } else if (opcode == 64) {
         const auto raw = context.session.raw_input(); cancel(client, id, context, false);
         const auto encoded = client.utf8 ? raw : compound_text(raw);
@@ -534,7 +571,9 @@ void XimFrontend::Impl::forward(Client &client, Reader &input, std::span<const s
     const auto type = event.u8() & 0x7f; const auto code = event.u8(); event.u16(); const auto time = event.u32();
     event.u32(); const auto target = event.u32(); event.skip(12); const auto state = event.u16(); event.skip(2);
     if ((type != XCB_KEY_PRESS && type != XCB_KEY_RELEASE) || code < xkb_keymap_min_keycode(keymap) || code > xkb_keymap_max_keycode(keymap)) throw ProtocolError("invalid XIM key event");
-    const bool active = client.conversion && context.focused && focused == std::pair{client.communication,id} && target == context.values.focus && context.values.enabled;
+    // XIM routes by the focused IC, not the event's window. GTK3 filters a
+    // toplevel XKeyEvent through an IC attached to the entry's child window.
+    const bool active = client.conversion && context.focused && focused == std::pair{client.communication,id} && context.values.enabled;
     const std::uint32_t debug_flags = context.focused | ((focused == std::pair{client.communication,id}) << 1) |
         ((target == context.values.focus) << 2) | (context.values.enabled << 3) | (client.conversion << 4) | (context.session.chinese() << 5) | ((state & 255) << 8);
     if (debug_flags != context.debug_flags && g_strcmp0(g_getenv("SPINEL_IME_TRACE_XIM"), "1") == 0)
@@ -606,6 +645,8 @@ void XimFrontend::Impl::forward(Client &client, Reader &input, std::span<const s
         else if (!consumed && character >= 0x20) context.last_digit = character >= '0' && character <= '9';
         else if (symbol == XKB_KEY_BackSpace || symbol == XKB_KEY_Delete) context.last_digit = false;
     }
+    const auto callback_epoch = context.callback_epoch;
+    context.pending_sync = flags & 1;
     preedit(client, id, context);
     commit(client, id, context, result.committed, !(flags & 1));
     if (!consumed) {
@@ -613,17 +654,17 @@ void XimFrontend::Impl::forward(Client &client, Reader &input, std::span<const s
         if (!(flags & 1)) ++context.waiting_client;
         send(client, 60, output);
     }
-    if (flags & 1) {
-        if (context.starting) context.pending_sync = true;
-        else sync_reply(client, id);
-    }
+    if (context.pending_sync && !context.starting && callback_epoch == context.callback_epoch) {
+        context.pending_sync = false; sync_reply(client, id);
+    } else finish_key(client, id, context);
     draw_popup(); changed();
 }
 
-void XimFrontend::Impl::draw_popup(bool force) {
+void XimFrontend::Impl::draw_popup(bool force, bool reposition) {
     const auto [client, context] = current();
     if (!context || !context->values.enabled || !context->session.composing()) { hide_popup(); return; }
-    if (!force && popup_visible && popup_owner == focused && popup_view.revision == context->session.revision()) return;
+    const bool unchanged = popup_visible && popup_owner == focused && popup_view.revision == context->session.revision();
+    if (!force && !reposition && unchanged) return;
     if (!popup) {
         auto depths = xcb_screen_allowed_depths_iterator(screen);
         std::uint8_t depth = 0;
@@ -648,7 +689,7 @@ void XimFrontend::Impl::draw_popup(bool force) {
     view.previous = context->session.page() > 0;
     view.next = (context->session.page() + 1) * preferences.page_size < context->session.candidates().size();
     CandidateStyle style; style.light = preferences.light; style.max_width = std::min<int>(1100, screen->width_in_pixels - style.shadow * 2);
-    const auto layout = layout_candidates(view, style);
+    const auto layout = unchanged ? popup_layout : layout_candidates(view, style);
     const int x = context->values.spot ? context->values.x : 8, y = context->values.spot ? context->values.y + 4 : 48;
     auto position = owned(xcb_translate_coordinates_reply(connection, xcb_translate_coordinates(connection, context->values.focus, screen->root, x, y), nullptr));
     if (!position) { hide_popup(); return; }
@@ -656,9 +697,11 @@ void XimFrontend::Impl::draw_popup(bool force) {
         static_cast<std::uint32_t>(std::clamp<int>(position->dst_y, 0, std::max(0, screen->height_in_pixels - layout.height))),
         static_cast<std::uint32_t>(layout.width), static_cast<std::uint32_t>(layout.height), XCB_STACK_MODE_ABOVE};
     xcb_configure_window(connection, popup, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT | XCB_CONFIG_WINDOW_STACK_MODE, geometry.data());
-    auto *surface = cairo_xcb_surface_create(connection, popup, visual, layout.width, layout.height);
-    auto *drawing = cairo_create(surface); render_candidates(drawing, view, style, layout);
-    cairo_destroy(drawing); cairo_surface_destroy(surface);
+    if (force || !unchanged) {
+        auto *surface = cairo_xcb_surface_create(connection, popup, visual, layout.width, layout.height);
+        auto *drawing = cairo_create(surface); render_candidates(drawing, view, style, layout);
+        cairo_destroy(drawing); cairo_surface_destroy(surface);
+    }
     const auto sequence = xcb_map_window(connection, popup).sequence;
     if (!popup_visible || popup_owner != focused || popup_view.revision != view.revision) popup_sequence = sequence;
     xcb_flush(connection); popup_visible = true; popup_owner = focused;

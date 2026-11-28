@@ -1,23 +1,29 @@
 #include "wayland_frontend.hpp"
 #include "user_dictionary.hpp"
 #include "preferences.hpp"
+#include "environment.hpp"
 
 #include <charconv>
 #include <cstdlib>
 #include <fcntl.h>
 #include <iostream>
+#include <vector>
 
 int main(int argc, char **argv) {
     spinel::ime::WaylandOptions options;
     std::string dictionary, personal;
     std::string preferences_path;
     bool page_override = false, shift_override = false, theme_override = false;
+    if (argc == 2 && std::string_view(argv[1]) == "--version") { std::cout << "Spinel Input Method " SPINEL_IME_VERSION "\n"; return 0; }
+    if (argc == 2 && std::string_view(argv[1]) == "--check-environment") return spinel::ime::check_environment(std::cout);
     for (int i = 1; i < argc; ++i) {
         const std::string_view option(argv[i]);
         if (option == "--help") {
-            std::cout << "Usage: spinel-ime --dictionary FILE.spindict [--user-dictionary FILE]\n"
+            std::cout << "Usage: spinel-ime [--dictionary FILE.spindict] [--user-dictionary FILE]\n"
                          "                  [--english] [--dark] [--no-learning] [--no-shift-switch] [--page-size 3..9]\n"
                          "                  [--config FILE] [--no-control] [--xim] [--ready-fd FD]\n"
+                         "       spinel-ime --version | --check-environment\n"
+                         "Requires a Linux Wayland compositor with input-method-v2 and virtual-keyboard-v1.\n"
                          "Readiness writes R after input and control registration.\n";
             return 0;
         }
@@ -45,7 +51,22 @@ int main(int argc, char **argv) {
             else options.exit_after_ms = number;
         } else { std::cerr << "Unknown option " << option << '\n'; return 2; }
     }
-    if (dictionary.empty()) { std::cerr << "A compiled dictionary is required\n"; return 2; }
+    if (dictionary.empty()) {
+        std::vector<std::filesystem::path> candidates;
+        const char *data = std::getenv("XDG_DATA_HOME"), *home = std::getenv("HOME");
+        if (data && *data) candidates.emplace_back(std::filesystem::path(data) / "spinel-ime/system.spindict");
+        else if (home && *home) candidates.emplace_back(std::filesystem::path(home) / ".local/share/spinel-ime/system.spindict");
+        std::error_code error;
+        const auto executable = std::filesystem::read_symlink("/proc/self/exe", error);
+        if (!error) candidates.emplace_back(executable.parent_path().parent_path() / "share/spinel-ime/system.spindict");
+        candidates.emplace_back(SPINEL_IME_DATA_DIR "/system.spindict");
+        for (const auto &candidate : candidates) if (std::filesystem::is_regular_file(candidate, error)) { dictionary = candidate.string(); break; }
+        if (dictionary.empty()) {
+            std::cerr << "No dictionary installed. Supply --dictionary FILE.spindict or compile one with spinel-ime-query.\n"
+                         "User data location: $XDG_DATA_HOME/spinel-ime/system.spindict (default ~/.local/share).\n";
+            return 2;
+        }
+    }
     if (options.ready_fd >= 0) {
         const auto flags = fcntl(options.ready_fd, F_GETFL);
         if (flags < 0 || (flags & O_ACCMODE) == O_RDONLY) {
@@ -55,8 +76,8 @@ int main(int argc, char **argv) {
     try {
         if (preferences_path.empty()) {
             const char *config = std::getenv("XDG_CONFIG_HOME"), *home = std::getenv("HOME");
-            if (config && *config) preferences_path = (std::filesystem::path(config) / "spinelos/native-ime.conf").string();
-            else if (home && *home) preferences_path = (std::filesystem::path(home) / ".config/spinelos/native-ime.conf").string();
+            if (config && *config) preferences_path = (std::filesystem::path(config) / "spinel-ime/config.conf").string();
+            else if (home && *home) preferences_path = (std::filesystem::path(home) / ".config/spinel-ime/config.conf").string();
             else { std::cerr << "Cannot resolve input preferences directory\n"; return 1; }
         }
         spinel::ime::Preferences preferences;
