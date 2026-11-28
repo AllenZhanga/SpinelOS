@@ -1005,6 +1005,21 @@
           </div>
         </div>
         <div class="wallpaper-grid" id="theme-grid"></div>
+        <h4>桌面壁纸</h4>
+        <div class="wallpaper-grid" id="builtin-wallpaper-grid">
+          <button type="button" class="wp-card" data-wallpaper="mist" data-cmd="wallpaper:builtin:mist" aria-pressed="false">
+            <img class="wp-swatch wallpaper-image" src="wallpapers/mist.png" alt="雾蓝山湖壁纸预览" loading="lazy" />
+            <span class="theme-card-meta"><strong>雾蓝山湖</strong></span>
+          </button>
+          <button type="button" class="wp-card" data-wallpaper="dunes" data-cmd="wallpaper:builtin:dunes" aria-pressed="false">
+            <img class="wp-swatch wallpaper-image" src="wallpapers/dunes.png" alt="晨光沙丘壁纸预览" loading="lazy" />
+            <span class="theme-card-meta"><strong>晨光沙丘</strong></span>
+          </button>
+          <button type="button" class="wp-card" data-wallpaper="prism" data-cmd="wallpaper:builtin:prism" aria-pressed="false">
+            <img class="wp-swatch wallpaper-image" src="wallpapers/prism.png" alt="流光玻璃壁纸预览" loading="lazy" />
+            <span class="theme-card-meta"><strong>流光玻璃</strong></span>
+          </button>
+        </div>
         <div class="perf-row-list">
           <div class="perf-row">
             <div class="perf-row-info">
@@ -1032,33 +1047,37 @@
 
       <section class="set-section">
         <div class="set-head">
-          <div>
-            <div class="bt-head-left">
-              <h3>中英文输入法</h3>
-              <span id="ime-status-chip" class="status-chip">检测中</span>
-            </div>
-            <p class="muted-hint">仅保留英文与中文拼音双模式，按 Shift 或 Ctrl + Space 流畅切换；顶部状态栏可快速切换中英与简繁体（Fcitx5）。</p>
-          </div>
-          <div class="footer-actions">
-            <button type="button" class="btn small" data-cmd="ime:restart">重启服务</button>
+          <div class="bt-head-left">
+            <h3>输入法</h3>
+            <span id="ime-status-chip" class="status-chip" role="status">检测中</span>
           </div>
         </div>
-        <div class="set-card">
-          <div class="set-toolbar-split">
-            <div class="footer-actions wrap">
-              <div class="pill-group">
-                <button type="button" class="pill-btn" id="btn-ime-en" data-cmd="ime:mode:en">英文输入 (EN)</button>
-                <button type="button" class="pill-btn active" id="btn-ime-zh" data-cmd="ime:mode:zh">中文输入 (中)</button>
-              </div>
-              <div class="pill-group">
-                <button type="button" class="pill-btn active" id="btn-ime-simp" data-cmd="ime:trad:simp">简体中文</button>
-                <button type="button" class="pill-btn" id="btn-ime-trad" data-cmd="ime:trad:trad">繁体中文</button>
-              </div>
+        <div class="perf-row-list">
+          <div class="perf-row">
+            <div class="perf-row-info">
+              <strong>中英文切换</strong>
+              <span class="muted-hint" id="ime-mode-desc">按 Shift 或 Ctrl + Space 切换，也可使用顶栏输入法菜单。</span>
             </div>
+          </div>
+          <div class="perf-row">
+            <div class="perf-row-info"><label for="ime-script"><strong>中文输出</strong></label></div>
+            <select id="ime-script" class="spinel-select set-select-sm">
+              <option value="simp">简体中文</option>
+              <option value="trad">繁体中文</option>
+            </select>
+          </div>
+          <div class="perf-row">
+            <div class="perf-row-info"><strong>拼音词库</strong><span class="muted-hint" id="ime-dict-status">检测中</span></div>
+          </div>
+        </div>
+        <details class="ime-maintenance">
+          <summary>输入法维护</summary>
+          <div class="footer-actions wrap">
             <button type="button" class="btn small" id="btn-ime-ice" data-cmd="ime:install-rime-ice">安装雾凇词库</button>
+            <button type="button" class="btn small" data-cmd="ime:restart">重新启动输入法</button>
           </div>
-          <div id="ime-feedback" class="feedback-banner hidden" role="status"></div>
-        </div>
+        </details>
+        <div id="ime-feedback" class="feedback-banner hidden" role="status"></div>
       </section>
 
       <section class="set-section">
@@ -1070,7 +1089,7 @@
             <img src="spinel-logo.png" alt="Spinel OS Logo" class="set-about-logo" />
             <div>
               <div class="set-about-name">Spinel OS</div>
-              <div class="muted-hint">Wayland · labwc · GTK4 Native Shell · WebKitGTK6</div>
+              <div class="muted-hint">SpinelOS 桌面系统</div>
             </div>
           </div>
           <div class="set-kv-list">
@@ -1078,15 +1097,6 @@
             <div class="set-kv-row"><span class="muted-hint">运行模式</span><strong id="about-mode">--</strong></div>
             <div class="set-kv-row"><span class="muted-hint">图形设备</span><strong id="about-gpu">--</strong></div>
             <div class="set-kv-row"><span class="muted-hint">Linux 内核</span><strong id="about-kernel">--</strong></div>
-          </div>
-          <div class="footer-actions wrap">
-            <button type="button" class="btn small primary" data-cmd="settings:tab:updates">系统更新</button>
-            <button type="button" class="btn small" data-cmd="welcome:open">首次开机向导</button>
-            <button type="button" class="btn small" data-cmd="monitor:open:logs">打开系统监视器</button>
-            <button type="button" class="btn small" data-cmd="doctor:open">Spinel Doctor 体检</button>
-            <button type="button" class="btn small" data-cmd="installer:open">磁盘安装 / 重装工具</button>
-            <button type="button" class="btn small" data-cmd="power:reboot">重启系统</button>
-            <button type="button" class="btn small danger" data-cmd="power:shutdown">关机</button>
           </div>
         </div>
       </section>

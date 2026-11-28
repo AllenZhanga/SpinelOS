@@ -135,7 +135,10 @@ struct NativeShellState {
     GtkWindow *desktop_win = nullptr;
     GtkWidget *desktop_overlay = nullptr;
     GtkWidget *desktop_bg_da = nullptr;
-    GtkWidget *desktop_flow = nullptr;
+    GtkWidget *desktop_grid = nullptr;
+    int desktop_grid_width = 0;
+    int desktop_grid_height = 0;
+    bool desktop_dragging = false;
     GtkWidget *desktop_popover = nullptr;
     GtkWidget *desktop_entry_popover = nullptr;
     std::string desktop_ctx_path;

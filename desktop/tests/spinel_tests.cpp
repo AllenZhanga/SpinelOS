@@ -1,4 +1,5 @@
 #include "test_harness.hpp"
+#include "desktop_icon_layout.hpp"
 
 // Stubs for native_shell / main entrypoints not exercised headlessly
 void init_native_shell(GtkApplication *, AppState *) {}
@@ -99,6 +100,57 @@ struct TempHomeGuard {
     }
 };
 
+void test_desktop_icon_layout() {
+    using spinel::desktop::Cell;
+    using spinel::desktop::arrange_cells;
+    using spinel::desktop::snap_cell;
+    EXPECT((snap_cell(-20, -30, 4, 3) == Cell{0, 0}));
+    EXPECT((snap_cell(99999, 99999, 4, 3) == Cell{3, 2}));
+    EXPECT((snap_cell(120, 240, 4, 3) == Cell{1, 2}));
+    EXPECT((snap_cell(200, 200, 0, 0) == Cell{0, 0}));
+
+    auto cells = arrange_cells({std::nullopt, Cell{0, 0}, Cell{2, 1}, Cell{0, 0}}, 3, 2);
+    EXPECT((cells[1] == Cell{0, 0}));
+    EXPECT((cells[2] == Cell{2, 1}));
+    EXPECT((cells[0] == Cell{0, 1}));
+    std::set<std::pair<int, int>> occupied;
+    for (const auto &cell : cells) EXPECT(occupied.emplace(cell.column, cell.row).second);
+
+    // Smaller displays and overflow retain every icon without overlapping cells.
+    cells = arrange_cells({Cell{8, 8}, Cell{9, 9}, std::nullopt, std::nullopt}, 1, 2);
+    occupied.clear();
+    for (const auto &cell : cells) {
+        EXPECT(cell.column == 0 && cell.row >= 0 && cell.row < 4);
+        EXPECT(occupied.emplace(cell.column, cell.row).second);
+    }
+    EXPECT(arrange_cells({}, 0, 0).empty());
+}
+
+void test_builtin_wallpaper_ipc() {
+    const char *previous = std::getenv("SPINEL_UI_DIR");
+    bool had_previous = previous != nullptr;
+    std::string old_directory = previous ? previous : "";
+    fs::path ui = fs::path(home_dir()) / "test-ui";
+    EXPECT(write_text_file((ui / "wallpapers/mist.png").string(), "test-image"));
+    setenv("SPINEL_UI_DIR", ui.c_str(), 1);
+
+    AppState state;
+    EXPECT(dispatch_ipc_command(&state, "wallpaper:builtin:mist", {}));
+    EXPECT(get_custom_wallpaper_image() == (ui / "wallpapers/mist.png").string());
+    EXPECT(dispatch_ipc_command(&state, "wallpaper:builtin:../../other", {}));
+    EXPECT(get_custom_wallpaper_image() == (ui / "wallpapers/mist.png").string());
+    fs::remove(ui / "wallpapers/mist.png");
+    EXPECT(!set_builtin_wallpaper(nullptr, "unknown"));
+
+    state.sandbox_shell_mode = true;
+    std::string reply;
+    EXPECT(!dispatch_ipc_command(&state, R"({"id":900,"method":"wallpaper:builtin:dunes"})", {}, &reply));
+    EXPECT(reply.find("sandbox") != std::string::npos);
+    set_custom_wallpaper_image(nullptr, "");
+    if (had_previous) setenv("SPINEL_UI_DIR", old_directory.c_str(), 1);
+    else unsetenv("SPINEL_UI_DIR");
+}
+
 }  // namespace
 
 }  // namespace spinel_test
@@ -113,7 +165,11 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (suite == "all" || suite == "core") spinel_test::run_core_tests();
+    if (suite == "all" || suite == "core") {
+        spinel_test::run_core_tests();
+        spinel_test::test_builtin_wallpaper_ipc();
+        spinel_test::test_desktop_icon_layout();
+    }
     if (suite == "all" || suite == "sys") spinel_test::run_sys_tests();
     if (suite == "all" || suite == "ai") spinel_test::run_sandbox_ai_tests();
     if (suite != "all" && suite != "core" && suite != "sys" && suite != "ai") {

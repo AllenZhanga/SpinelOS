@@ -339,7 +339,7 @@ bool dispatch_ipc_command(AppState *state,
         };
         static const char *kSandboxBlockedPrefix[] = {
             "settings:", "store:", "monitor:", "doctor:", "sandbox:", "devices:",
-            "relay:", "power:", "steam:", "theme:", "ota:", "system:screenshot"
+            "relay:", "power:", "steam:", "theme:", "ota:", "wallpaper:builtin:", "system:screenshot"
         };
         bool blocked = false;
         for (const char *ex : kSandboxBlockedExact) {
@@ -1034,6 +1034,11 @@ bool dispatch_ipc_command(AppState *state,
         {"window:quit:", +[](AppState *, const IpcRequest &r, const IpcHostActions &a) {
             uint64_t wid = std::strtoull(arg_or_param(r, "window:quit:", {"id", "wid"}).c_str(), nullptr, 10);
             if (wid > 0 && a.window_quit) a.window_quit(wid);
+        }},
+        {"wallpaper:builtin:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            if (set_builtin_wallpaper(s, arg_or_param(r, "wallpaper:builtin:", {"id"}))) {
+                if (a.notify_webui_sync) a.notify_webui_sync("sync-theme");
+            }
         }},
         {"wallpaper:set:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
             std::string wp = arg_or_param(r, "wallpaper:set:", {"id", "theme"});

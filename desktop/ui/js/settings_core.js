@@ -321,19 +321,25 @@
     if (!data) return;
     const chip = document.getElementById("ime-status-chip");
     if (chip) {
-      if (!data.installed) chip.textContent = "未安装（需 --full 更新）";
-      else {
-        const modeText = data.active_zh ? (data.traditional ? "中文 · 繁体" : "中文 · 简体") : "英文";
-        const dictText = data.rime_ice ? "雾凇词库" : "内置拼音";
-        chip.textContent = (data.running ? "运行中 · " : "未启动 · ") + `${modeText} (${dictText})`;
-      }
+      chip.textContent = !data.installed ? "未安装" : (data.running ? "运行中" : "未启动");
       chip.classList.toggle("ok", Boolean(data.installed && data.running));
       chip.classList.toggle("warn", !data.installed || !data.running);
     }
-    document.getElementById("btn-ime-en")?.classList.toggle("active", !data.active_zh);
-    document.getElementById("btn-ime-zh")?.classList.toggle("active", Boolean(data.active_zh));
-    document.getElementById("btn-ime-simp")?.classList.toggle("active", !data.traditional);
-    document.getElementById("btn-ime-trad")?.classList.toggle("active", Boolean(data.traditional));
+    const script = document.getElementById("ime-script");
+    if (script) {
+      script.value = data.traditional ? "trad" : "simp";
+      script.disabled = !data.installed || !data.running;
+      Array.from(script.options).forEach((option) => {
+        option.toggleAttribute("selected", option.value === script.value);
+      });
+    }
+    const mode = document.getElementById("ime-mode-desc");
+    if (mode) {
+      const current = data.running ? `当前为${data.active_zh ? "中文" : "英文"}输入。` : "";
+      mode.textContent = `${current}按 Shift 或 Ctrl + Space 切换，也可使用顶栏输入法菜单。`;
+    }
+    const dictionary = document.getElementById("ime-dict-status");
+    if (dictionary) dictionary.textContent = data.rime_ice ? "雾凇拼音" : "内置拼音";
 
     const iceBtn = document.getElementById("btn-ime-ice");
     if (iceBtn) {
@@ -341,6 +347,10 @@
       iceBtn.classList.toggle("primary", !data.rime_ice);
     }
   };
+
+  document.getElementById("ime-script")?.addEventListener("change", (event) => {
+    sendCommand(`ime:trad:${event.target.value}`);
+  });
 
   window.__spinelImeFeedback = (ok, msg) => showFeedback("ime-feedback", msg || "", !ok);
 })();

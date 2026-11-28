@@ -58,3 +58,4 @@ void sync_labwc_window_theme(bool is_light);
 void export_custom_theme_template();
 std::string get_custom_wallpaper_image();
 void set_custom_wallpaper_image(AppState *state, const std::string &path);
+bool set_builtin_wallpaper(AppState *state, const std::string &id);

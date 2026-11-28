@@ -422,6 +422,26 @@ std::string get_custom_wallpaper_image() {
     return p;
 }
 
+bool set_builtin_wallpaper(AppState *state, const std::string &id) {
+    if (id != "mist" && id != "dunes" && id != "prism") return false;
+    std::vector<fs::path> directories;
+    if (const char *ui = std::getenv("SPINEL_UI_DIR"); ui && *ui) directories.emplace_back(ui);
+    std::error_code error;
+    fs::path exe = fs::read_symlink("/proc/self/exe", error);
+    if (!error) directories.push_back(exe.parent_path().parent_path() / "share/spinel-shell/ui");
+    directories.emplace_back("/usr/local/share/spinel-shell/ui");
+    directories.emplace_back("/usr/share/spinel-shell/ui");
+    directories.push_back(fs::current_path() / "ui");
+    directories.push_back(fs::current_path() / "desktop/ui");
+    for (const auto &directory : directories) {
+        fs::path image = directory / "wallpapers" / (id + ".png");
+        if (!fs::is_regular_file(image, error)) continue;
+        set_custom_wallpaper_image(state, fs::absolute(image).string());
+        return true;
+    }
+    return false;
+}
+
 void set_custom_wallpaper_image(AppState *state, const std::string &path) {
     fs::path cfg = fs::path(home_dir()) / ".config/spinelos/wallpaper_image.conf";
     std::string clean = trim_copy(path);

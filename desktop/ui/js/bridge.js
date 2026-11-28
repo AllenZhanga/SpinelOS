@@ -629,6 +629,12 @@
     if (wpClearBtn) {
       wpClearBtn.disabled = !String(data.wallpaper_image || "").trim();
     }
+    const wallpaperPath = String(data.wallpaper_image || "");
+    document.querySelectorAll("[data-wallpaper]").forEach((button) => {
+      const selected = wallpaperPath.endsWith(`/wallpapers/${button.dataset.wallpaper}.png`);
+      button.classList.toggle("active", selected);
+      button.setAttribute("aria-pressed", String(selected));
+    });
     if (!grid || !Array.isArray(state.availableThemes)) return;
     grid.innerHTML = "";
     state.availableThemes.forEach((t) => {
@@ -696,6 +702,7 @@
     const syncLabel = () => {
       const opt = sel.options[sel.selectedIndex] || sel.options[0];
       btn.textContent = opt ? opt.textContent : "请选择";
+      btn.disabled = sel.disabled;
     };
     syncLabel();
 
@@ -705,6 +712,7 @@
 
     btn.addEventListener("click", (ev) => {
       ev.stopPropagation();
+      if (sel.disabled) return;
       if (openSelectOwner === wrap) {
         closeCustomSelectMenu();
         return;

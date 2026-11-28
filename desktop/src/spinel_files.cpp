@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -33,6 +34,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <utility>
 
 namespace fs = std::filesystem;
 
@@ -100,6 +102,29 @@ static _SpinelFileObj *spinel_file_obj_new(const DirItem &src) {
     return obj;
 }
 
+struct FilesWin;
+
+struct DirectoryColumn {
+    FilesWin *window = nullptr;
+    std::shared_ptr<std::atomic<bool>> alive;
+    fs::path path;
+    GtkWidget *box = nullptr;
+    GtkWidget *view = nullptr;
+    GtkWidget *message = nullptr;
+    GListStore *store = nullptr;
+    GtkMultiSelection *selection = nullptr;
+    std::vector<DirItem> items;
+    std::string error;
+    uint64_t generation = 0;
+    bool loading = true;
+    bool updating = false;
+
+    ~DirectoryColumn() {
+        g_signal_handlers_disconnect_by_data(selection, this);
+        g_clear_object(&selection);
+    }
+};
+
 struct FilesWin {
     GtkApplication *app = nullptr;
     GtkWindow *win = nullptr;
@@ -133,6 +158,11 @@ struct FilesWin {
     GtkWidget *list_view = nullptr;
     GtkWidget *grid_view = nullptr;
     GtkWidget *view_stack = nullptr;
+    GtkWidget *columns_box = nullptr;
+    GtkWidget *columns_scroll = nullptr;
+    std::vector<std::shared_ptr<DirectoryColumn>> columns;
+    DirectoryColumn *active_column = nullptr;
+    bool column_mode = true;
     GtkWidget *status_label = nullptr;
 
     std::vector<spinel::files::DiskVolumeInfo> home_volumes;
@@ -200,10 +230,13 @@ FileBadge classify_item(const DirItem &it) {
 }
 
 // Fast POSIX directory scan (1 fstatat syscall per entry, zero chrono clock conversions)
-std::vector<DirItem> scan_dir_posix(const fs::path &dir) {
+std::vector<DirItem> scan_dir_posix(const fs::path &dir, std::string *error = nullptr) {
     std::vector<DirItem> out;
     DIR *dp = opendir(dir.c_str());
-    if (!dp) return out;
+    if (!dp) {
+        if (error) *error = g_strerror(errno);
+        return out;
+    }
     int dfd = dirfd(dp);
     struct dirent *de = nullptr;
     while ((de = readdir(dp)) != nullptr) {
@@ -284,17 +317,29 @@ void clear_box_children(GtkWidget *box) {
 
 void navigate_to(FilesWin *fw, const fs::path &dir, bool record_history = true);
 void refresh_current_dir(FilesWin *fw);
+void refresh_columns(FilesWin *fw);
+void filter_columns(FilesWin *fw);
+void navigate_columns(FilesWin *fw, const fs::path &path);
+void trim_columns(FilesWin *fw, size_t keep);
+
+GtkSelectionModel *active_selection(FilesWin *fw) {
+    if (fw->column_mode && fw->active_column && !is_computer_home(fw->current_dir)) {
+        return GTK_SELECTION_MODEL(fw->active_column->selection);
+    }
+    return GTK_SELECTION_MODEL(fw->selection);
+}
 
 std::vector<fs::path> get_selected_paths(FilesWin *fw) {
     std::vector<fs::path> res;
-    if (!fw || !fw->selection) return res;
-    GtkBitset *bs = gtk_selection_model_get_selection(GTK_SELECTION_MODEL(fw->selection));
+    if (!fw || !active_selection(fw)) return res;
+    GtkSelectionModel *selection = active_selection(fw);
+    GtkBitset *bs = gtk_selection_model_get_selection(selection);
     if (!bs) return res;
     GtkBitsetIter iter{};
     guint pos = 0;
     if (gtk_bitset_iter_init_first(&iter, bs, &pos)) {
         do {
-            auto *fobj = reinterpret_cast<_SpinelFileObj *>(g_list_model_get_item(G_LIST_MODEL(fw->selection), pos));
+            auto *fobj = reinterpret_cast<_SpinelFileObj *>(g_list_model_get_item(G_LIST_MODEL(selection), pos));
             if (fobj) {
                 if (fobj->item) res.push_back(fobj->item->path);
                 g_object_unref(fobj);
@@ -307,19 +352,18 @@ std::vector<fs::path> get_selected_paths(FilesWin *fw) {
 
 void sync_selection_cache(FilesWin *fw) {
     if (!fw) return;
-    fw->selected_paths.clear();
+    fw->selected_paths = get_selected_paths(fw);
     fw->selected_bytes = 0;
-    if (fw->selection) {
-        GtkBitset *bs = gtk_selection_model_get_selection(GTK_SELECTION_MODEL(fw->selection));
+    if (active_selection(fw)) {
+        GtkBitset *bs = gtk_selection_model_get_selection(active_selection(fw));
         if (bs) {
             GtkBitsetIter iter{};
             guint pos = 0;
             if (gtk_bitset_iter_init_first(&iter, bs, &pos)) {
                 do {
-                    auto *fobj = reinterpret_cast<_SpinelFileObj *>(g_list_model_get_item(G_LIST_MODEL(fw->selection), pos));
+                    auto *fobj = reinterpret_cast<_SpinelFileObj *>(g_list_model_get_item(G_LIST_MODEL(active_selection(fw)), pos));
                     if (fobj) {
                         if (fobj->item) {
-                            fw->selected_paths.push_back(fobj->item->path);
                             if (!fobj->item->is_dir) fw->selected_bytes += fobj->item->size;
                         }
                         g_object_unref(fobj);
@@ -2057,6 +2101,10 @@ void update_status_bar(FilesWin *fw) {
 }
 
 void apply_visible_filter(FilesWin *fw) {
+    if (fw->column_mode && !is_computer_home(fw->current_dir)) {
+        filter_columns(fw);
+        return;
+    }
     std::string q = to_lower_copy(trim_copy(gtk_editable_get_text(GTK_EDITABLE(fw->search_entry))));
     std::vector<gpointer> objs;
     objs.reserve(fw->items.size());
@@ -2111,7 +2159,7 @@ void rebuild_home_view(FilesWin *fw) {
     GtkWidget *htitle = gtk_label_new("此电脑");
     gtk_widget_add_css_class(htitle, "sf-ql-title");
     gtk_widget_set_halign(htitle, GTK_ALIGN_START);
-    GtkWidget *hsub = gtk_label_new("快速访问常用目录，并实时查看本机磁盘分区与外置挂载设备空间");
+    GtkWidget *hsub = gtk_label_new("查看本机磁盘分区与外置挂载设备空间");
     gtk_widget_add_css_class(hsub, "sf-muted");
     gtk_widget_set_halign(hsub, GTK_ALIGN_START);
     gtk_box_append(GTK_BOX(title_col), htitle);
@@ -2125,73 +2173,6 @@ void rebuild_home_view(FilesWin *fw) {
     gtk_box_append(GTK_BOX(head), title_col);
     gtk_box_append(GTK_BOX(head), ref_btn);
     gtk_box_append(GTK_BOX(fw->home_box), head);
-
-    struct QuickFolder { const char *name; const char *sub; fs::path path; const char *icon; };
-    fs::path home(home_dir());
-    std::vector<QuickFolder> folders = {
-        {"桌面", "Desktop", home / "Desktop", "user-desktop-symbolic"},
-        {"下载", "Downloads", home / "Downloads", "folder-download-symbolic"},
-        {"文档", "Documents", home / "Documents", "folder-documents-symbolic"},
-        {"图片", "Pictures", home / "Pictures", "folder-pictures-symbolic"},
-        {"视频", "Videos", home / "Videos", "folder-videos-symbolic"},
-        {"音乐", "Music", home / "Music", "folder-music-symbolic"},
-        {"主目录", "Home", home, "user-home-symbolic"},
-    };
-
-    std::vector<QuickFolder> visible_folders;
-    std::error_code ec;
-    for (const auto &f : folders) {
-        if (!fs::exists(f.path, ec)) continue;
-        if (!q.empty() && to_lower_copy(std::string(f.name) + " " + f.sub).find(q) == std::string::npos) continue;
-        visible_folders.push_back(f);
-    }
-
-    if (!visible_folders.empty()) {
-        GtkWidget *sec1 = gtk_label_new(("常用文件夹 (" + std::to_string(visible_folders.size()) + ")").c_str());
-        gtk_widget_add_css_class(sec1, "sf-home-section");
-        gtk_widget_set_halign(sec1, GTK_ALIGN_START);
-        gtk_box_append(GTK_BOX(fw->home_box), sec1);
-
-        GtkWidget *fgrid = gtk_flow_box_new();
-        gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(fgrid), GTK_SELECTION_NONE);
-        gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(fgrid), TRUE);
-        gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(fgrid), 2);
-        gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(fgrid), 5);
-        gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(fgrid), 10);
-        gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(fgrid), 10);
-
-        for (const auto &f : visible_folders) {
-            GtkWidget *btn = gtk_button_new();
-            gtk_widget_add_css_class(btn, "sf-home-card");
-            gtk_widget_add_css_class(btn, "sf-folder-card");
-            GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-            GtkWidget *ico = gtk_image_new_from_icon_name(f.icon);
-            gtk_image_set_pixel_size(GTK_IMAGE(ico), 28);
-            gtk_widget_add_css_class(ico, "sf-ico-dir");
-            GtkWidget *col = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
-            GtkWidget *t = gtk_label_new(f.name);
-            gtk_widget_add_css_class(t, "sf-drive-title");
-            gtk_widget_set_halign(t, GTK_ALIGN_START);
-            GtkWidget *s = gtk_label_new(f.sub);
-            gtk_widget_add_css_class(s, "sf-muted");
-            gtk_widget_set_halign(s, GTK_ALIGN_START);
-            gtk_box_append(GTK_BOX(col), t);
-            gtk_box_append(GTK_BOX(col), s);
-            gtk_box_append(GTK_BOX(row), ico);
-            gtk_box_append(GTK_BOX(row), col);
-            gtk_button_set_child(GTK_BUTTON(btn), row);
-            gtk_widget_set_tooltip_text(btn, f.path.c_str());
-
-            auto *p = new fs::path(f.path);
-            g_object_set_data_full(G_OBJECT(btn), "sf-path", p, +[](gpointer x) { delete static_cast<fs::path *>(x); });
-            g_signal_connect(btn, "clicked", G_CALLBACK(+[](GtkButton *b, gpointer d) {
-                auto *target = static_cast<fs::path *>(g_object_get_data(G_OBJECT(b), "sf-path"));
-                if (target) navigate_to(static_cast<FilesWin *>(d), *target, true);
-            }), fw);
-            gtk_flow_box_insert(GTK_FLOW_BOX(fgrid), btn, -1);
-        }
-        gtk_box_append(GTK_BOX(fw->home_box), fgrid);
-    }
 
     std::vector<DiskVolumeInfo> visible_vols;
     for (const auto &v : fw->home_volumes) {
@@ -2307,7 +2288,7 @@ void rebuild_home_view(FilesWin *fw) {
     gtk_box_append(GTK_BOX(fw->home_box), dgrid);
 }
 
-void refresh_current_dir(FilesWin *fw) {
+void update_directory_location(FilesWin *fw) {
     bool in_home = is_computer_home(fw->current_dir);
     gtk_widget_set_sensitive(fw->btn_back, fw->hist_idx > 0);
     gtk_widget_set_sensitive(fw->btn_fwd, fw->hist_idx + 1 < static_cast<int>(fw->history.size()));
@@ -2315,20 +2296,6 @@ void refresh_current_dir(FilesWin *fw) {
     if (fw->btn_new_dir) gtk_widget_set_sensitive(fw->btn_new_dir, !in_home);
     if (fw->btn_hidden) gtk_widget_set_sensitive(fw->btn_hidden, !in_home);
     if (fw->btn_view_mode) gtk_widget_set_sensitive(fw->btn_view_mode, !in_home);
-
-    if (in_home) {
-        ++(*fw->scan_gen);
-        gtk_window_set_title(fw->win, "Spinel Files · 此电脑");
-        if (fw->btn_empty_trash) gtk_widget_set_visible(fw->btn_empty_trash, FALSE);
-        if (fw->btn_restore_trash) gtk_widget_set_visible(fw->btn_restore_trash, FALSE);
-        rebuild_sidebar(fw);
-        rebuild_breadcrumbs(fw);
-        fw->scanning = false;
-        rebuild_home_view(fw);
-        gtk_stack_set_visible_child_name(GTK_STACK(fw->view_stack), "home");
-        update_status_bar(fw);
-        return;
-    }
 
     std::string title = fw->current_dir.filename().string();
     if (is_in_trash_dir(fw->current_dir)) title = "回收站";
@@ -2348,6 +2315,32 @@ void refresh_current_dir(FilesWin *fw) {
 
     rebuild_sidebar(fw);
     rebuild_breadcrumbs(fw);
+}
+
+void refresh_current_dir(FilesWin *fw) {
+    update_directory_location(fw);
+    bool in_home = is_computer_home(fw->current_dir);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(fw->content_scroll),
+                                   GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+    if (in_home) {
+        ++(*fw->scan_gen);
+        trim_columns(fw, 0);
+        gtk_window_set_title(fw->win, "Spinel Files · 此电脑");
+        if (fw->btn_empty_trash) gtk_widget_set_visible(fw->btn_empty_trash, FALSE);
+        if (fw->btn_restore_trash) gtk_widget_set_visible(fw->btn_restore_trash, FALSE);
+        rebuild_sidebar(fw);
+        rebuild_breadcrumbs(fw);
+        fw->scanning = false;
+        rebuild_home_view(fw);
+        gtk_stack_set_visible_child_name(GTK_STACK(fw->view_stack), "home");
+        update_status_bar(fw);
+        return;
+    }
+
+    if (fw->column_mode) {
+        refresh_columns(fw);
+        return;
+    }
 
     fw->scanning = true;
     update_status_bar(fw);
@@ -2405,6 +2398,7 @@ void navigate_to(FilesWin *fw, const fs::path &dir, bool record_history) {
         fw->hist_idx = static_cast<int>(fw->history.size()) - 1;
     }
     fw->current_dir = clean;
+    if (fw->column_mode && !is_computer_home(clean)) navigate_columns(fw, clean);
     fw->selected_path.clear();
     refresh_current_dir(fw);
 }
@@ -2688,10 +2682,307 @@ GtkListItemFactory *create_item_factory(FilesWin *fw, bool is_grid) {
     return fac;
 }
 
+void activate_column(DirectoryColumn *column) {
+    if (column->updating || !column->alive->load() || !column->window->column_mode) return;
+    auto *fw = column->window;
+    fw->active_column = column;
+    fw->current_dir = column->path;
+    if (fw->hist_idx < 0 || fw->history[fw->hist_idx] != column->path) {
+        fw->history.resize(static_cast<size_t>(fw->hist_idx + 1));
+        fw->history.push_back(column->path);
+        fw->hist_idx = static_cast<int>(fw->history.size()) - 1;
+    }
+    fw->visible_count = g_list_model_get_n_items(G_LIST_MODEL(column->store));
+    fw->scanning = column->loading;
+    sync_selection_cache(fw);
+    update_directory_location(fw);
+    update_status_bar(fw);
+}
+
+void trim_columns(FilesWin *fw, size_t keep) {
+    while (fw->columns.size() > keep) {
+        auto column = fw->columns.back();
+        ++column->generation;
+        column->updating = true;
+        if (fw->active_column == column.get()) fw->active_column = nullptr;
+        gtk_box_remove(GTK_BOX(fw->columns_box), column->box);
+        fw->columns.pop_back();
+    }
+}
+
+void filter_column(DirectoryColumn *column) {
+    auto *fw = column->window;
+    std::unordered_set<fs::path> selected;
+    GtkBitset *bits = gtk_selection_model_get_selection(GTK_SELECTION_MODEL(column->selection));
+    GtkBitsetIter iter{};
+    guint position = 0;
+    if (gtk_bitset_iter_init_first(&iter, bits, &position)) {
+        do {
+            auto *obj = reinterpret_cast<_SpinelFileObj *>(g_list_model_get_item(G_LIST_MODEL(column->store), position));
+            if (obj && obj->item) selected.insert(obj->item->path);
+            g_clear_object(&obj);
+        } while (gtk_bitset_iter_next(&iter, &position));
+    }
+    gtk_bitset_unref(bits);
+    std::string query = to_lower_copy(trim_copy(gtk_editable_get_text(GTK_EDITABLE(fw->search_entry))));
+    std::vector<gpointer> objects;
+    for (const auto &item : column->items) {
+        if (!fw->show_hidden && !item.name.empty() && item.name.front() == '.') continue;
+        if (!query.empty() && to_lower_copy(item.name).find(query) == std::string::npos) continue;
+        objects.push_back(spinel_file_obj_new(item));
+    }
+    column->updating = true;
+    g_list_store_splice(column->store, 0, g_list_model_get_n_items(G_LIST_MODEL(column->store)),
+                        objects.data(), static_cast<guint>(objects.size()));
+    GtkBitset *restored = gtk_bitset_new_empty();
+    for (guint i = 0; i < objects.size(); ++i) {
+        auto *obj = static_cast<_SpinelFileObj *>(objects[i]);
+        if (selected.contains(obj->item->path)) gtk_bitset_add(restored, i);
+        g_object_unref(obj);
+    }
+    GtkBitset *mask = gtk_bitset_new_range(0, static_cast<guint>(objects.size()));
+    gtk_selection_model_set_selection(GTK_SELECTION_MODEL(column->selection), restored, mask);
+    gtk_bitset_unref(restored);
+    gtk_bitset_unref(mask);
+    column->updating = false;
+    if (!column->loading) {
+        std::string message = column->error.empty() ? "此文件夹为空或没有匹配项" : "无法读取文件夹 · " + column->error;
+        gtk_label_set_text(GTK_LABEL(column->message), message.c_str());
+        gtk_widget_set_visible(column->message, objects.empty() || !column->error.empty());
+    }
+}
+
+void filter_columns(FilesWin *fw) {
+    for (const auto &column : fw->columns) filter_column(column.get());
+    if (fw->active_column) activate_column(fw->active_column);
+}
+
+void load_column(const std::shared_ptr<DirectoryColumn> &column) {
+    column->loading = true;
+    gtk_label_set_text(GTK_LABEL(column->message), "正在读取目录…");
+    gtk_widget_set_visible(column->message, TRUE);
+    uint64_t generation = ++column->generation;
+    auto alive = column->window->alive;
+    fs::path path = column->path;
+    struct Result {
+        std::shared_ptr<DirectoryColumn> column;
+        std::shared_ptr<std::atomic<bool>> alive;
+        uint64_t generation;
+        std::vector<DirItem> items;
+        std::string error;
+    };
+    std::thread([column, alive, generation, path]() {
+        std::string error;
+        auto items = scan_dir_posix(path, &error);
+        auto *result = new Result{column, alive, generation, std::move(items), std::move(error)};
+        g_idle_add(+[](gpointer data) -> gboolean {
+            std::unique_ptr<Result> result(static_cast<Result *>(data));
+            auto *column = result->column.get();
+            if (!result->alive->load() || column->generation != result->generation) return G_SOURCE_REMOVE;
+            column->items = std::move(result->items);
+            column->error = std::move(result->error);
+            column->loading = false;
+            filter_column(column);
+            auto *fw = column->window;
+            if (fw->active_column == column) {
+                activate_column(column);
+                if (!fw->pending_select.empty()) {
+                    fs::path target = std::exchange(fw->pending_select, {});
+                    for (guint i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(column->store)); ++i) {
+                        auto *obj = reinterpret_cast<_SpinelFileObj *>(g_list_model_get_item(G_LIST_MODEL(column->store), i));
+                        bool match = obj->item->path == target;
+                        g_object_unref(obj);
+                        if (match) {
+                            gtk_selection_model_select_item(GTK_SELECTION_MODEL(column->selection), i, TRUE);
+#if GTK_CHECK_VERSION(4, 12, 0)
+                            gtk_list_view_scroll_to(GTK_LIST_VIEW(column->view), i, GTK_LIST_SCROLL_SELECT, nullptr);
+#endif
+                            break;
+                        }
+                    }
+                }
+            }
+            return G_SOURCE_REMOVE;
+        }, result);
+    }).detach();
+}
+
+std::shared_ptr<DirectoryColumn> append_column(FilesWin *fw, const fs::path &path);
+
+void column_selection_changed(DirectoryColumn *column) {
+    if (column->updating || !column->alive->load() || !column->window->column_mode) return;
+    auto *fw = column->window;
+    activate_column(column);
+    auto it = std::find_if(fw->columns.begin(), fw->columns.end(), [column](const auto &entry) {
+        return entry.get() == column;
+    });
+    if (it == fw->columns.end()) return;
+    size_t next = static_cast<size_t>(it - fw->columns.begin()) + 1;
+    fs::path child;
+    std::error_code error;
+    if (fw->selected_paths.size() == 1 && fs::is_directory(fw->selected_path, error)) child = fw->selected_path;
+    if (next < fw->columns.size() && fw->columns[next]->path == child) return;
+    trim_columns(fw, next);
+    if (!child.empty()) load_column(append_column(fw, child));
+}
+
+std::shared_ptr<DirectoryColumn> append_column(FilesWin *fw, const fs::path &path) {
+    auto column = std::make_shared<DirectoryColumn>();
+    column->window = fw;
+    column->alive = fw->alive;
+    column->path = path;
+    column->store = g_list_store_new(spinel_file_obj_get_type());
+    column->selection = gtk_multi_selection_new(G_LIST_MODEL(column->store));
+    column->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    g_object_set_data_full(G_OBJECT(column->box), "sf-column-state",
+                          new std::shared_ptr<DirectoryColumn>(column), +[](gpointer data) {
+        delete static_cast<std::shared_ptr<DirectoryColumn> *>(data);
+    });
+    gtk_widget_add_css_class(column->box, "sf-column");
+    gtk_widget_set_size_request(column->box, 260, -1);
+    gtk_widget_set_vexpand(column->box, TRUE);
+    std::string title = path.filename().empty() ? path.string() : path.filename().string();
+    GtkWidget *heading = gtk_label_new(title.c_str());
+    gtk_widget_add_css_class(heading, "sf-column-heading");
+    gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(heading), PANGO_ELLIPSIZE_MIDDLE);
+    gtk_widget_set_tooltip_text(heading, path.c_str());
+    gtk_box_append(GTK_BOX(column->box), heading);
+
+    auto *factory = gtk_signal_list_item_factory_new();
+    g_signal_connect(factory, "setup", G_CALLBACK(+[](GtkListItemFactory *, GtkListItem *li, gpointer data) {
+        auto *column = static_cast<DirectoryColumn *>(data);
+        GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        gtk_widget_add_css_class(row, "sf-row");
+        GtkWidget *icon = gtk_image_new();
+        GtkWidget *label = gtk_label_new("");
+        gtk_widget_set_hexpand(label, TRUE);
+        gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+        gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_MIDDLE);
+        GtkWidget *arrow = gtk_image_new_from_icon_name("go-next-symbolic");
+        gtk_widget_add_css_class(arrow, "sf-muted");
+        gtk_box_append(GTK_BOX(row), icon);
+        gtk_box_append(GTK_BOX(row), label);
+        gtk_box_append(GTK_BOX(row), arrow);
+        g_object_set_data(G_OBJECT(row), "sf-li", li);
+        auto *menu = gtk_gesture_click_new();
+        gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(menu), 3);
+        g_signal_connect(menu, "pressed", G_CALLBACK(+[](GtkGestureClick *gesture, gint, double x, double y, gpointer data) {
+            auto *column = static_cast<DirectoryColumn *>(data);
+            if (!column->alive->load()) return;
+            auto *fw = column->window;
+            GtkWidget *row = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
+            auto *li = static_cast<GtkListItem *>(g_object_get_data(G_OBJECT(row), "sf-li"));
+            auto *obj = reinterpret_cast<_SpinelFileObj *>(gtk_list_item_get_item(li));
+            if (!obj || !obj->item) return;
+            activate_column(column);
+            guint position = gtk_list_item_get_position(li);
+            column->updating = true;
+            if (!gtk_selection_model_is_selected(GTK_SELECTION_MODEL(column->selection), position)) {
+                gtk_selection_model_select_item(GTK_SELECTION_MODEL(column->selection), position, TRUE);
+            }
+            column->updating = false;
+            sync_selection_cache(fw);
+            gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+            show_context_menu(fw, row, x, y, obj->item->path);
+        }), column);
+        gtk_widget_add_controller(row, GTK_EVENT_CONTROLLER(menu));
+        attach_item_drag_and_drop(row, column->window);
+        gtk_list_item_set_child(li, row);
+    }), column.get());
+    g_signal_connect(factory, "bind", G_CALLBACK(+[](GtkListItemFactory *, GtkListItem *li, gpointer) {
+        auto *obj = reinterpret_cast<_SpinelFileObj *>(gtk_list_item_get_item(li));
+        GtkWidget *row = gtk_list_item_get_child(li);
+        GtkWidget *icon = gtk_widget_get_first_child(row);
+        GtkWidget *label = gtk_widget_get_next_sibling(icon);
+        GtkWidget *arrow = gtk_widget_get_next_sibling(label);
+        FileBadge badge = classify_item(*obj->item);
+        clear_badge_classes(icon);
+        gtk_image_set_from_icon_name(GTK_IMAGE(icon), badge.icon_name);
+        gtk_widget_add_css_class(icon, badge.css_class);
+        gtk_label_set_text(GTK_LABEL(label), obj->item->name.c_str());
+        gtk_widget_set_visible(arrow, obj->item->is_dir);
+        gtk_widget_set_tooltip_text(row, obj->item->name.c_str());
+    }), nullptr);
+    column->view = gtk_list_view_new(GTK_SELECTION_MODEL(g_object_ref(column->selection)), GTK_LIST_ITEM_FACTORY(factory));
+    gtk_widget_add_css_class(column->view, "sf-listview");
+    gtk_list_view_set_enable_rubberband(GTK_LIST_VIEW(column->view), TRUE);
+    g_signal_connect(column->selection, "selection-changed", G_CALLBACK(+[](GtkSelectionModel *, guint, guint, gpointer data) {
+        column_selection_changed(static_cast<DirectoryColumn *>(data));
+    }), column.get());
+    g_signal_connect(column->view, "activate", G_CALLBACK(+[](GtkListView *, guint position, gpointer data) {
+        auto *column = static_cast<DirectoryColumn *>(data);
+        if (!column->alive->load()) return;
+        activate_column(column);
+        auto *obj = reinterpret_cast<_SpinelFileObj *>(g_list_model_get_item(G_LIST_MODEL(column->store), position));
+        if (!obj) return;
+        fs::path path = obj->item->path;
+        g_object_unref(obj);
+        open_item_action(column->window, path);
+    }), column.get());
+    auto *focus = gtk_event_controller_focus_new();
+    g_signal_connect(focus, "enter", G_CALLBACK(+[](GtkEventControllerFocus *, gpointer data) {
+        activate_column(static_cast<DirectoryColumn *>(data));
+    }), column.get());
+    gtk_widget_add_controller(column->view, focus);
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), column->view);
+    gtk_box_append(GTK_BOX(column->box), scroll);
+    attach_dir_drop_target(scroll, fw, [path]() { return path; });
+    column->message = gtk_label_new("正在读取目录…");
+    gtk_widget_add_css_class(column->message, "sf-muted");
+    gtk_widget_add_css_class(column->message, "sf-column-message");
+    gtk_label_set_wrap(GTK_LABEL(column->message), TRUE);
+    gtk_box_append(GTK_BOX(column->box), column->message);
+    gtk_box_append(GTK_BOX(fw->columns_box), column->box);
+    fw->columns.push_back(column);
+    return column;
+}
+
+void navigate_columns(FilesWin *fw, const fs::path &path) {
+    size_t keep = 0;
+    for (size_t i = 0; i < fw->columns.size(); ++i) {
+        if (fw->columns[i]->path == path) {
+            trim_columns(fw, i + 1);
+            fw->active_column = fw->columns[i].get();
+            return;
+        }
+        if (fw->columns[i]->path == path.parent_path()) keep = i + 1;
+    }
+    trim_columns(fw, keep);
+    fw->active_column = append_column(fw, path).get();
+}
+
+void refresh_columns(FilesWin *fw) {
+    ++(*fw->scan_gen);
+    if (!fw->active_column) navigate_columns(fw, fw->current_dir);
+    for (const auto &column : fw->columns) load_column(column);
+    fw->scanning = true;
+    gtk_stack_set_visible_child_name(GTK_STACK(fw->view_stack), "columns");
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(fw->content_scroll), GTK_POLICY_NEVER, GTK_POLICY_NEVER);
+    update_status_bar(fw);
+}
+
 gboolean on_key_pressed(GtkEventControllerKey *, guint keyval, guint, GdkModifierType state, gpointer d) {
     auto *fw = static_cast<FilesWin *>(d);
     bool ctrl = (state & GDK_CONTROL_MASK) != 0;
     bool shift = (state & GDK_SHIFT_MASK) != 0;
+
+    if (fw->column_mode && fw->active_column && !ctrl && !(state & GDK_ALT_MASK) &&
+        !gtk_widget_has_focus(fw->search_entry) && !gtk_widget_has_focus(fw->path_entry) &&
+        (keyval == GDK_KEY_Left || keyval == GDK_KEY_Right)) {
+        auto it = std::find_if(fw->columns.begin(), fw->columns.end(), [fw](const auto &column) {
+            return column.get() == fw->active_column;
+        });
+        if (it != fw->columns.end()) {
+            if (keyval == GDK_KEY_Left && it != fw->columns.begin()) --it;
+            else if (keyval == GDK_KEY_Right && it + 1 != fw->columns.end()) ++it;
+            gtk_widget_grab_focus((*it)->view);
+            return TRUE;
+        }
+    }
 
     if (ctrl && (keyval == GDK_KEY_h || keyval == GDK_KEY_H)) {
         fw->show_hidden = !fw->show_hidden;
@@ -2717,7 +3008,7 @@ gboolean on_key_pressed(GtkEventControllerKey *, guint keyval, guint, GdkModifie
         return TRUE;
     }
     if (ctrl && (keyval == GDK_KEY_a || keyval == GDK_KEY_A) && !gtk_widget_has_focus(fw->search_entry) && !gtk_widget_has_focus(fw->path_entry)) {
-        if (fw->selection) gtk_selection_model_select_all(GTK_SELECTION_MODEL(fw->selection));
+        if (active_selection(fw)) gtk_selection_model_select_all(active_selection(fw));
         return TRUE;
     }
     if (ctrl && (keyval == GDK_KEY_c || keyval == GDK_KEY_C) && !gtk_widget_has_focus(fw->search_entry) && !gtk_widget_has_focus(fw->path_entry)) {
@@ -2763,8 +3054,8 @@ gboolean on_key_pressed(GtkEventControllerKey *, guint keyval, guint, GdkModifie
             set_path_edit_mode(fw, false);
             return TRUE;
         }
-        if (!fw->selected_paths.empty() && fw->selection) {
-            gtk_selection_model_unselect_all(GTK_SELECTION_MODEL(fw->selection));
+        if (!fw->selected_paths.empty() && active_selection(fw)) {
+            gtk_selection_model_unselect_all(active_selection(fw));
             return TRUE;
         }
     }
@@ -2873,13 +3164,18 @@ void build_files_window(GtkApplication *app,
         apply_visible_filter(w);
     }), fw);
 
-    fw->btn_view_mode = gtk_button_new_with_label("网格视图");
-    gtk_widget_add_css_class(fw->btn_view_mode, "sf-tool-btn");
-    g_signal_connect(fw->btn_view_mode, "clicked", G_CALLBACK(+[](GtkButton *b, gpointer d) {
+    const char *view_names[] = {"列表视图", "网格视图", "分栏视图", nullptr};
+    fw->btn_view_mode = gtk_drop_down_new_from_strings(view_names);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(fw->btn_view_mode), 2);
+    gtk_widget_set_tooltip_text(fw->btn_view_mode, "切换文件夹显示方式");
+    g_signal_connect(fw->btn_view_mode, "notify::selected", G_CALLBACK(+[](GObject *obj, GParamSpec *, gpointer d) {
         auto *w = static_cast<FilesWin *>(d);
-        w->grid_mode = !w->grid_mode;
-        gtk_button_set_label(b, w->grid_mode ? "列表视图" : "网格视图");
-        gtk_stack_set_visible_child_name(GTK_STACK(w->view_stack), w->grid_mode ? "grid" : "list");
+        guint selected = gtk_drop_down_get_selected(GTK_DROP_DOWN(obj));
+        w->grid_mode = selected == 1;
+        w->column_mode = selected == 2;
+        if (w->column_mode && !is_computer_home(w->current_dir)) navigate_columns(w, w->current_dir);
+        else trim_columns(w, 0);
+        refresh_current_dir(w);
     }), fw);
 
     fw->btn_restore_trash = gtk_button_new_with_label("还原选中项");
@@ -2983,8 +3279,22 @@ void build_files_window(GtkApplication *app,
     gtk_widget_add_css_class(fw->home_box, "sf-home-wrap");
     gtk_widget_set_hexpand(fw->home_box, TRUE);
 
+    fw->columns_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    fw->columns_scroll = gtk_scrolled_window_new();
+    gtk_widget_set_vexpand(fw->columns_scroll, TRUE);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(fw->columns_scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(fw->columns_scroll), fw->columns_box);
+    g_signal_connect(gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(fw->columns_scroll)),
+                     "changed", G_CALLBACK(+[](GtkAdjustment *adjustment, gpointer) {
+        gtk_adjustment_set_value(adjustment, gtk_adjustment_get_upper(adjustment) -
+                                            gtk_adjustment_get_page_size(adjustment));
+    }), nullptr);
+
     fw->view_stack = gtk_stack_new();
     gtk_stack_set_transition_type(GTK_STACK(fw->view_stack), GTK_STACK_TRANSITION_TYPE_NONE);
+    gtk_stack_set_hhomogeneous(GTK_STACK(fw->view_stack), FALSE);
+    gtk_stack_set_vhomogeneous(GTK_STACK(fw->view_stack), FALSE);
+    gtk_stack_add_named(GTK_STACK(fw->view_stack), fw->columns_scroll, "columns");
     gtk_stack_add_named(GTK_STACK(fw->view_stack), fw->home_box, "home");
     gtk_stack_add_named(GTK_STACK(fw->view_stack), fw->list_view, "list");
     gtk_stack_add_named(GTK_STACK(fw->view_stack), fw->grid_view, "grid");

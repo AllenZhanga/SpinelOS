@@ -3076,3 +3076,30 @@ body.theme-light #btn-mic-test.is-testing {
     align-items: flex-start;
   }
 }
+
+.wallpaper-image {
+  display: block;
+  width: 100%;
+  object-fit: cover;
+  height: auto;
+  aspect-ratio: 16 / 9;
+}
+
+#builtin-wallpaper-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.ime-maintenance {
+  margin-top: 14px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ime-maintenance summary {
+  cursor: pointer;
+  width: fit-content;
+}
+
+.ime-maintenance .footer-actions {
+  margin-top: 12px;
+}
