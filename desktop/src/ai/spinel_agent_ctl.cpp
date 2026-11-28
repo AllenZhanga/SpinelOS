@@ -334,7 +334,10 @@ int main(int argc, char **argv) {
 
     if (sub == "approve" && argc >= 4) {
         std::string resp;
-        std::string pj = "{\"id\":\"" + json_escape(argv[2]) + "\",\"decision\":\"" + json_escape(argv[3]) + "\"}";
+        std::string tok = spinel::ai::read_agent_bus_admin_token();
+        std::string pj = "{\"id\":\"" + json_escape(argv[2]) +
+                         "\",\"decision\":\"" + json_escape(argv[3]) +
+                         "\",\"admin_token\":\"" + json_escape(tok) + "\"}";
         if (!try_bus_or_print(build_rpc("approval.resolve", pj), resp, 3000)) {
             std::cerr << "[offline] approve 需要运行中的 agent_bus。\n";
             return 1;

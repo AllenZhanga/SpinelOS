@@ -2317,6 +2317,7 @@ void refresh_current_dir(FilesWin *fw) {
     if (fw->btn_view_mode) gtk_widget_set_sensitive(fw->btn_view_mode, !in_home);
 
     if (in_home) {
+        ++(*fw->scan_gen);
         gtk_window_set_title(fw->win, "Spinel Files · 此电脑");
         if (fw->btn_empty_trash) gtk_widget_set_visible(fw->btn_empty_trash, FALSE);
         if (fw->btn_restore_trash) gtk_widget_set_visible(fw->btn_restore_trash, FALSE);

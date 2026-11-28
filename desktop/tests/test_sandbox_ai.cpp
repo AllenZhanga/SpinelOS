@@ -227,6 +227,7 @@ void test_ai_os_stage1_atomics() {
     EXPECT(check_agent_capability("context.clipboard", reason) == PermDecision::Deny);
     EXPECT(check_agent_capability("action.snapshot", reason) == PermDecision::Allow);
     EXPECT(check_agent_capability("action.workspace_focus", reason) == PermDecision::RequireApproval);
+    EXPECT(check_agent_capability("approval.resolve", reason) == PermDecision::Deny);
     EXPECT(check_agent_capability("unknown.evil", reason) == PermDecision::Deny);
 
     AgentPermConfig updated_perms;
@@ -477,16 +478,50 @@ void test_ai_os_stage1_atomics() {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     EXPECT(!pending_id.empty());
+    // Unprivileged agent or spoofed client=ui without admin_token must be denied
+    std::string self_approve_resp;
+    EXPECT(call_agent_bus_socket(
+        bound_sock,
+        "{\"id\":\"r0\",\"client\":\"codex\",\"method\":\"approval.resolve\",\"params\":{\"id\":\"" +
+            pending_id + "\",\"decision\":\"allow\"}}",
+        self_approve_resp, 2000));
+    EXPECT(self_approve_resp.find("\"ok\":false") != std::string::npos);
+    EXPECT(self_approve_resp.find("\"decision\":\"deny\"") != std::string::npos);
+
+    std::string spoof_ui_resp;
+    EXPECT(call_agent_bus_socket(
+        bound_sock,
+        "{\"id\":\"r0b\",\"client\":\"ui\",\"method\":\"approval.resolve\",\"params\":{\"id\":\"" +
+            pending_id + "\",\"decision\":\"allow\",\"admin_token\":\"wrong-token\"}}",
+        spoof_ui_resp, 2000));
+    EXPECT(spoof_ui_resp.find("\"ok\":false") != std::string::npos);
+    EXPECT(!list_pending_approvals().empty());
+
+    std::string admin_tok = read_agent_bus_admin_token();
+    EXPECT(!admin_tok.empty());
     std::string resolve_resp;
     EXPECT(call_agent_bus_socket(
         bound_sock,
         "{\"id\":\"r1\",\"client\":\"ui\",\"method\":\"approval.resolve\",\"params\":{\"id\":\"" +
-            pending_id + "\",\"decision\":\"allow\"}}",
+            pending_id + "\",\"decision\":\"allow\",\"admin_token\":\"" + admin_tok + "\"}}",
         resolve_resp, 2000));
     EXPECT(resolve_resp.find("\"resolved\":true") != std::string::npos);
     requester.join();
     EXPECT(focus_resp.find("\"focused\":true") != std::string::npos);
     EXPECT(focused_ws == 2 && focused_wid == 77);
+
+    // Async approvals must be removed on resolve and capped against unbounded growth
+    ApprovalRequestInfo async_apr = create_pending_approval("codex", "action.service_control", "async test", "{}");
+    EXPECT(!async_apr.id.empty());
+    EXPECT(list_pending_approvals().size() == 1);
+    EXPECT(resolve_pending_approval(async_apr.id, "deny"));
+    EXPECT(list_pending_approvals().empty());
+    EXPECT(!resolve_pending_approval(async_apr.id, "allow"));
+    for (int k = 0; k < 140; ++k) {
+        create_pending_approval("codex", "action.service_control", "flood", "{}");
+    }
+    EXPECT(list_pending_approvals().size() <= 128);
+    cancel_all_pending_approvals();
 
     auto audits = tail_agent_audit(20);
     EXPECT(!audits.empty());
