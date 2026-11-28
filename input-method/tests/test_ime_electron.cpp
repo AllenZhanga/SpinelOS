@@ -140,7 +140,8 @@ int main(int argc, char **argv) {
         require(dictionary.load_binary(argv[2]).ok, "cannot inspect paging dictionary");
         const spinel::ime::Decoder decoder(dictionary);
         for (const auto &[raw, text] : std::vector<std::pair<std::string, std::string>>{
-                 {"nh", "你好"}, {"srf", "输入法"}, {"zg", "中国"}}) {
+                 {"nh", "你好"}, {"srf", "输入法"}, {"zg", "中国"},
+                 {"shurf", "输入法"}, {"shurfa", "输入法"}, {"zhg", "中国"}}) {
             const auto candidates = decoder.candidates(raw);
             const auto found = std::find_if(candidates.begin(), candidates.end(), [&](const auto &c) { return c.text == text; });
             require(found != candidates.end(), "initial spelling candidate is missing");
@@ -149,7 +150,7 @@ int main(int argc, char **argv) {
             for (std::size_t page = 0; page < index / 7; ++page) injector.tap(KEY_EQUAL);
             injector.tap(KEY_1 + index % 7);
         }
-        expect(injector, socket, "text", "你好输入法中国", "Electron initials did not commit Chinese words");
+        expect(injector, socket, "text", "你好输入法中国输入法输入法中国", "Electron initial/mixed spelling did not commit Chinese words");
         clear(injector, socket);
         const auto choices = spinel::ime::Decoder(dictionary).candidates("shi");
         require(choices.size() > 7, "paging fixture needs a second page");
@@ -188,7 +189,7 @@ int main(int argc, char **argv) {
         const auto words = learned.lookup("shurufa");
         require(xim ? words.empty() : words.size() == 1 && words[0].text == "输入法" && words[0].count == 932,
                 "Electron confirmed input was lost or duplicated in persistent learning");
-        for (const auto raw : {"nh", "srf", "zg"}) {
+        for (const auto raw : {"nh", "srf", "zg", "shurf", "shurfa", "zhg"}) {
             const auto initials = learned.lookup(raw);
             require(xim ? initials.empty() : initials.size() == 1 && initials[0].count == 1,
                     "confirmed initials were not learned exactly once");

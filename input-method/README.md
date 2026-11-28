@@ -62,7 +62,7 @@ spinel-ime-query --binary /path/to/old.spindict --compile /path/to/new.spindict
 
 每个 seat 同时只能由一个输入法注册占用。试用前需通过现有桌面的输入法管理方式退出原后端；本程序不会自动结束其他输入法、修改桌面身份或重写全局环境。已经启动的应用可能需要重新打开并使用其原生 Wayland 输入路径。以 `Ctrl+C` 结束前台服务，再按原方式启动此前的输入法。
 
-默认中文全拼，支持多音节词的首字母简拼，例如 `nh` → 你好、`srf` → 输入法、`zg` 可选中国。歧义按词频和个人学习排序，`zg` 也可能优先显示“这个”。当前每个音节取一个字母（`zh/ch/sh` 取 `z/c/s`），不支持词内任意混合全拼与简拼。空格确认，数字选词，方向键编辑，Page Up/Down 或 `-`/`=` 翻页，Enter 提交原始输入，Esc 取消，Ctrl+空格切换中英文。默认也支持轻按 Shift 切换。没有组合或处于英文模式时，`-` 和 `=` 正常输入符号；Ctrl/Alt/Super 组合键仍交给应用。
+默认中文全拼，支持多音节词的首字母简拼，例如 `nh` → 你好、`srf` → 输入法、`zg` 可选中国。歧义按词频和个人学习排序，`zg`／`zhg` 也可能优先显示“这个”。0.4.0 支持逐音节混合全拼、单字母简拼和 `zh/ch/sh` 声母，例如 `shurf`、`shurfa` → 输入法，`zhg` 可选中国，`zhongg` → 中国；也可用撇号明确音节边界，如 `shu'r'f`。不将任意音节前缀当作简拼。空格确认，数字选词，方向键编辑，Page Up/Down 或 `-`/`=` 翻页，Enter 提交原始输入，Esc 取消，Ctrl+空格切换中英文。默认也支持轻按 Shift 切换。没有组合或处于英文模式时，`-` 和 `=` 正常输入符号；Ctrl/Alt/Super 组合键仍交给应用。
 
 服务运行后，另一终端可以执行：
 
@@ -82,7 +82,7 @@ spinel-ime-query --binary /path/to/old.spindict --compile /path/to/new.spindict
 
 ## 本机日用试用与恢复
 
-0.3.0 优先完善 labwc 上的原生 Wayland 日用路径。词库准备完成后，以桌面普通用户在终端运行：
+0.4.0 优先完善 labwc 上的原生 Wayland 日用路径。词库准备完成后，以桌面普通用户在终端运行：
 
 ```bash
 "$HOME/.local/bin/spinel-ime-try" --from-fcitx
@@ -108,7 +108,9 @@ Codex 位于 Distrobox 等应用环境时，在该环境中运行安装的控制
 "$HOME/.local/bin/spinel-ime-ctl" stop
 ```
 
-`--supervise` 仅恢复成功就绪后发生的异常退出：30 秒内最多重启 3 次，退避为 200/400/800ms；启动错误、正常停止或超出预算会退出。新 worker 重新加载已保存偏好与个人词库，语言回到启动值，不恢复或学习崩溃时未确认的组合。父监护进程退出时会请求其 worker 退出；不能把它描述为所有硬件/内核故障下的输入恢复保证。`--no-control` 下使用前台 Ctrl+C 或终止监护进程。
+`--supervise` 恢复成功就绪后的异常退出，也重试返回临时故障状态 75 的连接初始化失败和 5 秒就绪超时：30 秒内最多重启 3 次，退避为 200/400/800ms；无效配置、缺少协议、席位占用、正常停止或超出预算会退出。首次就绪前的重试不清理应用已有组合；只有成功运行后的重启才使用组合恢复逻辑。新 worker 重新加载已保存偏好与个人词库，语言回到启动值，不恢复或学习崩溃时未确认的组合。父监护进程退出时会请求其 worker 退出；不能把它描述为所有硬件/内核故障下的输入恢复保证。`--no-control` 下使用前台 Ctrl+C 或终止监护进程。
+
+`--log-file FILE` 和 `--notify-failure` 是 `--supervise` 的可选参数。日志由父进程汇总并在写入时轮转，不轮询、不调用外部守护程序；当前与两份历史各最多 1 MiB，迁移旧大文件保留末尾。通知使用标准 freedesktop 接口，最终失败时提醒一次，正常停止不提醒；没有通知服务也可以独立运行。默认不创建日志文件或发送通知。
 
 当前 XIM 单次崩溃重连有回归，但连续崩溃发生在 GTK/Xlib 同步握手期间仍可挂住客户端。因此本机 Codex 日用试用优先使用上述原生 Wayland 启动器，X11 兼容模式继续作为实验选项，不按原生 Wayland 的恢复范围承诺。
 
@@ -137,7 +139,7 @@ cmake --build build --target package_source
 
 ```bash
 python3 tests/check_source_package.py \
-  --archive build/spinel-ime-0.3.0-Source.tar.gz --labwc /usr/bin/labwc
+  --archive build/spinel-ime-0.4.0-Source.tar.gz --labwc /usr/bin/labwc
 ```
 
 该检查在临时目录解包、构建及安装到含空格的前缀，检查基础服务未链接 GTK/Qt/WebKit/VTE，并在私有 headless 合成器中启动已安装服务；不访问真实桌面的输入会话。
@@ -146,7 +148,7 @@ Arch 构建机上可将上述本地源码包制作为原生开发预览包：
 
 ```bash
 python3 packaging/package_arch.py \
-  --archive build/spinel-ime-0.3.0-Source.tar.gz --output build/packages
+  --archive build/spinel-ime-0.4.0-Source.tar.gz --output build/packages
 ```
 
 此命令需要 `makepkg` 及配方列出的构建依赖，只生成包，不安装依赖、不安装软件，也不修改系统输入法。生成的 PKGBUILD 固定本次源码包的 SHA-256。包默认包含上述授权词库及来源文件，不附带可选 GTK/Qt 模块，仍需按本说明配置应用接入。发行版的包管理器只负责文件安装，桌面协议要求保持不变。

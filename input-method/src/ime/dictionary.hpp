@@ -87,6 +87,7 @@ private:
 
     std::vector<Word> words_;
     std::vector<Node> nodes_;
+    std::vector<std::string> syllables_;
     std::uint64_t total_frequency_ = 0;
     std::size_t word_count_ = 0;
     std::shared_ptr<const MappedDictionary> mapping_;

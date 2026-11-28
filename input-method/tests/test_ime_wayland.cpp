@@ -45,6 +45,7 @@ struct Application {
     wl_buffer *buffer = nullptr;
     void *pixels = MAP_FAILED;
     bool text_focus = false, keyboard_focus = false, configured = false, surrounding_dirty = false;
+    bool edit_raw = false, hold_reports = false;
     std::uint32_t purpose = 0, hints = 0, serial = 0;
     std::string preedit, pending_preedit, pending_commit, committed;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> raw_keys;
@@ -72,7 +73,13 @@ struct Application {
             .enter = +[](void *data, wl_keyboard *, std::uint32_t, wl_surface *, wl_array *) { static_cast<Application *>(data)->keyboard_focus = true; },
             .leave = +[](void *data, wl_keyboard *, std::uint32_t, wl_surface *) { static_cast<Application *>(data)->keyboard_focus = false; },
             .key = +[](void *data, wl_keyboard *, std::uint32_t, std::uint32_t, std::uint32_t code, std::uint32_t state) {
-                static_cast<Application *>(data)->raw_keys.emplace_back(code, state);
+                auto &self = *static_cast<Application *>(data);
+                self.raw_keys.emplace_back(code, state);
+                if (self.edit_raw && state == WL_KEYBOARD_KEY_STATE_PRESSED && code == KEY_BACKSPACE && !self.committed.empty()) {
+                    auto end = self.committed.size() - 1;
+                    while (end && (static_cast<unsigned char>(self.committed[end]) & 0xc0) == 0x80) --end;
+                    self.committed.resize(end);
+                }
             },
             .modifiers = +[](void *, wl_keyboard *, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {},
             .repeat_info = +[](void *, wl_keyboard *, std::int32_t, std::int32_t) {}
@@ -80,6 +87,15 @@ struct Application {
         wl_keyboard_add_listener(keyboard, &listener, this);
     }
     void input_commit() { ++serial; zwp_text_input_v3_commit(input); wl_display_flush(display); }
+    void report_surrounding(std::uint32_t cause) {
+        auto begin = committed.size() > 4000 ? committed.size() - 4000 : 0;
+        while (begin < committed.size() && (static_cast<unsigned char>(committed[begin]) & 0xc0) == 0x80) ++begin;
+        const auto cursor = committed.size() - begin;
+        zwp_text_input_v3_set_surrounding_text(input, committed.c_str() + begin, cursor, cursor);
+        zwp_text_input_v3_set_text_change_cause(input, cause);
+        surrounding_dirty = false;
+        input_commit();
+    }
     void configure_input(bool enable = true) {
         if (enable) zwp_text_input_v3_enable(input);
         zwp_text_input_v3_set_content_type(input, hints, purpose);
@@ -130,10 +146,8 @@ struct Application {
                 self.preedit=std::move(self.pending_preedit); self.pending_preedit.clear();
                 self.surrounding_dirty |= !self.pending_commit.empty();
                 self.committed += self.pending_commit; self.pending_commit.clear();
-                if (serial == self.serial && self.surrounding_dirty && self.committed.size() <= 4000) {
-                    self.surrounding_dirty = false;
-                    zwp_text_input_v3_set_surrounding_text(self.input,self.committed.c_str(),static_cast<std::int32_t>(self.committed.size()),static_cast<std::int32_t>(self.committed.size()));
-                    self.input_commit();
+                if (!self.hold_reports && serial == self.serial && self.surrounding_dirty) {
+                    self.report_surrounding(ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_INPUT_METHOD);
                 }
             },
 #ifdef ZWP_TEXT_INPUT_V3_ACTION_SINCE_VERSION
@@ -261,10 +275,55 @@ int main(int argc,char **argv) {
         injector.type("shurufa");
         until(app,injector,[&] { return app.preedit=="shurufa"; },"composition dropped a letter");
         require(app.raw_keys.empty(),"pinyin leaked through as application key events");
+        app.hold_reports = true;
         injector.tap(KEY_SPACE);
         until(app,injector,[&] { return app.committed=="输入法"&&app.preedit.empty(); },"Chinese candidate did not commit");
         require(app.raw_keys.empty(),"candidate selection leaked raw keys");
         std::cout<<"PASS fast shurufa and Chinese commit\n";
+
+        pump(app,injector,30);
+        app.hold_reports = true; app.edit_raw = true;
+        injector.type("shurufa"); injector.tap(KEY_SPACE); injector.tap(KEY_BACKSPACE);
+        pump(app,injector,150);
+        require(app.committed == "输入法" && app.raw_keys.empty(),
+                "unacknowledged text was crossed by another commit or raw editing");
+        app.report_surrounding(ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_INPUT_METHOD);
+        until(app,injector,[&] { return app.committed == "输入法输入法"; }, "second transaction did not resume after acknowledgment");
+        require(app.raw_keys.empty(), "raw editing crossed the second unacknowledged commit");
+        app.hold_reports = false;
+        app.report_surrounding(ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_INPUT_METHOD);
+        until(app,injector,[&] { return app.committed == "输入法输入"; }, "raw editing did not resume after final acknowledgment");
+        app.report_surrounding(ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER);
+        pump(app,injector,30);
+        app.committed = "输入法";
+        app.report_surrounding(ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER);
+        pump(app,injector,30); app.raw_keys.clear();
+        std::cout<<"PASS application acknowledgment orders consecutive commits and raw editing\n";
+
+        app.edit_raw = true;
+        for (const int copies : {1, 500}) {
+            app.committed.clear();
+            for (int i = 0; i < copies; ++i) app.committed += "输入法";
+            app.report_surrounding(ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER);
+            pump(app,injector,30);
+            const auto before = app.committed;
+            const auto edited = before.substr(0, before.size() - 3);
+            injector.tap(KEY_BACKSPACE);
+            until(app,injector,[&] { return app.committed == edited; }, "raw Backspace was not delivered");
+            // Apply the key now but publish its report after the bounded wait
+            // and after a new composition has started. The large case also
+            // shifts the toolkit's surrounding-text window on the left.
+            pump(app,injector,150);
+            injector.type("shurufa");
+            until(app,injector,[&] { return app.preedit == "shurufa"; }, "composition failed after delayed raw edit");
+            app.report_surrounding(ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER);
+            pump(app,injector,30);
+            require(app.preedit == "shurufa", "late own-key report canceled a newer composition");
+            injector.tap(KEY_SPACE);
+            until(app,injector,[&] { return app.committed == edited + "输入法"; }, "late own-key report lost the next commit");
+        }
+        app.edit_raw = false; app.raw_keys.clear();
+        std::cout<<"PASS delayed raw-edit reports and shifted context windows preserve composition\n";
 
         app.committed.clear();injector.type("shurufa");
         until(app,injector,[&] { return app.preedit=="shurufa"; },"composition failed before pointer selection");

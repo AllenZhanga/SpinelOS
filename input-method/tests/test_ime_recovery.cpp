@@ -4,6 +4,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <thread>
 
 namespace {
 using namespace spinel::ime;
@@ -38,6 +39,25 @@ int main(int argc, char **argv) {
     try {
         const char *runtime = std::getenv("XDG_RUNTIME_DIR");
         require(runtime && std::string_view(runtime).starts_with("/tmp/spinel-ime-wayland-"), "private recovery test runtime is missing");
+        // Delay only this test compositor's socket, never the desktop socket.
+        const char *name = std::getenv("WAYLAND_DISPLAY");
+        require(name && !std::filesystem::path(name).is_absolute(), "private Wayland socket name is missing");
+        const auto socket_path = std::filesystem::path(runtime) / name;
+        require(socket_path.parent_path() == std::filesystem::path(runtime), "Wayland socket is outside the private runtime");
+        const auto delayed = socket_path.string() + ".delayed";
+        std::filesystem::rename(socket_path, delayed);
+        std::error_code restored;
+        std::jthread restore([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(350));
+            std::filesystem::rename(delayed, socket_path, restored);
+        });
+        Child startup;
+        startup.start(argv[1], argv[2], std::string(runtime) + "/startup-personal.log", true, true, false, true);
+        restore.join();
+        require(!restored, "cannot restore private compositor socket");
+        const auto startup_status = startup.stop();
+        require(WIFEXITED(startup_status) && WEXITSTATUS(startup_status) == 0, "temporary compositor startup recovery failed");
+        std::cout << "PASS actual service retries while private Wayland endpoint is temporarily unavailable\n";
         const bool xim = argc == 5;
         if (xim) {
             setenv("GDK_BACKEND", "x11", 1); setenv("GTK_IM_MODULE", "spinel", 1);

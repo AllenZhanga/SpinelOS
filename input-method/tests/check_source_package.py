@@ -38,7 +38,8 @@ with tempfile.TemporaryDirectory(prefix="spinel-ime-source-") as temporary:
     subprocess.run([str(service), "--version"], check=True)
     dictionary = prefix / "share/spinel-ime/system.spindict"
     assert dictionary.is_file(), "default package lacks its dictionary"
-    for spelling, expected in (("nh", "你好"), ("srf", "输入法"), ("zg", "中国")):
+    for spelling, expected in (("nh", "你好"), ("srf", "输入法"), ("zg", "中国"),
+                               ("shurf", "输入法"), ("shurfa", "输入法"), ("zhg", "中国")):
         output = subprocess.check_output([str(prefix / "bin/spinel-ime-query"), "--binary", str(dictionary),
                                           "--query", spelling], text=True)
         assert expected in output, (spelling, output)
@@ -65,6 +66,13 @@ with tempfile.TemporaryDirectory(prefix="spinel-ime-source-") as temporary:
         started = subprocess.run([args.labwc, "-C", str(config), "-S", command], env=env,
                                  capture_output=True, text=True, timeout=10)
         assert started.returncode == 0 and "Spinel input service ready" in started.stderr, (started.stdout, started.stderr)
+        log = root / "logs/session.log"
+        supervised = shlex.join([str(service), "--supervise", "--log-file", str(log), "--notify-failure",
+                                 "--no-control", "--no-learning", "--exit-after-ms", "300"])
+        recorded = subprocess.run([args.labwc, "-C", str(config), "-S", supervised], env=env,
+                                  capture_output=True, text=True, timeout=10)
+        assert recorded.returncode == 0 and 'Spinel input service ready' in log.read_text(), (recorded.stdout, recorded.stderr)
+        assert 'Input service stopped' in log.read_text() and log.stat().st_mode & 0o777 == 0o600
         print("PASS installed service starts with prefix-relative data, no session D-Bus and no Spinel desktop", flush=True)
     personal = Path(env["XDG_DATA_HOME"]) / "spinel-ime/keep.txt"
     personal.parent.mkdir(parents=True)

@@ -12,6 +12,7 @@
 
 int main(int argc, char **argv) {
     spinel::ime::WaylandOptions options;
+    spinel::ime::SupervisorOptions supervision;
     std::string dictionary, personal;
     std::string preferences_path;
     bool page_override = false, shift_override = false, theme_override = false, supervised = false;
@@ -23,6 +24,7 @@ int main(int argc, char **argv) {
             std::cout << "Usage: spinel-ime [--dictionary FILE.spindict] [--user-dictionary FILE]\n"
                          "                  [--english] [--dark] [--no-learning] [--no-shift-switch] [--page-size 3..9]\n"
                          "                  [--config FILE] [--no-control] [--xim] [--supervise] [--ready-fd FD]\n"
+                         "                  [--log-file FILE] [--notify-failure] (require --supervise)\n"
                          "       spinel-ime --version | --check-environment\n"
                          "Requires a Linux Wayland compositor with input-method-v2 and virtual-keyboard-v1.\n"
                          "Readiness writes R after input and control registration.\n";
@@ -30,6 +32,7 @@ int main(int argc, char **argv) {
         }
         if (option == "--english") { options.chinese = false; continue; }
         if (option == "--supervise") { supervised = true; continue; }
+        if (option == "--notify-failure") { supervision.notify_failure = true; continue; }
         if (option == "--recover-preedit") { options.recover_preedit = true; continue; }
         if (option == "--dark") { options.light = false; theme_override = true; continue; }
         if (option == "--no-control") { options.control_bus = false; continue; }
@@ -39,6 +42,7 @@ int main(int argc, char **argv) {
         if (i + 1 == argc) { std::cerr << "Missing option value\n"; return 2; }
         const std::string_view value(argv[++i]);
         if (option == "--dictionary") dictionary = value;
+        else if (option == "--log-file") supervision.log_file = value;
         else if (option == "--user-dictionary") personal = value;
         else if (option == "--config") preferences_path = value;
         else if (option == "--page-size" || option == "--exit-after-ms" || option == "--ready-fd") {
@@ -53,6 +57,9 @@ int main(int argc, char **argv) {
             else if (option == "--ready-fd") options.ready_fd = static_cast<int>(number);
             else options.exit_after_ms = number;
         } else { std::cerr << "Unknown option " << option << '\n'; return 2; }
+    }
+    if (!supervised && (!supervision.log_file.empty() || supervision.notify_failure)) {
+        std::cerr << "Logging and failure notification require --supervise\n"; return 2;
     }
     if (dictionary.empty()) {
         std::vector<std::filesystem::path> candidates;
@@ -79,11 +86,16 @@ int main(int argc, char **argv) {
     if (supervised) {
         std::vector<std::string> command{std::filesystem::read_symlink("/proc/self/exe").string()};
         for (int i = 1; i < argc; ++i) {
-            if (std::string_view(argv[i]) == "--supervise") continue;
-            if (std::string_view(argv[i]) == "--ready-fd") { ++i; continue; }
+            const std::string_view option(argv[i]);
+            if (option == "--supervise" || option == "--notify-failure") continue;
+            if (option == "--log-file" || option == "--ready-fd") { ++i; continue; }
             command.emplace_back(argv[i]);
+            // Preserve option values literally, even if a filename resembles
+            // one of the supervisor-only flags removed above.
+            if (option == "--dictionary" || option == "--user-dictionary" || option == "--config" ||
+                option == "--page-size" || option == "--exit-after-ms") command.emplace_back(argv[++i]);
         }
-        return spinel::ime::supervise_service(command, options.ready_fd);
+        return spinel::ime::supervise_service(command, options.ready_fd, supervision);
     }
     try {
         if (preferences_path.empty()) {

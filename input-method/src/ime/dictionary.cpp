@@ -1,4 +1,5 @@
 #include "dictionary.hpp"
+#include "abbreviation_matcher.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -256,9 +257,11 @@ std::optional<std::size_t> Dictionary::child(std::size_t node, char letter) cons
 }
 
 void Dictionary::build_index() {
+    detail::SyllableInventory inventory;
     nodes_.resize(2); // Full spelling root 0, multi-syllable initials root 1.
     for (std::size_t index = 0; index < words_.size(); ++index) {
         const auto &word = words_[index];
+        inventory.add({word.text, word.pronunciation, word.letters, word.boundaries, word.frequency});
         total_frequency_ += word.frequency;
         const std::size_t last_syllable_start = word.boundaries.size() > 1 ? word.boundaries[word.boundaries.size() - 2] : 0;
         std::size_t node = 0;
@@ -300,6 +303,7 @@ void Dictionary::build_index() {
         std::sort(node.words.begin(), node.words.end(), better_word);
         std::sort(node.completions.begin(), node.completions.end(), better_word);
     }
+    syllables_ = inventory.finish();
 }
 
 bool Dictionary::matches_boundaries(WordView word, const PinyinInput &input,
@@ -311,26 +315,21 @@ bool Dictionary::matches_boundaries(WordView word, const PinyinInput &input,
     return true;
 }
 
-// Initial spellings consume one input letter per syllable; explicit separators
-// therefore always fall on a syllable boundary. No one-letter aliases or final
-// initial completion: those would flood ordinary full-pinyin prefixes.
+// Shared syllable matching supports initials, zh/ch/sh and mixed full spelling.
 void Dictionary::append_initial_matches(const PinyinInput &input, std::size_t start,
                                         std::vector<DictionaryMatch> &result) const {
     if (nodes_.size() < 2) return;
-    std::size_t node = 1;
-    for (std::size_t pos = start; pos < input.letters.size(); ++pos) {
-        const auto next = child(node, input.letters[pos]);
-        if (!next) break;
-        node = *next;
-        std::size_t accepted = 0;
-        for (const auto index : nodes_[node].words) {
-            result.push_back({index, pos + 1, false, true});
-            if (++accepted == 128) break;
-        }
-    }
+    detail::append_abbreviations(input, start, 1, result, syllables_,
+        [&](std::size_t node, const auto &visit) {
+            for (const auto &[letter, target] : nodes_[node].children) visit(std::string_view(&letter, 1), target);
+        },
+        [&](std::size_t node, const auto &visit) {
+            for (const auto index : nodes_[node].words) if (!visit(index)) break;
+        }, [&](std::size_t index) { return word(index); });
 }
 
 std::vector<DictionaryMatch> Dictionary::matches(const PinyinInput &input, std::size_t start) const {
+    if (input.letters.size() > max_input_bytes || start >= input.letters.size()) return {};
     if (mapping_) return mapped_matches(input, start);
     std::vector<DictionaryMatch> result;
     if (nodes_.empty() || start >= input.letters.size()) return result;

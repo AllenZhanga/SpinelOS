@@ -1,4 +1,5 @@
 #include "dictionary.hpp"
+#include "abbreviation_matcher.hpp"
 #include "storage.hpp"
 
 #include <algorithm>
@@ -184,6 +185,7 @@ DictionaryLoadResult Dictionary::load_binary(const std::filesystem::path &path) 
     if (crc32({data + header_size, mapping->length - header_size}) != get32(data + 44)) return fail("dictionary checksum mismatch");
     const auto blob_size = mapping->length - mapping->offsets[5];
     std::uint64_t frequency = 0;
+    detail::SyllableInventory inventory;
     for (std::size_t i = 0; i < mapping->counts[0]; ++i) {
         const auto *entry = mapping->record(0, i, word_size);
         for (std::size_t field = 0; field < 4; ++field) {
@@ -202,6 +204,7 @@ DictionaryLoadResult Dictionary::load_binary(const std::filesystem::path &path) 
             return fail("invalid dictionary letters");
         }
         frequency += word.frequency;
+        inventory.add(word);
     }
     if (frequency != get64(data + 48)) return fail("invalid total dictionary frequency");
     for (std::size_t i = 0; i < mapping->counts[1]; ++i) {
@@ -235,6 +238,7 @@ DictionaryLoadResult Dictionary::load_binary(const std::filesystem::path &path) 
     next.word_count_ = mapping->counts[0];
     next.total_frequency_ = frequency;
     next.mapping_ = std::move(mapping);
+    next.syllables_ = inventory.finish();
     result.ok = true;
     result.entries = next.size();
     // Validation scans the whole file. Release those clean pages from this
@@ -248,35 +252,44 @@ std::vector<DictionaryMatch> Dictionary::mapped_matches(const PinyinInput &input
     std::vector<DictionaryMatch> result;
     if (start >= input.letters.size()) return result;
     const auto &map = *mapping_;
-    for (const bool abbreviated : {false, true}) {
-        if (abbreviated && map.initial_root == 0) continue; // Legacy v1: full pinyin remains readable.
-        std::size_t node = abbreviated ? map.initial_root : 0;
-        for (std::size_t pos = start; pos < input.letters.size();) {
-            const auto *parent = map.record(1, node, node_size);
-            std::optional<std::size_t> target;
-            std::size_t advance = 0;
-            for (std::size_t i = 0; i < get32(parent + 4); ++i) {
-                const auto *edge = map.record(2, get32(parent) + i, edge_size);
-                const auto label = map.string(get32(edge), get32(edge + 4));
-                if (std::string_view(input.letters).substr(pos).starts_with(label)) {
-                    target = get32(edge + 8);
-                    advance = label.size();
-                    break;
+    if (map.initial_root != 0) {
+        detail::append_abbreviations(input, start, map.initial_root, result, syllables_,
+            [&](std::size_t node, const auto &visit) {
+                const auto *parent = map.record(1, node, node_size);
+                for (std::size_t i = 0; i < get32(parent + 4); ++i) {
+                    const auto *edge = map.record(2, get32(parent) + i, edge_size);
+                    visit(map.string(get32(edge), get32(edge + 4)), get32(edge + 8));
                 }
+            },
+            [&](std::size_t node, const auto &visit) {
+                const auto *entry = map.record(1, node, node_size);
+                for (std::size_t i = 0; i < get32(entry + 12); ++i)
+                    if (!visit(get32(map.record(3, get32(entry + 8) + i, 4)))) break;
+            }, [&](std::size_t index) { return word(index); });
+    }
+    std::size_t node = 0;
+    for (std::size_t pos = start; pos < input.letters.size();) {
+        const auto *parent = map.record(1, node, node_size);
+        std::optional<std::size_t> target;
+        std::size_t advance = 0;
+        for (std::size_t i = 0; i < get32(parent + 4); ++i) {
+            const auto *edge = map.record(2, get32(parent) + i, edge_size);
+            const auto label = map.string(get32(edge), get32(edge + 4));
+            if (std::string_view(input.letters).substr(pos).starts_with(label)) {
+                target = get32(edge + 8); advance = label.size(); break;
             }
-            if (!target) break;
-            node = *target;
-            pos += advance;
-            const auto *entry = map.record(1, node, node_size);
-            for (std::size_t group : {1, 2}) {
-                if (group == 2 && (abbreviated || pos != input.letters.size())) continue;
-                std::size_t accepted = 0;
-                for (std::size_t i = 0; i < get32(entry + group * 8 + 4); ++i) {
-                    const auto index = get32(map.record(group + 2, get32(entry + group * 8) + i, 4));
-                    if (abbreviated || matches_boundaries(word(index), input, start, pos)) {
-                        result.push_back({index, pos, group == 2, abbreviated});
-                        if ((abbreviated || group == 2) && ++accepted == 128) break;
-                    }
+        }
+        if (!target) break;
+        node = *target; pos += advance;
+        const auto *entry = map.record(1, node, node_size);
+        for (std::size_t group : {1, 2}) {
+            if (group == 2 && pos != input.letters.size()) continue;
+            std::size_t accepted = 0;
+            for (std::size_t i = 0; i < get32(entry + group * 8 + 4); ++i) {
+                const auto index = get32(map.record(group + 2, get32(entry + group * 8) + i, 4));
+                if (matches_boundaries(word(index), input, start, pos)) {
+                    result.push_back({index, pos, group == 2});
+                    if (group == 2 && ++accepted == 128) break;
                 }
             }
         }

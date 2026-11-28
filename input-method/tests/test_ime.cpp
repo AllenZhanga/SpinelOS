@@ -139,15 +139,25 @@ void test_dictionary_import() {
 void test_decoder() {
     const auto dictionary = fixture();
     const Decoder decoder(dictionary);
+    EXPECT(dictionary.matches(PinyinInput{std::string(max_input_bytes + 1, 's'), {}}, 0).empty());
     const auto input_method = decoder.decode("shurufa");
     EXPECT(!input_method.empty());
     if (input_method.empty()) return;
     EXPECT(input_method[0].text == "输入法");
     EXPECT(!input_method[0].completion);
+    const auto prefix_choices = decoder.candidates("shurufa");
+    EXPECT(std::count_if(prefix_choices.begin(), prefix_choices.end(), [](const auto &value) {
+        return value.text == "输入";
+    }) == 1);
+    const auto prefix = std::find_if(prefix_choices.begin(), prefix_choices.end(), [](const auto &value) { return value.text == "输入"; });
+    EXPECT(prefix != prefix_choices.end() && prefix->consumed == 5);
     EXPECT(decoder.decode("zhongwenshurufa")[0].text == "中文输入法");
     for (const auto &[raw, expected] : std::vector<std::pair<std::string, std::string>>{
              {"nh", "你好"}, {"n'h", "你好"}, {"srf", "输入法"}, {"zg", "中国"},
-             {"zwsrf", "中文输入法"}, {"srfnihao", "输入法你好"}}) {
+             {"zwsrf", "中文输入法"}, {"srfnihao", "输入法你好"},
+             {"shurf", "输入法"}, {"shurfa", "输入法"}, {"shuruf", "输入法"},
+             {"shu'r'f", "输入法"}, {"sh'ru'fa", "输入法"}, {"zhg", "中国"},
+             {"zhongg", "中国"}, {"nhao", "你好"}, {"ni'h", "你好"}}) {
         const auto abbreviated = decoder.decode(raw);
         EXPECT(!abbreviated.empty());
         if (!abbreviated.empty()) {
@@ -174,13 +184,18 @@ void test_decoder() {
     EXPECT(decoder.decode("SHU RU FA")[0].text == "输入法");
     EXPECT(decoder.decode("xian")[0].text == "先");
     const auto separated = decoder.decode("xi'an");
-    EXPECT(separated.size() == 1);
+    EXPECT(!separated.empty());
     EXPECT(separated[0].text == "西安");
+    EXPECT(!separated[0].completion);
     EXPECT(decoder.decode("xi'")[0].text == "西");
     EXPECT(decoder.decode("shuruf")[0].text == "输入法");
-    EXPECT(decoder.decode("shuruf")[0].completion);
+    EXPECT(!decoder.decode("shuruf")[0].completion); // Final f is now a valid initial.
     EXPECT(decoder.decode("shur")[0].text == "输入");
-    EXPECT(decoder.decode("shuruf'").empty());
+    EXPECT(decoder.decode("shuruf'")[0].text == "输入法");
+    for (const auto raw : {"shuraf", "sh'ur'f"}) {
+        const auto candidates = decoder.decode(raw);
+        EXPECT(std::none_of(candidates.begin(), candidates.end(), [](const auto &value) { return value.text == "输入法"; }));
+    }
     EXPECT(decoder.decode("nv")[0].text == "女");
     EXPECT(decoder.decode("lve")[0].text == "略");
     EXPECT(decoder.decode("shi", 3).size() == 3);
@@ -332,6 +347,15 @@ void test_segment_selection() {
     const auto initials = session.handle(Key::Space);
     EXPECT(initials.committed == "输入法");
     EXPECT(initials.learning_query == "srf");
+    type(session, "shu'r'fzzz");
+    EXPECT(select("输入法").committed.empty());
+    EXPECT(session.converted() == "输入法" && session.input() == "zzz");
+    session.handle(Key::Home); session.handle(Key::Backspace);
+    EXPECT(session.input() == "shu'r'fzzz" && session.cursor() == 7);
+    session.handle(Key::Escape);
+    type(session, "shurf");
+    const auto mixed = session.handle(Key::Space);
+    EXPECT(mixed.committed == "输入法" && mixed.learning_query == "shurf");
     type(session, "zhongwenshurufa");
     EXPECT(select("中文").committed.empty());
     EXPECT(session.converted() == "中文");
@@ -407,7 +431,8 @@ void test_binary_dictionary() {
     EXPECT(mapped.mapped());
     EXPECT(mapped.size() == original.size());
     EXPECT(mapped.total_frequency() == original.total_frequency());
-    for (const auto query : {"s", "sh", "shi", "shur", "shuruf", "shurufa", "nh", "n'h", "srf", "zg", "zwsrf", "srfnihao", "zhongwenshurufa", "xi'an", "xian", "xi'", "shuruf'", "nv", "lve"}) {
+    for (const auto query : {"s", "sh", "shi", "shur", "shuruf", "shurufa", "nh", "n'h", "srf", "zg", "zwsrf", "srfnihao", "zhongwenshurufa", "xi'an", "xian", "xi'", "shuruf'", "nv", "lve",
+                            "shurf", "shurfa", "shu'r'f", "sh'ru'fa", "zhg", "zhongg", "nhao", "ni'h", "shuraf", "sh'ur'f"}) {
         const auto expected = Decoder(original).decode(query, max_candidates);
         const auto actual = Decoder(mapped).decode(query, max_candidates);
         EXPECT(actual.size() == expected.size());
@@ -469,6 +494,7 @@ void test_binary_dictionary() {
     Dictionary upgraded;
     EXPECT(upgraded.load_binary(path).ok);
     EXPECT(Decoder(upgraded).decode("srf")[0].text == "输入法");
+    EXPECT(Decoder(upgraded).decode("shurf")[0].text == "输入法");
 
     // Atomic replacement keeps already published mappings valid.
     const Dictionary retained = mapped;

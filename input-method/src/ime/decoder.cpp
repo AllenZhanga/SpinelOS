@@ -93,9 +93,15 @@ std::vector<Candidate> Decoder::candidates(std::string_view raw, std::size_t lim
         }
         while (consumed < raw.size() && (raw[consumed] == ' ' || raw[consumed] == '\'')) ++consumed;
         const auto duplicate = std::find_if(prefixes.begin(), prefixes.end(), [&](const Candidate &candidate) {
-            return candidate.text == word.text && candidate.consumed == consumed;
+            return candidate.text == word.text;
         });
         if (duplicate == prefixes.end()) prefixes.push_back({std::string(word.text), static_cast<double>(word.frequency), false, consumed});
+        else if (consumed > duplicate->consumed || (consumed == duplicate->consumed && word.frequency > duplicate->score)) {
+            // Mixed and full spellings can reach the same visible prefix. The
+            // longest match avoids duplicate rows that silently consume less.
+            duplicate->consumed = consumed;
+            duplicate->score = word.frequency;
+        }
     }
     std::sort(prefixes.begin(), prefixes.end(), [](const Candidate &a, const Candidate &b) {
         if (a.consumed != b.consumed) return a.consumed > b.consumed;

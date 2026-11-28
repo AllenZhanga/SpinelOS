@@ -83,6 +83,8 @@ struct XimFrontend::Impl {
     std::uint32_t popup_sequence = 0;
     bool popup_visible = false;
     guint source = 0, idle = 0;
+    guint popup_draw = 0;
+    bool popup_force = false, popup_reposition = false;
     bool registered = false;
     bool tracing = g_strcmp0(g_getenv("SPINEL_IME_TRACE_XIM"), "1") == 0;
     std::deque<std::pair<unsigned, std::size_t>> trace;
@@ -109,6 +111,7 @@ struct XimFrontend::Impl {
         }
         if (source) g_source_remove(source);
         if (idle) g_source_remove(idle);
+        if (popup_draw) g_source_remove(popup_draw);
         if (connection && !xcb_connection_has_error(connection)) {
             if (registered) directory(false);
             for (const auto &[id, client] : clients) xcb_destroy_window(connection, id);
@@ -250,8 +253,14 @@ struct XimFrontend::Impl {
         const auto found = clients.find(communication);
         if (found != clients.end()) { xcb_destroy_window(connection, communication); clients.erase(found); }
     }
-    void hide_popup() { if (popup && popup_visible) xcb_unmap_window(connection, popup); popup_visible = false; popup_owner.reset(); xcb_flush(connection); }
+    void hide_popup() {
+        if (popup_draw) { g_source_remove(popup_draw); popup_draw = 0; }
+        popup_force = popup_reposition = false;
+        if (popup && popup_visible) xcb_unmap_window(connection, popup);
+        popup_visible = false; popup_owner.reset(); xcb_flush(connection);
+    }
     void draw_popup(bool force = false, bool reposition = false);
+    void paint_popup(bool force, bool reposition);
     void forward(Client &client, Reader &input, std::span<const std::uint8_t> body);
     void packet(Client &client, std::span<const std::uint8_t> bytes);
     void event(xcb_generic_event_t *event);
@@ -661,6 +670,25 @@ void XimFrontend::Impl::forward(Client &client, Reader &input, std::span<const s
 }
 
 void XimFrontend::Impl::draw_popup(bool force, bool reposition) {
+    const auto [client, context] = current();
+    if (!context || !context->values.enabled || !context->session.composing()) { hide_popup(); return; }
+    popup_force |= force; popup_reposition |= reposition;
+    if (popup_draw) return;
+    // Synchronous XIM key replies must not pay for a full Cairo/Pango layout
+    // on every key. Paint the latest state at most once per display frame;
+    // commits, cancellation and focus loss still hide the popup immediately.
+    popup_draw = g_timeout_add_full(G_PRIORITY_DEFAULT_IDLE, 16, +[](void *data) -> gboolean {
+        auto &self = *static_cast<Impl *>(data);
+        self.popup_draw = 0;
+        const bool force = self.popup_force, reposition = self.popup_reposition;
+        self.popup_force = self.popup_reposition = false;
+        try { self.paint_popup(force, reposition); }
+        catch (const std::exception &) { self.hide_popup(); std::cerr << "Cannot draw XIM candidate window\n"; }
+        return G_SOURCE_REMOVE;
+    }, this, nullptr);
+}
+
+void XimFrontend::Impl::paint_popup(bool force, bool reposition) {
     const auto [client, context] = current();
     if (!context || !context->values.enabled || !context->session.composing()) { hide_popup(); return; }
     const bool unchanged = popup_visible && popup_owner == focused && popup_view.revision == context->session.revision();

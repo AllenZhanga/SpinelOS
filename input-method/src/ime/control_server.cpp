@@ -91,18 +91,32 @@ ControlServer::ControlServer(std::function<ControlState()> state, std::function<
 }
 ControlServer::~ControlServer() = default;
 
-bool ControlServer::start(std::string &error) {
+bool ControlServer::start(std::string &error, bool &temporary) {
+    temporary = false;
+    const auto connection_failure = [](GError *failure) {
+        return g_error_matches(failure, G_IO_ERROR, G_IO_ERROR_CONNECTION_REFUSED) ||
+            g_error_matches(failure, G_IO_ERROR, G_IO_ERROR_CONNECTION_CLOSED) ||
+            g_error_matches(failure, G_IO_ERROR, G_IO_ERROR_NOT_FOUND) ||
+            g_error_matches(failure, G_IO_ERROR, G_IO_ERROR_TIMED_OUT) ||
+            g_error_matches(failure, G_DBUS_ERROR, G_DBUS_ERROR_NO_SERVER) ||
+            g_error_matches(failure, G_DBUS_ERROR, G_DBUS_ERROR_DISCONNECTED) ||
+            g_error_matches(failure, G_DBUS_ERROR, G_DBUS_ERROR_NO_REPLY);
+    };
     auto &self = *impl_;
     g_autoptr(GError) failure = nullptr;
     self.bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &failure);
-    if (!self.bus) { error = failure->message; return false; }
+    if (!self.bus) { error = failure->message; temporary = connection_failure(failure); return false; }
     g_dbus_connection_set_exit_on_close(self.bus, FALSE);
     g_autoptr(GVariant) response = g_dbus_connection_call_sync(self.bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
         "org.freedesktop.DBus", "RequestName", g_variant_new("(su)", control_name, 4u), G_VARIANT_TYPE("(u)"),
         G_DBUS_CALL_FLAGS_NO_AUTO_START, 500, nullptr, &failure);
     guint32 result = 0;
     if (response) g_variant_get(response, "(u)", &result);
-    if (result != 1) { error = failure ? failure->message : "input control name is already owned"; return false; }
+    if (result != 1) {
+        error = failure ? failure->message : "input control name is already owned";
+        temporary = failure && connection_failure(failure);
+        return false;
+    }
     self.named = true;
     self.node = g_dbus_node_info_new_for_xml(
         "<node><interface name='org.spinelos.InputMethod1'>"

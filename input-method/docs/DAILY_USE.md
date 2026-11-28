@@ -31,7 +31,9 @@ sudo reboot
 
 `status` 应显示 `running`、`xim=0` 和当前词库条数。当前只把原生 Wayland 作为默认接入，不将 X11 或其他桌面的实验适配列入已完成范围。
 
-日志默认位于 `~/.local/state/spinel-ime/session.log`；配置和个人学习分别遵循 `XDG_CONFIG_HOME/spinel-ime/config.conf` 与 `XDG_DATA_HOME/spinel-ime/personal.log`。不要在服务持有个人日志锁时运行另一个写入实例。
+日志默认位于 `$XDG_STATE_HOME/spinel-ime/session.log`（默认 `~/.local/state/spinel-ime/session.log`），由原生监护进程写入并轮转：当前文件和 `.1`、`.2` 各至多 1 MiB，旧大日志迁移时保留末尾，权限为 0600，不跟随日志符号链接。配置和个人学习分别遵循 `XDG_CONFIG_HOME/spinel-ime/config.conf` 与 `XDG_DATA_HOME/spinel-ime/personal.log`。不要在服务持有个人日志锁时运行另一个写入实例。
+
+0.4.0 对明确的临时 Wayland／D-Bus 连接故障和就绪超时做有限退避重试；配置错误、协议缺失和席位占用停止，不抢占其他输入法。正常退出不提醒；最终启动失败或异常重启超限时，尝试通过 freedesktop 通知服务提醒一次，可使用设置中已有的重启按钮。通知服务不可用不会阻塞恢复或启动桌面组件。
 
 系统设置保留每页候选数、Shift 开关、试写和重启入口；顶栏可切换中英文。旧 Rime 下载、简繁切换和引擎选择入口已经删除，不再维护双后端配置。
 
@@ -53,7 +55,7 @@ distrobox enter -n spinel-ubuntu -- /usr/bin/env \
 ## 手动验收与反馈
 
 1. 输入 `shurufa` 并确认“输入法”，检查拼音完整，没有单个字母落进正文。
-2. 输入 `nh`、`srf`、`zg` 检查简拼候选。`zg` 有“这个／中国”等歧义，按数字选择后检查学习效果。
+2. 输入 `nh`、`srf`、`zg` 检查简拼，再试 `shurf`、`shurfa` → 输入法和 `zhongg` → 中国。`zg`／`zhg` 有“这个／中国”等歧义，按数字选择后检查学习效果；混拼选择以原始拼写学习。
 3. 输入 `shi` 后按 `=`、`-` 翻页；空组合和英文状态的 `-=` 应保留原符号。
 4. 检查连续输入、紧接退格、移动光标、选择替换和应用间切换，记录异常的原始拼音与操作顺序。
 5. 检查 Shift、Ctrl+Space、Shift+方向键、数字、标点，以及密码框不产生候选或学习。

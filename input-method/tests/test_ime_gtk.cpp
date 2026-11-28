@@ -54,6 +54,7 @@ int main(int argc, char **argv) {
 
         request(socket, "clear"); pump(injector, 30);
         std::string large;
+        if (toolkit == "GTK4") require(request(socket, "delay-burst") == "OK", "cannot delay private editor");
         for (int i = 0; i < 600; ++i) { injector.type("shurufa"); injector.tap(KEY_SPACE); large += "输入法"; }
         injector.tap(KEY_BACKSPACE); injector.type("shurufa"); injector.tap(KEY_SPACE);
         large.resize(large.size() - std::string("法").size()); large += "输入法";
@@ -108,6 +109,13 @@ int main(int argc, char **argv) {
         require(old_field.empty() || (toolkit == "Qt6" && old_field == "shu"), "old editor field received a stale converted commit");
         std::cout << "PASS native editor focus transition\n";
 
+        for (const auto raw : {"shurf", "shuruf", "shurfa"}) {
+            request(socket, "clear"); pump(injector, 30);
+            injector.type(raw); injector.tap(KEY_SPACE);
+            expect(injector, socket, "text", "输入法", "editor mixed spelling did not commit the expected word");
+        }
+        std::cout << "PASS native editor mixed full/initial spelling\n";
+
         for (int i = 0; i < 10; ++i) {
             request(socket, "clear"); pump(injector, 30);
             injector.type("shu"); expect(injector, socket, "preedit", "shu", "editor did not start repeated focus composition");
@@ -146,6 +154,11 @@ int main(int argc, char **argv) {
         require(words.size() == 1 && words[0].text == "输入法" && words[0].count == 719,
                 "editor confirmed input was lost or duplicated in persistent learning");
         require(learned.lookup("mimaceshi").empty(), "editor password input entered personal learning data");
+        for (const auto raw : {"shurf", "shuruf", "shurfa"}) {
+            const auto entries = learned.lookup(raw);
+            require(entries.size() == 1 && entries[0].text == "输入法" && entries[0].count == 1,
+                    "mixed spelling did not preserve its original learning query");
+        }
         std::cout << "Native editor input integration tests passed\n";
         return 0;
     } catch (const std::exception &error) { std::cerr << "[FAIL] " << error.what() << '\n'; return 1; }

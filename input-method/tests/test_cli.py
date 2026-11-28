@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory(prefix="spinel-ime-cli-") as temporary:
                 "WAYLAND_DISPLAY": "no-such-display", "DBUS_SESSION_BUS_ADDRESS": "unix:path=" + str(root / "no-bus")})
 
     def run(program, arguments, expected):
-        result = subprocess.run([program, *arguments], env=env, capture_output=True, text=True, timeout=5)
+        result = subprocess.run([program, *arguments], env=env, cwd=root, capture_output=True, text=True, timeout=5)
         assert result.returncode == expected, (arguments, result.returncode, result.stdout, result.stderr)
         return result.stdout + result.stderr
 
@@ -26,7 +26,11 @@ with tempfile.TemporaryDirectory(prefix="spinel-ime-cli-") as temporary:
     assert "Wayland: unavailable" in run(service, ["--check-environment"], 3)
     run(service, ["--dictionary", str(root / "missing.spindict")], 1)
     assert "restarting" not in run(service, ["--supervise", "--dictionary", str(root / "missing.spindict")], 1)
+    assert "Cannot load dictionary" in run(service, ["--supervise", "--dictionary", "--notify-failure"], 1)
     run(service, ["--page-size", "10"], 2)
+    run(service, ["--log-file", str(root / "should-not-exist.log")], 2)
+    run(service, ["--notify-failure"], 2)
+    assert not (root / "should-not-exist.log").exists()
     run(control, ["--help"], 0)
     run(control, ["status"], 1)
     run(control, ["toggle"], 1)

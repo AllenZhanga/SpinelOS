@@ -1,4 +1,5 @@
 #include "wayland_frontend.hpp"
+#include "supervisor.hpp"
 #include "session.hpp"
 #include "input_rules.hpp"
 #include "user_dictionary.hpp"
@@ -50,9 +51,9 @@ struct Output {
 struct TextState {
     std::string text;
     std::size_t cursor = 0, anchor = 0;
-    bool known = false;
+    bool known = false, windowed = false;
 
-    void clear() { std::fill(text.begin(), text.end(), '\0'); text.clear(); cursor = anchor = 0; known = false; }
+    void clear() { std::fill(text.begin(), text.end(), '\0'); text.clear(); cursor = anchor = 0; known = windowed = false; }
     void assign(std::string_view value, std::size_t next_cursor, std::size_t next_anchor) {
         const auto boundary = [&](std::size_t offset) {
             return offset <= value.size() && (offset == value.size() || (static_cast<unsigned char>(value[offset]) & 0xc0) != 0x80);
@@ -60,9 +61,20 @@ struct TextState {
         if (value.size() > max_text_bytes || !boundary(next_cursor) || !boundary(next_anchor) ||
             !g_utf8_validate(value.data(), static_cast<gssize>(value.size()), nullptr)) { clear(); return; }
         text = value; cursor = next_cursor; anchor = next_anchor; known = true;
+        windowed = value.size() >= max_text_bytes - 4;
     }
     bool matches(const TextState &other) const {
         return known && other.known && cursor == other.cursor && anchor == other.anchor && text == other.text;
+    }
+    bool matches_edit(const TextState &other) const {
+        if (matches(other)) return true;
+        // After Backspace at the end of a large field, toolkits replenish the
+        // left side of their 4 KiB context window. Compare the unchanged suffix,
+        // never a short fragment or a context with a selection/interior cursor.
+        return known && other.known && (windowed || other.windowed) &&
+            text.size() >= 64 && other.text.size() >= 64 && cursor == text.size() && anchor == cursor &&
+            other.cursor == other.text.size() && other.anchor == other.cursor &&
+            (text.ends_with(other.text) || other.text.ends_with(text));
     }
     void insert(std::string_view value) {
         if (!known) return;
@@ -139,6 +151,9 @@ struct Seat {
     std::uint32_t surrounding_cursor = 0, surrounding_anchor = 0, pending_cursor = 0, pending_anchor = 0;
     std::string pending_text;
     TextState observed_text, expected_text;
+    // A bounded-wait timeout is not proof that the application consumed a key.
+    // Retain its exact predicted report until it arrives or context changes.
+    TextState pending_key_text;
     TextState raw_baseline;
     std::string raw_insertions;
     std::size_t first_insertion = 0;
@@ -452,6 +467,7 @@ void Seat::cancel_text() {
     Frontend::remove_source(flush_source); flush_source = 0;
     if (ack) { wl_callback_destroy(ack); ack = nullptr; }
     frame.reset();
+    pending_key_text.clear();
     std::erase_if(outgoing, [](const Packet &packet) { return packet.kind == Packet::Kind::Commit; });
     dirty = false;
 }
@@ -466,7 +482,7 @@ void Seat::release_grab() {
     if (ack) { wl_callback_destroy(ack); ack = nullptr; }
     frame.reset(); outgoing.clear(); dirty = false;
     modifiers_known = false;
-    observed_text.clear(); expected_text.clear(); raw_baseline.clear(); raw_insertions.clear(); raw_states.clear();
+    observed_text.clear(); expected_text.clear(); pending_key_text.clear(); raw_baseline.clear(); raw_insertions.clear(); raw_states.clear();
     if (keyboard && virtual_ready) {
         const auto now = static_cast<std::uint32_t>(g_get_monotonic_time() / 1000);
         for (const auto code : emulated_down) zwp_virtual_keyboard_v1_key(keyboard, now, code, WL_KEYBOARD_KEY_STATE_RELEASED);
@@ -576,13 +592,17 @@ void Seat::initialize() {
 void Seat::done() {
     ++serial;
     owner.trace(*this, "state", pending_reset | (pending_active << 1) | (pending_external << 2) | (pending_surrounding << 3));
-    const bool own_key_change = state_wait == StateWait::Key && pending_surrounding;
     const bool was_private = private_input();
     hints = pending_hints;
     purpose = pending_purpose;
+    TextState reported;
+    if (pending_surrounding && !private_input()) reported.assign(pending_text, pending_cursor, pending_anchor);
+    const bool delayed_key_change = pending_key_text.matches_edit(reported);
+    const bool own_key_change = (state_wait == StateWait::Key && pending_surrounding) || delayed_key_change;
     decoder.set_user_dictionary(private_input() ? nullptr : owner.personal);
     const bool external_change = pending_external && (!pending_surrounding || !have_surrounding ||
         pending_hash != surrounding_hash || pending_cursor != surrounding_cursor || pending_anchor != surrounding_anchor);
+    owner.trace(*this, "context", (external_change ? 1u : 0u) | (own_key_change ? 2u : 0u));
     bool cleared = false;
     if (pending_reset || !pending_active || bypass()) {
         ++owner.context_resets;
@@ -608,6 +628,7 @@ void Seat::done() {
         have_surrounding = !private_input();
         if (!private_input()) {
             observed_text.assign(pending_text, pending_cursor, pending_anchor);
+            if (delayed_key_change) pending_key_text.clear();
             if (state_wait == StateWait::Key && !expected_text.matches(observed_text) && only_insertions && !rebased_insertions &&
                 observed_text.known && !observed_text.matches(raw_baseline) &&
                 observed_text.cursor == observed_text.anchor && observed_text.cursor >= first_insertion &&
@@ -623,14 +644,17 @@ void Seat::done() {
                 rebased_insertions = true;
                 raw_final_unique = true;
             }
-            if (observed_text.known && (state_wait == StateWait::Commit ||
-                (raw_final_unique && expected_text.matches(observed_text)))) clear_state_wait();
+            if (state_wait == StateWait::Commit && observed_text.known && !pending_external) {
+                clear_state_wait();
+            }
+            if (state_wait == StateWait::Key && observed_text.known &&
+                raw_final_unique && expected_text.matches_edit(observed_text)) clear_state_wait();
             if (state_wait == StateWait::None) expected_text = observed_text;
         }
         std::fill(pending_text.begin(), pending_text.end(), '\0'); pending_text.clear();
         pending_surrounding = false;
     }
-    if (private_input()) { observed_text.clear(); expected_text.clear(); raw_baseline.clear(); raw_insertions.clear(); raw_states.clear(); }
+    if (private_input()) { observed_text.clear(); expected_text.clear(); pending_key_text.clear(); raw_baseline.clear(); raw_insertions.clear(); raw_states.clear(); }
     active = pending_active;
     pending_reset = false;
     pending_external = false;
@@ -773,6 +797,10 @@ void Seat::clear_state_wait() {
 void Seat::await_application(StateWait kind) {
     clear_state_wait();
     state_wait = kind;
+    // A client providing valid surrounding state must finish the transaction,
+    // including its first commit, before we send the next one. A compositor
+    // sync acknowledges receipt, not application of the text by the client.
+    if (kind == StateWait::Commit && observed_text.known) return;
     state_timeout = g_timeout_add(100, +[](gpointer data) -> gboolean {
         auto &self = *static_cast<Seat *>(data);
         self.state_timeout = 0; self.state_wait = StateWait::None;
@@ -797,6 +825,7 @@ void Seat::schedule_flush() {
 void Seat::flush_packets() {
     if (ack || !active || bypass()) return;
     if (!frame) {
+        if (state_wait == StateWait::Commit) { owner.flush(); return; }
         while (!outgoing.empty() && outgoing.front().kind != Packet::Kind::Commit) {
             if (outgoing.front().kind == Packet::Kind::Key && outgoing.front().d && state_wait == StateWait::Commit) {
                 owner.flush(); return;
@@ -817,6 +846,7 @@ void Seat::flush_packets() {
                         if (packet.d) {
                             owner.trace(*this, "raw_edit", static_cast<std::uint32_t>(packet.edit));
                             predict_key(packet);
+                            pending_key_text = expected_text;
                             // An edit sequence can return to an earlier value
                             // (e.g. Backspace then reinsertion). Such metadata
                             // cannot prove that all queued edits were applied.
@@ -985,7 +1015,7 @@ void Seat::key(std::uint32_t time, std::uint32_t code, std::uint32_t pressed) {
 
 int Frontend::run() {
     display = wl_display_connect(nullptr);
-    if (!display) { std::cerr << "Cannot connect to Wayland display\n"; return 1; }
+    if (!display) { std::cerr << "Cannot connect to Wayland display\n"; return temporary_start_failure; }
     context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     loop = g_main_loop_new(nullptr, FALSE);
     if (!context || !loop) return 1;
@@ -1043,10 +1073,10 @@ int Frontend::run() {
         }
     };
     wl_registry_add_listener(registry, &listener, this);
-    if (wl_display_roundtrip(display) < 0) return 1;
+    if (wl_display_roundtrip(display) < 0) return temporary_start_failure;
     if (!manager || !virtual_manager || !compositor || !shm || seats.empty()) { std::cerr << "Required Wayland input protocols or seat are unavailable\n"; return 3; }
     for (auto &seat : seats) seat->initialize();
-    if (wl_display_roundtrip(display) < 0 || exit_code) return exit_code ? exit_code : 1;
+    if (wl_display_roundtrip(display) < 0 || exit_code) return exit_code ? exit_code : temporary_start_failure;
     for (auto &seat : seats) seat->setup_popup();
     if (options.xim) {
 #if SPINEL_HAS_XIM
@@ -1080,7 +1110,11 @@ int Frontend::run() {
             control_changed(); return true;
         }, [&] { stop(1, "Input control bus connection closed"); }, [&] { stop(0, nullptr); });
         std::string error;
-        if (!control->start(error)) { std::cerr << "Cannot start input control: " << error << '\n'; return 1; }
+        bool temporary = false;
+        if (!control->start(error, temporary)) {
+            std::cerr << "Cannot start input control: " << error << '\n';
+            return temporary ? temporary_start_failure : 1;
+        }
         control_changed();
     }
     running = true;

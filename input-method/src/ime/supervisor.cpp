@@ -1,12 +1,16 @@
 #include "supervisor.hpp"
+#include "runtime_support.hpp"
 
 #include <gio/gio.h>
+#include <gio/gunixinputstream.h>
 #include <glib-unix.h>
 #include <cerrno>
 #include <csignal>
 #include <deque>
 #include <fcntl.h>
 #include <iostream>
+#include <memory>
+#include <limits>
 #include <sys/prctl.h>
 #include <unistd.h>
 
@@ -15,24 +19,44 @@ namespace {
 
 struct Supervisor {
     const std::vector<std::string> &command;
+    const SupervisorOptions options;
+    std::unique_ptr<SessionLog> file_log;
+    std::ostream diagnostic;
     GMainLoop *loop = g_main_loop_new(nullptr, FALSE);
     GSubprocess *child = nullptr;
     int notify_fd, pipe_fd = -1;
     guint pipe_source = 0, deadline = 0, retry = 0, kill_deadline = 0;
     guint term_source = 0, interrupt_source = 0;
-    bool ready = false, stopping = false;
+    guint output_source = 0;
+    int output_fd = -1;
+    bool ready = false, ever_ready = false, startup_timeout = false, stopping = false;
     int result = 1;
     std::deque<gint64> failures;
 
-    Supervisor(const std::vector<std::string> &command, int notify_fd) : command(command), notify_fd(notify_fd) {}
+    Supervisor(const std::vector<std::string> &command, int notify_fd, const SupervisorOptions &options)
+        : command(command), options(options), file_log(options.log_file.empty() ? nullptr : std::make_unique<SessionLog>(options.log_file)),
+          diagnostic(file_log ? static_cast<std::streambuf *>(file_log.get()) : std::cerr.rdbuf()), notify_fd(notify_fd) {}
 
     ~Supervisor() {
-        for (auto source : {pipe_source, deadline, retry, kill_deadline, term_source, interrupt_source})
+        for (auto source : {pipe_source, deadline, retry, kill_deadline, term_source, interrupt_source, output_source})
             if (source) g_source_remove(source);
         if (pipe_fd >= 0) close(pipe_fd);
         if (notify_fd >= 0) close(notify_fd);
         g_clear_object(&child);
         g_main_loop_unref(loop);
+    }
+
+    bool drain_output(std::size_t budget = 65536) {
+        if (output_fd < 0) return false;
+        char bytes[4096];
+        std::size_t total = 0;
+        while (total < budget) {
+            const auto size = read(output_fd, bytes, sizeof(bytes));
+            if (size > 0) { diagnostic.write(bytes, size); total += static_cast<std::size_t>(size); continue; }
+            if (size < 0 && errno == EINTR) continue;
+            return size < 0 && (errno == EAGAIN || errno == EWOULDBLOCK);
+        }
+        return true;
     }
 
     void close_pipe(bool cancel_deadline = true) {
@@ -63,6 +87,7 @@ struct Supervisor {
         if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
         if (count == 1 && value == 'R') {
             ready = true;
+            ever_ready = true;
             if (notify_fd >= 0) {
                 do { count = write(notify_fd, "R", 1); } while (count < 0 && errno == EINTR);
                 close(notify_fd); notify_fd = -1;
@@ -76,10 +101,13 @@ struct Supervisor {
 
     bool launch() {
         ready = false;
+        startup_timeout = false;
         int descriptors[2];
         if (pipe2(descriptors, O_CLOEXEC | O_NONBLOCK) != 0) return false;
         pipe_fd = descriptors[0];
-        g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_NONE);
+        const auto flags = file_log ? static_cast<GSubprocessFlags>(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_MERGE)
+                                    : G_SUBPROCESS_FLAGS_NONE;
+        g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(flags);
         g_subprocess_launcher_take_fd(launcher, descriptors[1], 3);
         const auto parent = getpid();
         g_subprocess_launcher_set_child_setup(launcher, +[](void *data) {
@@ -88,7 +116,7 @@ struct Supervisor {
             if (prctl(PR_SET_PDEATHSIG, SIGTERM) != 0 || getppid() != parent) _exit(1);
         }, GINT_TO_POINTER(parent), nullptr);
         auto values = command;
-        if (!failures.empty()) values.push_back("--recover-preedit");
+        if (ever_ready) values.push_back("--recover-preedit");
         values.insert(values.end(), {"--ready-fd", "3"});
         std::vector<const char *> arguments;
         for (const auto &value : values) arguments.push_back(value.c_str());
@@ -96,8 +124,26 @@ struct Supervisor {
         g_autoptr(GError) error = nullptr;
         child = g_subprocess_launcher_spawnv(launcher, arguments.data(), &error);
         if (!child) {
-            std::cerr << "Cannot start input worker: " << error->message << '\n';
+            diagnostic << "Cannot start input worker: " << error->message << '\n';
             close_pipe(); return false;
+        }
+        if (file_log) {
+            output_fd = g_unix_input_stream_get_fd(G_UNIX_INPUT_STREAM(g_subprocess_get_stdout_pipe(child)));
+            const auto current = fcntl(output_fd, F_GETFL);
+            if (current < 0 || fcntl(output_fd, F_SETFL, current | O_NONBLOCK) != 0) {
+                diagnostic << "Cannot capture input worker diagnostics\n";
+                g_subprocess_force_exit(child);
+                g_subprocess_wait(child, nullptr, nullptr);
+                output_fd = -1; close_pipe(); g_clear_object(&child);
+                return false;
+            }
+            output_source = g_unix_fd_add(output_fd, static_cast<GIOCondition>(G_IO_IN | G_IO_HUP | G_IO_ERR),
+                +[](int, GIOCondition, void *data) -> gboolean {
+                    auto &self = *static_cast<Supervisor *>(data);
+                    if (self.drain_output()) return G_SOURCE_CONTINUE;
+                    self.output_source = 0;
+                    return G_SOURCE_REMOVE;
+                }, this);
         }
         pipe_source = g_unix_fd_add(pipe_fd, static_cast<GIOCondition>(G_IO_IN | G_IO_HUP | G_IO_ERR),
             +[](int, GIOCondition, void *data) -> gboolean {
@@ -108,7 +154,8 @@ struct Supervisor {
         deadline = g_timeout_add(5000, +[](void *data) -> gboolean {
             auto &self = *static_cast<Supervisor *>(data);
             self.deadline = 0;
-            std::cerr << "Input worker did not become ready within five seconds\n";
+            self.startup_timeout = true;
+            self.diagnostic << "Input worker did not become ready within five seconds\n";
             g_subprocess_force_exit(self.child);
             return G_SOURCE_REMOVE;
         }, this);
@@ -117,10 +164,15 @@ struct Supervisor {
             g_subprocess_wait_finish(G_SUBPROCESS(process), completion, nullptr);
             self.read_ready();
             self.close_pipe();
+            self.drain_output(std::numeric_limits<std::size_t>::max());
+            if (self.output_source) { g_source_remove(self.output_source); self.output_source = 0; }
+            self.output_fd = -1;
             if (self.kill_deadline) { g_source_remove(self.kill_deadline); self.kill_deadline = 0; }
             const bool clean = g_subprocess_get_if_exited(self.child) && g_subprocess_get_exit_status(self.child) == 0;
+            const bool temporary = g_subprocess_get_if_exited(self.child) &&
+                g_subprocess_get_exit_status(self.child) == temporary_start_failure;
             g_clear_object(&self.child);
-            if (self.stopping || clean || !self.ready) {
+            if (self.stopping || clean || (!self.ready && !temporary && !self.startup_timeout)) {
                 if (!self.stopping) self.result = clean ? 0 : 1;
                 g_main_loop_quit(self.loop); return;
             }
@@ -128,11 +180,11 @@ struct Supervisor {
             while (!self.failures.empty() && now - self.failures.front() > 30 * G_USEC_PER_SEC) self.failures.pop_front();
             self.failures.push_back(now);
             if (self.failures.size() > 3) {
-                std::cerr << "Input worker restart limit reached; leaving input released\n";
+                self.diagnostic << "Input worker restart limit reached; leaving input released\n";
                 g_main_loop_quit(self.loop); return;
             }
             const unsigned delay = 200u << (self.failures.size() - 1);
-            std::cerr << "Input worker failed; restarting in " << delay << " ms\n";
+            self.diagnostic << "Input worker failed; restarting in " << delay << " ms\n";
             self.retry = g_timeout_add(delay, +[](void *data) -> gboolean {
                 auto &self = *static_cast<Supervisor *>(data);
                 self.retry = 0;
@@ -154,16 +206,23 @@ struct Supervisor {
             self.interrupt_source = 0; self.stop(); return G_SOURCE_REMOVE;
         }, this);
         if (launch()) g_main_loop_run(loop);
+        if (result != 0 && options.notify_failure) notify_input_failure();
         return result;
     }
 };
 
 }  // namespace
 
-int supervise_service(const std::vector<std::string> &command, int ready_fd) {
+int supervise_service(const std::vector<std::string> &command, int ready_fd, const SupervisorOptions &options) {
     if (command.empty()) return 2;
-    Supervisor supervisor(command, ready_fd);
-    return supervisor.run();
+    try {
+        Supervisor supervisor(command, ready_fd, options);
+        return supervisor.run();
+    } catch (const std::exception &error) {
+        std::cerr << "Cannot supervise input: " << error.what() << '\n';
+        if (options.notify_failure) notify_input_failure();
+        return 1;
+    }
 }
 
 }  // namespace spinel::ime

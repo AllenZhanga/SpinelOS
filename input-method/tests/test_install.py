@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory(prefix="spinel-ime-install-") as temporary:
     (stage / "runtime").mkdir(mode=0o700)
     service = stage / bindir.lstrip("/") / "spinel-ime"
     result = subprocess.run([str(service), "--no-learning", "--no-control"], env=isolated, capture_output=True, text=True, timeout=5)
-    assert result.returncode == 1 and "Cannot connect to Wayland display" in result.stderr, (
+    assert result.returncode == 75 and "Cannot connect to Wayland display" in result.stderr, (
         "installed dictionary was not resolved before the disconnected Wayland check", result.stderr)
     override = Path(isolated["XDG_DATA_HOME"]) / "spinel-ime/system.spindict"
     override.parent.mkdir(parents=True)

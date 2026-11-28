@@ -37,4 +37,5 @@ done
 export GTK_IM_MODULE=wayland
 export QT_IM_MODULE='' XMODIFIERS='' SDL_IM_MODULE=''
 unset GTK_IM_MODULE_FILE SPINEL_IME_GTK3_DIRECT_KEYS
-exec "$prefix/bin/spinel-ime" --supervise --dictionary "$prefix/share/spinel-ime/system.spindict" >>"$state/session.log" 2>&1
+exec "$prefix/bin/spinel-ime" --supervise --dictionary "$prefix/share/spinel-ime/system.spindict" \
+  --log-file "$state/session.log" --notify-failure

@@ -95,6 +95,7 @@ import os, signal, sys, time
 from pathlib import Path
 root=Path(os.environ['IME_SESSION_TEST_ROOT'])
 assert '--supervise' in sys.argv and '--dictionary' in sys.argv
+assert '--log-file' in sys.argv and '--notify-failure' in sys.argv
 assert os.environ['GTK_IM_MODULE']=='wayland'
 assert not os.environ.get('QT_IM_MODULE') and not os.environ.get('GTK_IM_MODULE_FILE')
 def stop(*args):

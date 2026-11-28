@@ -6,7 +6,7 @@
 #include <sys/stat.h>
 
 namespace {
-struct Field { GtkWidget *entry = nullptr; std::string preedit; };
+struct Field { GtkWidget *entry = nullptr; std::string preedit; bool delay_burst = false; };
 struct Probe {
     GtkApplication *application = nullptr;
     GtkWidget *window = nullptr;
@@ -53,6 +53,7 @@ struct Probe {
         if (name == "text1") return text(fields[0].entry);
         if (name == "text2") return text(fields[1].entry);
         if (name == "preedit") return fields[active].preedit;
+        if (name == "delay-burst") { fields[active].delay_burst = true; return "OK"; }
         if (name == "focus1" || name == "focus2") {
             active = name == "focus1" ? 0 : 1;
             gtk_widget_grab_focus(fields[active].entry);
@@ -91,6 +92,15 @@ struct Probe {
 #if GTK_MAJOR_VERSION >= 4
             gtk_box_append(GTK_BOX(box), fields[i].entry);
             auto *delegate = gtk_editable_get_delegate(GTK_EDITABLE(fields[i].entry));
+            g_signal_connect(delegate, "changed", G_CALLBACK(+[](GtkEditable *editable, gpointer data) {
+                auto &field = *static_cast<Field *>(data);
+                if (field.delay_burst && std::char_traits<char>::length(gtk_editable_get_text(editable)) > 4000) {
+                    field.delay_burst = false;
+                    // Model a busy application while processing a large commit.
+                    // Only this private probe stalls, never the input service.
+                    g_usleep(180000);
+                }
+            }), &fields[i]);
             g_signal_connect(delegate, "preedit-changed", G_CALLBACK(+[](GtkText *, const char *text, gpointer data) {
                 static_cast<Field *>(data)->preedit = text ? text : "";
             }), &fields[i]);
