@@ -335,6 +335,19 @@ void test_segment_selection() {
     EXPECT(bounded.handle(Key::Space).rejected);
     EXPECT(bounded.preedit().size() <= max_text_bytes);
     EXPECT(bounded.handle(Key::Enter).committed == std::string(max_input_bytes, 'a'));
+
+    type(session, "shurufazzz");
+    const auto unknown = session.finalize();
+    EXPECT(unknown.committed == "shurufazzz");
+    EXPECT(unknown.learning_query.empty());
+    type(session, "shurufa");
+    const auto complete = session.finalize();
+    EXPECT(complete.committed == "输入法");
+    EXPECT(complete.learning_query == "shurufa");
+    type(session, "shi");
+    session.handle(Key::NextCandidate);
+    const auto selected_text = session.candidates()[session.selected()].text;
+    EXPECT(session.finalize().committed == selected_text);
 }
 
 void test_binary_dictionary() {

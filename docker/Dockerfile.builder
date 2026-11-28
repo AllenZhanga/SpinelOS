@@ -20,6 +20,9 @@ RUN printf 'Server = https://mirrors.aliyun.com/archlinux/$repo/os/$arch\nServer
         wlr-protocols \
         labwc \
         python \
+        dbus \
+        grim \
+        noto-fonts-cjk \
         git \
     && pacman -Scc --noconfirm
 

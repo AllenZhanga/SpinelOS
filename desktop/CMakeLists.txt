@@ -16,6 +16,8 @@ pkg_check_modules(LAYER_SHELL REQUIRED IMPORTED_TARGET gtk4-layer-shell-0)
 pkg_check_modules(VTE4 REQUIRED IMPORTED_TARGET vte-2.91-gtk4)
 pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
 pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
+pkg_check_modules(PANGOCAIRO REQUIRED IMPORTED_TARGET pangocairo)
+pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
 
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 
@@ -392,10 +394,15 @@ add_custom_command(OUTPUT "${TEXT_INPUT_HDR}" "${TEXT_INPUT_SRC}"
     COMMAND "${WAYLAND_SCANNER}" private-code "${TEXT_INPUT_XML}" "${TEXT_INPUT_SRC}"
     DEPENDS "${TEXT_INPUT_XML}")
 
-add_executable(spinel-ime src/ime/main.cpp src/ime/wayland_frontend.cpp
+add_library(spinel-ime-renderer STATIC src/ime/candidate_renderer.cpp)
+target_include_directories(spinel-ime-renderer PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(spinel-ime-renderer PUBLIC PkgConfig::PANGOCAIRO PkgConfig::FONTCONFIG)
+target_compile_options(spinel-ime-renderer PRIVATE -Wall -Wextra)
+
+add_executable(spinel-ime src/ime/main.cpp src/ime/wayland_frontend.cpp src/ime/candidate_window.cpp
     "${IME_HDR}" "${IME_SRC}" "${VKEYBOARD_HDR}" "${VKEYBOARD_SRC}" "${TEXT_INPUT_HDR}")
 target_include_directories(spinel-ime PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(spinel-ime PRIVATE spinel-ime-core PkgConfig::WAYLAND_CLIENT PkgConfig::XKBCOMMON PkgConfig::GIO_UNIX)
+target_link_libraries(spinel-ime PRIVATE spinel-ime-core spinel-ime-renderer PkgConfig::WAYLAND_CLIENT PkgConfig::XKBCOMMON PkgConfig::GIO_UNIX)
 target_compile_options(spinel-ime PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
 
 set(XDG_SHELL_XML "${WAYLAND_PROTOCOLS_DATADIR}/stable/xdg-shell/xdg-shell.xml")
@@ -406,17 +413,31 @@ add_custom_command(OUTPUT "${XDG_SHELL_HDR}" "${XDG_SHELL_SRC}"
     COMMAND "${WAYLAND_SCANNER}" private-code "${XDG_SHELL_XML}" "${XDG_SHELL_SRC}"
     DEPENDS "${XDG_SHELL_XML}")
 add_executable(spinel-ime-wayland-tests tests/test_ime_wayland.cpp
-    "${XDG_SHELL_HDR}" "${XDG_SHELL_SRC}" "${TEXT_INPUT_HDR}" "${TEXT_INPUT_SRC}" "${VKEYBOARD_HDR}" "${VKEYBOARD_SRC}")
+    "${XDG_SHELL_HDR}" "${XDG_SHELL_SRC}" "${TEXT_INPUT_HDR}" "${TEXT_INPUT_SRC}" "${VKEYBOARD_HDR}" "${VKEYBOARD_SRC}"
+    "${VPOINTER_HDR}" "${VPOINTER_SRC}")
 target_include_directories(spinel-ime-wayland-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(spinel-ime-wayland-tests PRIVATE spinel-ime-core PkgConfig::WAYLAND_CLIENT PkgConfig::XKBCOMMON)
+target_link_libraries(spinel-ime-wayland-tests PRIVATE spinel-ime-core PkgConfig::WAYLAND_CLIENT PkgConfig::XKBCOMMON PkgConfig::PANGOCAIRO)
 target_compile_options(spinel-ime-wayland-tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
+
+add_executable(spinel-ime-gtk-probe tests/ime_gtk_probe.cpp)
+target_link_libraries(spinel-ime-gtk-probe PRIVATE PkgConfig::GTK4 PkgConfig::GIO_UNIX)
+target_compile_options(spinel-ime-gtk-probe PRIVATE -Wall -Wextra)
+add_executable(spinel-ime-gtk-tests tests/test_ime_gtk.cpp "${VKEYBOARD_HDR}" "${VKEYBOARD_SRC}" "${VPOINTER_HDR}" "${VPOINTER_SRC}")
+target_include_directories(spinel-ime-gtk-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(spinel-ime-gtk-tests PRIVATE PkgConfig::WAYLAND_CLIENT PkgConfig::XKBCOMMON)
+target_compile_options(spinel-ime-gtk-tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
 
 add_executable(spinel-ime-tests tests/test_ime.cpp)
 target_link_libraries(spinel-ime-tests PRIVATE spinel-ime-core)
 target_compile_options(spinel-ime-tests PRIVATE -Wall -Wextra)
 
+add_executable(spinel-ime-render-tests tests/test_ime_render.cpp)
+target_link_libraries(spinel-ime-render-tests PRIVATE spinel-ime-renderer)
+target_compile_options(spinel-ime-render-tests PRIVATE -Wall -Wextra)
+
 enable_testing()
 add_test(NAME spinel_unit_tests_ime COMMAND spinel-ime-tests)
+add_test(NAME spinel_ime_render COMMAND spinel-ime-render-tests)
 find_program(LABWC_EXECUTABLE labwc)
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(LABWC_EXECUTABLE AND Python3_Interpreter_FOUND)
@@ -426,6 +447,13 @@ if(LABWC_EXECUTABLE AND Python3_Interpreter_FOUND)
         --client "$<TARGET_FILE:spinel-ime-wayland-tests>" --compiler "$<TARGET_FILE:spinel-ime-query>"
         --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/ime_wayland_fixture.tsv")
     set_tests_properties(spinel_ime_wayland PROPERTIES TIMEOUT 40)
+    add_test(NAME spinel_ime_gtk COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_ime_wayland.py"
+        --labwc "${LABWC_EXECUTABLE}" --service "$<TARGET_FILE:spinel-ime>"
+        --client "$<TARGET_FILE:spinel-ime-gtk-tests>" --probe "$<TARGET_FILE:spinel-ime-gtk-probe>"
+        --compiler "$<TARGET_FILE:spinel-ime-query>"
+        --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/ime_wayland_fixture.tsv")
+    set_tests_properties(spinel_ime_gtk PROPERTIES TIMEOUT 40)
 endif()
 configure_file(../archiso/airootfs/usr/local/bin/spinel-wine spinel-wine COPYONLY)
 configure_file(../archiso/airootfs/usr/local/bin/spinel-pkg spinel-pkg COPYONLY)

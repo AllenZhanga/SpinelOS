@@ -26,6 +26,7 @@ public:
     explicit Session(const Decoder &decoder, std::size_t page_size = 7);
     KeyResult handle(Key key, char character = 0);
     KeyResult set_chinese(bool enabled);
+    KeyResult finalize();
     void focus_out();
 
     bool chinese() const { return chinese_; }

@@ -48,6 +48,15 @@ std::string Session::raw_input() const {
     return result + input_;
 }
 
+KeyResult Session::finalize() {
+    if (!composing()) return {};
+    if (selected_ < candidates_.size() && candidates_[selected_].consumed == input_.size()) return select(selected_);
+    for (std::size_t i = 0; i < candidates_.size(); ++i) {
+        if (candidates_[i].consumed == input_.size()) return select(i);
+    }
+    return commit(converted_ + input_);
+}
+
 void Session::unselect() {
     if (segments_.empty()) return;
     auto segment = std::move(segments_.back());
@@ -152,6 +161,7 @@ KeyResult Session::handle(Key key, char character) {
         default:
             return {};
     }
+    ++revision_;
     return {true, {}, false};
 }
 

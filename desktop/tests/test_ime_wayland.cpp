@@ -1,8 +1,11 @@
+#include "ime_wayland_test_support.hpp"
 #include "ime/user_dictionary.hpp"
 #include "text-input-unstable-v3-client-protocol.h"
 #include "virtual-keyboard-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
+#include "wlr-virtual-pointer-unstable-v1-client-protocol.h"
 
+#include <cairo.h>
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
 
@@ -24,103 +27,7 @@ extern char **environ;
 
 namespace {
 
-void require(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
-using Clock = std::chrono::steady_clock;
-
-struct Child {
-    pid_t pid = -1;
-    ~Child() { stop(); }
-    void start(const char *program, const char *dictionary, const std::string &personal, bool learning = true) {
-        std::vector<std::string> values{program, "--dictionary", dictionary, "--user-dictionary", personal};
-        if (!learning) values.push_back("--no-learning");
-        std::vector<char *> args;
-        for (auto &value : values) args.push_back(value.data());
-        args.push_back(nullptr);
-        require(posix_spawn(&pid, program, nullptr, nullptr, args.data(), environ) == 0, "cannot start input service");
-    }
-    void stop(int signal = SIGTERM) {
-        if (pid <= 0) return;
-        kill(pid, signal);
-        int status = 0;
-        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-        pid = -1;
-    }
-};
-
-struct Injector {
-    wl_display *display = nullptr;
-    wl_registry *registry = nullptr;
-    wl_seat *seat = nullptr;
-    zwp_virtual_keyboard_manager_v1 *manager = nullptr;
-    zwp_virtual_keyboard_v1 *keyboard = nullptr;
-    xkb_context *context = nullptr;
-    xkb_keymap *keymap = nullptr;
-    xkb_state *state = nullptr;
-    ~Injector() {
-        if (keyboard) zwp_virtual_keyboard_v1_destroy(keyboard);
-        if (manager) zwp_virtual_keyboard_manager_v1_destroy(manager);
-        if (seat) wl_seat_release(seat);
-        if (registry) wl_registry_destroy(registry);
-        if (display) { wl_display_flush(display); wl_display_disconnect(display); }
-        if (state) xkb_state_unref(state);
-        if (keymap) xkb_keymap_unref(keymap);
-        if (context) xkb_context_unref(context);
-    }
-    void initialize() {
-        display = wl_display_connect(nullptr);
-        require(display, "cannot connect injector");
-        registry = wl_display_get_registry(display);
-        static const wl_registry_listener listener = {
-            .global = +[](void *data, wl_registry *registry, std::uint32_t id, const char *name, std::uint32_t version) {
-                auto &self = *static_cast<Injector *>(data);
-                if (std::strcmp(name, wl_seat_interface.name) == 0 && !self.seat) {
-                    self.seat = static_cast<wl_seat *>(wl_registry_bind(registry, id, &wl_seat_interface, std::min(version, 5u)));
-                    static const wl_seat_listener seat_listener = {
-                        .capabilities = +[](void *, wl_seat *, std::uint32_t) {}, .name = +[](void *, wl_seat *, const char *) {}
-                    };
-                    wl_seat_add_listener(self.seat, &seat_listener, &self);
-                } else if (std::strcmp(name, zwp_virtual_keyboard_manager_v1_interface.name) == 0) {
-                    self.manager = static_cast<zwp_virtual_keyboard_manager_v1 *>(wl_registry_bind(registry, id, &zwp_virtual_keyboard_manager_v1_interface, 1));
-                }
-            },
-            .global_remove = +[](void *, wl_registry *, std::uint32_t) {}
-        };
-        wl_registry_add_listener(registry, &listener, this);
-        require(wl_display_roundtrip(display) >= 0 && seat && manager, "injector protocols unavailable");
-        context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-        xkb_rule_names names{}; names.layout = "us";
-        keymap = xkb_keymap_new_from_names(context, &names, XKB_KEYMAP_COMPILE_NO_FLAGS);
-        require(keymap, "cannot make test keymap");
-        state = xkb_state_new(keymap);
-        char *text = xkb_keymap_get_as_string(keymap, XKB_KEYMAP_FORMAT_TEXT_V1);
-        require(text, "cannot serialize test keymap");
-        const auto size = std::strlen(text) + 1;
-        const int fd = memfd_create("spinel-ime-test-keymap", MFD_CLOEXEC);
-        require(fd >= 0 && ftruncate(fd, static_cast<off_t>(size)) == 0, "cannot allocate test keymap");
-        require(write(fd, text, size) == static_cast<ssize_t>(size), "cannot write test keymap");
-        free(text);
-        keyboard = zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(manager, seat);
-        zwp_virtual_keyboard_v1_keymap(keyboard, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, fd, static_cast<std::uint32_t>(size));
-        close(fd);
-        require(wl_display_roundtrip(display) >= 0, "cannot register virtual keyboard");
-    }
-    void key(std::uint32_t code, bool pressed) {
-        const auto now = static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
-        zwp_virtual_keyboard_v1_key(keyboard, now, code, pressed ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED);
-        xkb_state_update_key(state, code + 8, pressed ? XKB_KEY_DOWN : XKB_KEY_UP);
-        zwp_virtual_keyboard_v1_modifiers(keyboard, xkb_state_serialize_mods(state, XKB_STATE_MODS_DEPRESSED),
-            xkb_state_serialize_mods(state, XKB_STATE_MODS_LATCHED), xkb_state_serialize_mods(state, XKB_STATE_MODS_LOCKED),
-            xkb_state_serialize_layout(state, XKB_STATE_LAYOUT_EFFECTIVE));
-        wl_display_flush(display);
-    }
-    void tap(std::uint32_t code) { key(code, true); key(code, false); }
-    void type(std::string_view text) {
-        static const std::uint32_t codes[] = {KEY_A,KEY_B,KEY_C,KEY_D,KEY_E,KEY_F,KEY_G,KEY_H,KEY_I,KEY_J,KEY_K,KEY_L,KEY_M,
-            KEY_N,KEY_O,KEY_P,KEY_Q,KEY_R,KEY_S,KEY_T,KEY_U,KEY_V,KEY_W,KEY_X,KEY_Y,KEY_Z};
-        for (char value : text) { require(value >= 'a' && value <= 'z', "test input is not ASCII pinyin"); tap(codes[value - 'a']); }
-    }
-    void toggle() { key(KEY_LEFTCTRL, true); tap(KEY_SPACE); key(KEY_LEFTCTRL, false); }
-};
+using namespace spinel::ime::testing;
 
 struct Application {
     wl_display *display = nullptr;
@@ -297,6 +204,31 @@ void until(Application &app, Injector &injector, const std::function<bool()> &co
     }
 }
 
+void click_selected(Application &app,Injector &injector,const std::string &file) {
+    pump(app,injector,40);
+    char *args[]={const_cast<char *>("grim"),const_cast<char *>(file.c_str()),nullptr};
+    pid_t pid=-1;
+    require(posix_spawnp(&pid,"grim",nullptr,nullptr,args,environ)==0,"cannot start test screen capture");
+    int status=0;
+    while (waitpid(pid,&status,0)<0&&errno==EINTR) {}
+    require(WIFEXITED(status)&&WEXITSTATUS(status)==0,"candidate screen capture failed");
+    auto *image=cairo_image_surface_create_from_png(file.c_str());
+    require(cairo_surface_status(image)==CAIRO_STATUS_SUCCESS,"cannot read candidate capture");
+    cairo_surface_flush(image);
+    const int width=cairo_image_surface_get_width(image),height=cairo_image_surface_get_height(image);
+    const int stride=cairo_image_surface_get_stride(image)/4;
+    const auto *pixels=reinterpret_cast<const std::uint32_t *>(cairo_image_surface_get_data(image));
+    int left=width,right=-1,top=height,bottom=-1;
+    for (int y=0;y<height;++y) for (int x=0;x<width;++x) {
+        if ((pixels[y*stride+x]&0xffffffu)==0x026fa8u) {
+            left=std::min(left,x);right=std::max(right,x);top=std::min(top,y);bottom=std::max(bottom,y);
+        }
+    }
+    cairo_surface_destroy(image);
+    require(left<=right&&top<=bottom,"selected candidate was not visible in compositor output");
+    injector.click(static_cast<unsigned>((left+right)/2),static_cast<unsigned>((top+bottom)/2),width,height);
+}
+
 }  // namespace
 
 int main(int argc,char **argv) {
@@ -311,7 +243,7 @@ int main(int argc,char **argv) {
         pump(app,injector,100);
 
         Child conflicting;
-        conflicting.start(argv[1],argv[2],personal,false);
+        conflicting.start(argv[1],argv[2],personal,false,false);
         int conflict_status=0;
         bool conflict_exited=false;
         until(app,injector,[&] {
@@ -330,6 +262,15 @@ int main(int argc,char **argv) {
         until(app,injector,[&] { return app.committed=="输入法"&&app.preedit.empty(); },"Chinese candidate did not commit");
         require(app.raw_keys.empty(),"candidate selection leaked raw keys");
         std::cout<<"PASS fast shurufa and Chinese commit\n";
+
+        app.committed.clear();injector.type("shurufa");
+        until(app,injector,[&] { return app.preedit=="shurufa"; },"composition failed before pointer selection");
+        const char *capture=std::getenv("SPINEL_IME_TEST_SCREENSHOT");
+        const auto screenshot=capture ? std::string(capture) : (std::filesystem::path(runtime)/"candidate.png").string();
+        click_selected(app,injector,screenshot);
+        until(app,injector,[&] { return app.committed=="输入法"&&app.preedit.empty(); },"pointer selection failed");
+        require(app.keyboard_focus,"candidate popup stole keyboard focus");
+        std::cout<<"PASS visible candidate popup and pointer selection\n";
 
         app.committed.clear();
         std::string expected;
@@ -366,6 +307,15 @@ int main(int argc,char **argv) {
         app.committed.clear();
         std::cout<<"PASS Shift switching and Chinese punctuation\n";
 
+        injector.type("https");injector.key(KEY_LEFTSHIFT,true);injector.tap(KEY_SEMICOLON);injector.key(KEY_LEFTSHIFT,false);
+        until(app,injector,[&] { return app.committed=="https:"&&app.raw_keys.size()==2; },"raw English punctuation was converted");
+        app.committed.clear();app.raw_keys.clear();
+        injector.tap(KEY_3);injector.tap(KEY_DOT);injector.tap(KEY_1);injector.tap(KEY_4);
+        until(app,injector,[&] { return app.committed=="3.14"; },"numeric decimal point was converted");
+        require(app.raw_keys.empty(),"numeric text mixed with raw keyboard events");
+        app.committed.clear();app.raw_keys.clear();
+        std::cout<<"PASS raw English punctuation and numeric decimal point\n";
+
         injector.type("shurufa");until(app,injector,[&] { return app.preedit=="shurufa"; },"composition failed before repeat test");
         injector.key(KEY_BACKSPACE,true);
         until(app,injector,[&] { return app.preedit.empty(); },"held Backspace did not repeat");
@@ -381,6 +331,11 @@ int main(int argc,char **argv) {
         std::cout<<"PASS password passthrough\n";
 
         injector.type("shu");until(app,injector,[&] { return app.preedit=="shu"; },"composition did not resume after password field");
+        zwp_text_input_v3_set_surrounding_text(app.input,"",0,0);
+        zwp_text_input_v3_set_text_change_cause(app.input,ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER);
+        app.input_commit();pump(app,injector,30);
+        require(app.preedit=="shu","unchanged editor state interrupted composition");
+        zwp_text_input_v3_set_surrounding_text(app.input,"ab",1,1);
         zwp_text_input_v3_set_text_change_cause(app.input,ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER);
         app.input_commit();until(app,injector,[&] { return app.preedit.empty(); },"external cursor reset did not clear composition");
         injector.type("shurufa");injector.tap(KEY_SPACE);
@@ -394,7 +349,8 @@ int main(int argc,char **argv) {
         until(app,injector,[&] { return app.text_focus; },"service did not recover after restart");
         pump(app,injector,50);injector.type("shurufa");injector.tap(KEY_SPACE);
         until(app,injector,[&] { return app.committed=="输入法"; },"Chinese input failed after service restart");
-        service.stop();
+        const auto service_status = service.stop();
+        require(WIFEXITED(service_status) && WEXITSTATUS(service_status) == 0, "input service did not exit cleanly");
         {
             spinel::ime::UserDictionary learned;require(learned.open(personal).ok,"cannot reopen service learning log");
             require(!learned.lookup("shurufa").empty(),"normal commits were not learned");

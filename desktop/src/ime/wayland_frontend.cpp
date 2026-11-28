@@ -1,6 +1,7 @@
 #include "wayland_frontend.hpp"
 #include "session.hpp"
 #include "user_dictionary.hpp"
+#include "candidate_window.hpp"
 
 #include "input-method-unstable-v2-client-protocol.h"
 #include "text-input-unstable-v3-client-protocol.h"
@@ -18,6 +19,7 @@
 #include <deque>
 #include <fcntl.h>
 #include <iostream>
+#include <linux/input-event-codes.h>
 #include <memory>
 #include <set>
 #include <sys/mman.h>
@@ -28,6 +30,13 @@ namespace spinel::ime {
 namespace {
 
 struct Frontend;
+
+struct Output {
+    Frontend *owner = nullptr;
+    wl_output *output = nullptr;
+    std::uint32_t id = 0;
+    int scale = 1, width = 1280, height = 720, transform = 0;
+};
 
 struct Seat {
     struct KeymapFile {
@@ -48,6 +57,10 @@ struct Seat {
     };
     Frontend &owner;
     wl_seat *seat = nullptr;
+    wl_pointer *pointer = nullptr;
+    bool pointer_focus = false;
+    double pointer_x = 0, pointer_y = 0, scroll = 0;
+    std::unique_ptr<CandidateWindow> popup;
     zwp_input_method_v2 *method = nullptr;
     zwp_virtual_keyboard_v1 *keyboard = nullptr;
     zwp_input_method_keyboard_grab_v2 *grab = nullptr;
@@ -61,9 +74,14 @@ struct Seat {
     std::unique_ptr<Frame> frame;
     wl_callback *ack = nullptr;
     guint flush_source = 0;
+    enum class StateWait { None, Commit, Key } state_wait = StateWait::None;
+    guint state_timeout = 0;
     bool dirty = false, virtual_ready = false;
     std::array<std::uint32_t, 4> last_modifiers{};
     bool modifiers_known = false;
+    bool last_digit = false, pending_digit = false, have_surrounding = false, pending_surrounding = false;
+    std::size_t surrounding_hash = 0, pending_hash = 0;
+    std::uint32_t surrounding_cursor = 0, surrounding_anchor = 0, pending_cursor = 0, pending_anchor = 0;
     std::uint32_t registry_id = 0, serial = 0, hints = 0, purpose = 0;
     std::uint32_t pending_hints = 0, pending_purpose = 0;
     bool active = false, pending_active = false, pending_reset = false, pending_external = false;
@@ -75,8 +93,12 @@ struct Seat {
     Seat(Frontend &parent, wl_seat *seat, std::uint32_t id);
     ~Seat();
     void initialize();
+    void setup_popup();
+    void setup_pointer();
+    void update_popup();
     void done();
     void release_grab();
+    void cancel_text();
     void stop_repeat();
     void start_repeat(std::uint32_t code);
     void set_keymap(std::uint32_t format, int fd, std::uint32_t size);
@@ -85,6 +107,8 @@ struct Seat {
     void publish(const KeyResult &result);
     void enqueue(Packet packet);
     void schedule_flush();
+    void await_application(StateWait kind);
+    void clear_state_wait();
     void flush_packets();
     void forward_key(std::uint32_t time, std::uint32_t code, std::uint32_t pressed);
     bool bypass() const;
@@ -98,6 +122,9 @@ struct Frontend {
     const Dictionary &dictionary;
     wl_display *display = nullptr;
     wl_registry *registry = nullptr;
+    wl_compositor *compositor = nullptr;
+    wl_shm *shm = nullptr;
+    std::unordered_map<wl_output *, std::unique_ptr<Output>> outputs;
     zwp_input_method_manager_v2 *manager = nullptr;
     zwp_virtual_keyboard_manager_v1 *virtual_manager = nullptr;
     xkb_context *context = nullptr;
@@ -108,7 +135,7 @@ struct Frontend {
     std::vector<guint> sources;
     bool running = false;
     int exit_code = 0;
-    std::size_t consumed = 0, forwarded = 0, commits = 0, retries = 0;
+    std::size_t consumed = 0, forwarded = 0, commits = 0, retries = 0, state_timeouts = 0;
 
     Frontend(const Dictionary &dictionary, UserDictionary *user, const WaylandOptions &settings)
         : options(settings), personal(user), dictionary(dictionary) {}
@@ -120,8 +147,14 @@ struct Frontend {
             remove_source(learning_source);
         }
         seats.clear();
+        for (const auto &[proxy, output] : outputs) {
+            if (wl_proxy_get_version(reinterpret_cast<wl_proxy *>(proxy)) >= 3) wl_output_release(proxy);
+            else wl_output_destroy(proxy);
+        }
         if (manager) zwp_input_method_manager_v2_destroy(manager);
         if (virtual_manager) zwp_virtual_keyboard_manager_v1_destroy(virtual_manager);
+        if (shm) wl_shm_destroy(shm);
+        if (compositor) wl_compositor_destroy(compositor);
         if (registry) wl_registry_destroy(registry);
         if (display) { wl_display_flush(display); wl_display_disconnect(display); }
         if (context) xkb_context_unref(context);
@@ -149,8 +182,11 @@ struct Frontend {
     }
     void learn(const KeyResult &result) {
         if (!personal || !options.learning || result.learning_query.empty() || result.committed.empty()) return;
+        const auto &text = result.learning_text.empty() ? result.committed : result.learning_text;
+        // Longer phrases can be committed, but do not fit a personal word record.
+        if (!valid_dictionary_text(text)) return;
         if (learning.size() >= 256) { std::cerr << "Learning queue is full\n"; return; }
-        learning.emplace_back(result.learning_query, result.learning_text.empty() ? result.committed : result.learning_text);
+        learning.emplace_back(result.learning_query, text);
         if (learning_source) return;
         learning_source = g_idle_add(+[](gpointer data) -> gboolean {
             auto &self = *static_cast<Frontend *>(data);
@@ -164,12 +200,17 @@ struct Frontend {
         }, this);
     }
     int run();
+    void update_outputs() { for (const auto &seat : seats) if (seat->popup) seat->popup->refresh_outputs(); }
 };
 
 Seat::Seat(Frontend &parent, wl_seat *surface_seat, std::uint32_t id)
     : owner(parent), seat(surface_seat), decoder(parent.dictionary, parent.personal), session(decoder, parent.options.page_size), registry_id(id) {
     static const wl_seat_listener listener = {
-        .capabilities = +[](void *, wl_seat *, std::uint32_t) {},
+        .capabilities = +[](void *data, wl_seat *, std::uint32_t capabilities) {
+            auto &self = *static_cast<Seat *>(data);
+            if (capabilities & WL_SEAT_CAPABILITY_POINTER) self.setup_pointer();
+            else if (self.pointer) { wl_pointer_release(self.pointer); self.pointer = nullptr; self.pointer_focus = false; }
+        },
         .name = +[](void *, wl_seat *, const char *) {}
     };
     wl_seat_add_listener(seat, &listener, this);
@@ -178,11 +219,87 @@ Seat::Seat(Frontend &parent, wl_seat *surface_seat, std::uint32_t id)
 
 Seat::~Seat() {
     release_grab();
+    popup.reset();
+    if (pointer) wl_pointer_release(pointer);
     if (state) xkb_state_unref(state);
     if (keymap) xkb_keymap_unref(keymap);
     if (keyboard) zwp_virtual_keyboard_v1_destroy(keyboard);
     if (method) zwp_input_method_v2_destroy(method);
     if (seat) wl_seat_release(seat);
+}
+
+void Seat::setup_popup() {
+    if (popup) return;
+    popup = std::make_unique<CandidateWindow>(owner.compositor, owner.shm, method, [&] { owner.flush(); },
+        [&](void *proxy) {
+            const auto found = owner.outputs.find(static_cast<wl_output *>(proxy));
+            if (found == owner.outputs.end()) return std::pair{1, 1280};
+            const auto &output = *found->second;
+            return std::pair{output.scale, (output.transform % 2 ? output.height : output.width) / std::max(1, output.scale)};
+        }, [&](const char *error) { owner.stop(1, error); });
+    popup->set_light(owner.options.light);
+    update_popup();
+}
+
+void Seat::update_popup() {
+    if (!popup) return;
+    CandidateView view;
+    if (active && !bypass() && session.chinese()) view.preedit = session.preedit();
+    view.cursor = session.converted().size() + session.cursor();
+    view.revision = session.revision();
+    const auto page = session.candidate_page();
+    for (const auto &candidate : page) view.words.push_back(candidate.text);
+    view.selected = session.selected() - session.page() * owner.options.page_size;
+    view.previous = session.page() > 0;
+    view.next = (session.page() + 1) * owner.options.page_size < session.candidates().size();
+    popup->update(std::move(view));
+}
+
+void Seat::setup_pointer() {
+    if (pointer) return;
+    pointer = wl_seat_get_pointer(seat);
+    static const wl_pointer_listener listener = {
+        .enter = +[](void *data, wl_pointer *, std::uint32_t, wl_surface *surface, wl_fixed_t x, wl_fixed_t y) {
+            auto &self = *static_cast<Seat *>(data);
+            self.pointer_focus = self.popup && self.popup->surface() == surface;
+            self.pointer_x = wl_fixed_to_double(x); self.pointer_y = wl_fixed_to_double(y);
+        },
+        .leave = +[](void *data, wl_pointer *, std::uint32_t, wl_surface *) { static_cast<Seat *>(data)->pointer_focus = false; },
+        .motion = +[](void *data, wl_pointer *, std::uint32_t, wl_fixed_t x, wl_fixed_t y) {
+            auto &self = *static_cast<Seat *>(data); self.pointer_x=wl_fixed_to_double(x); self.pointer_y=wl_fixed_to_double(y);
+        },
+        .button = +[](void *data, wl_pointer *, std::uint32_t, std::uint32_t, std::uint32_t button, std::uint32_t state) {
+            auto &self = *static_cast<Seat *>(data);
+            if (!self.pointer_focus || !self.popup || button != BTN_LEFT || state != WL_POINTER_BUTTON_STATE_PRESSED) return;
+            const auto hit = self.popup->hit(self.pointer_x, self.pointer_y, self.session.revision());
+            if (hit == -2) self.publish(self.session.handle(Key::PreviousPage));
+            else if (hit == -3) self.publish(self.session.handle(Key::NextPage));
+            else if (hit >= 0 && hit < 9) self.publish(self.session.handle(Key::Digit, static_cast<char>('1' + hit)));
+        },
+        .axis = +[](void *data, wl_pointer *, std::uint32_t, std::uint32_t axis, wl_fixed_t value) {
+            auto &self = *static_cast<Seat *>(data);
+            if (!self.pointer_focus || axis != WL_POINTER_AXIS_VERTICAL_SCROLL) return;
+            self.scroll += wl_fixed_to_double(value);
+            if (self.scroll >= 10) { self.publish(self.session.handle(Key::NextPage)); self.scroll -= 10; }
+            else if (self.scroll <= -10) { self.publish(self.session.handle(Key::PreviousPage)); self.scroll += 10; }
+        },
+        .frame = +[](void *, wl_pointer *) {},
+        .axis_source = +[](void *, wl_pointer *, std::uint32_t) {},
+        .axis_stop = +[](void *data, wl_pointer *, std::uint32_t, std::uint32_t) { static_cast<Seat *>(data)->scroll = 0; },
+        .axis_discrete = +[](void *, wl_pointer *, std::uint32_t, std::int32_t) {},
+#ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
+        .axis_value120 = +[](void *, wl_pointer *, std::uint32_t, std::int32_t) {},
+#endif
+#ifdef WL_POINTER_AXIS_RELATIVE_DIRECTION_SINCE_VERSION
+        .axis_relative_direction = +[](void *, wl_pointer *, std::uint32_t, std::uint32_t) {},
+#endif
+#ifdef WL_POINTER_WARP_SINCE_VERSION
+        .warp = +[](void *data, wl_pointer *, wl_fixed_t x, wl_fixed_t y) {
+            auto &self = *static_cast<Seat *>(data); self.pointer_x=wl_fixed_to_double(x); self.pointer_y=wl_fixed_to_double(y);
+        },
+#endif
+    };
+    wl_pointer_add_listener(pointer, &listener, this);
 }
 
 bool Seat::private_input() const {
@@ -199,8 +316,17 @@ bool Seat::bypass() const {
 
 void Seat::stop_repeat() { Frontend::remove_source(repeat_source); repeat_source = 0; }
 
+void Seat::cancel_text() {
+    Frontend::remove_source(flush_source); flush_source = 0;
+    if (ack) { wl_callback_destroy(ack); ack = nullptr; }
+    frame.reset();
+    std::erase_if(outgoing, [](const Packet &packet) { return packet.kind == Packet::Kind::Commit; });
+    dirty = false;
+}
+
 void Seat::release_grab() {
     stop_repeat();
+    clear_state_wait();
     Frontend::remove_source(flush_source); flush_source = 0;
     if (ack) { wl_callback_destroy(ack); ack = nullptr; }
     frame.reset(); outgoing.clear(); dirty = false;
@@ -251,9 +377,17 @@ void Seat::initialize() {
             auto &self = *static_cast<Seat *>(data);
             self.pending_active = true; self.pending_reset = true;
             self.pending_hints = 0; self.pending_purpose = 0;
+            self.pending_surrounding = false; self.pending_external = false; self.pending_digit = false;
         },
         .deactivate = +[](void *data, zwp_input_method_v2 *) { static_cast<Seat *>(data)->pending_active = false; },
-        .surrounding_text = +[](void *, zwp_input_method_v2 *, const char *, std::uint32_t, std::uint32_t) {},
+        .surrounding_text = +[](void *data, zwp_input_method_v2 *, const char *text, std::uint32_t cursor, std::uint32_t anchor) {
+            auto &self = *static_cast<Seat *>(data);
+            const std::string_view surrounding(text ? text : "");
+            self.pending_hash = std::hash<std::string_view>{}(surrounding);
+            self.pending_cursor = cursor; self.pending_anchor = anchor;
+            self.pending_digit = cursor > 0 && cursor <= surrounding.size() && surrounding[cursor - 1] >= '0' && surrounding[cursor - 1] <= '9';
+            self.pending_surrounding = true;
+        },
         .text_change_cause = +[](void *data, zwp_input_method_v2 *, std::uint32_t cause) {
             static_cast<Seat *>(data)->pending_external = cause == ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER;
         },
@@ -270,24 +404,36 @@ void Seat::initialize() {
 
 void Seat::done() {
     ++serial;
+    const bool own_key_change = state_wait == StateWait::Key && pending_surrounding;
+    if (pending_surrounding) clear_state_wait();
     const bool was_private = private_input();
     hints = pending_hints;
     purpose = pending_purpose;
     decoder.set_user_dictionary(private_input() ? nullptr : owner.personal);
+    const bool external_change = pending_external && (!pending_surrounding || !have_surrounding ||
+        pending_hash != surrounding_hash || pending_cursor != surrounding_cursor || pending_anchor != surrounding_anchor);
     bool cleared = false;
     if (pending_reset || !pending_active || bypass()) {
         release_grab();
         session.focus_out();
+        have_surrounding = false;
         cleared = true;
-    } else if (pending_external || was_private != private_input()) {
-        release_grab();
+    } else if ((external_change && !own_key_change) || was_private != private_input()) {
+        cancel_text();
         session.focus_out();
         cleared = true;
     }
     if (cleared) { single_quote = false; double_quote = false; }
+    if (cleared || (pending_surrounding && !have_surrounding)) last_digit = pending_digit;
+    if (pending_surrounding) {
+        surrounding_hash = pending_hash; surrounding_cursor = pending_cursor; surrounding_anchor = pending_anchor;
+        have_surrounding = !private_input();
+        pending_surrounding = false;
+    }
     active = pending_active;
     pending_reset = false;
     pending_external = false;
+    update_popup();
     if (!active || bypass()) { owner.flush(); return; }
     if (!grab) {
         grab = zwp_input_method_v2_grab_keyboard(method);
@@ -319,18 +465,21 @@ void Seat::done() {
         zwp_input_method_keyboard_grab_v2_add_listener(grab, &listener, this);
     }
     if (cleared) publish({true, {}, false});
+    if (!state_timeout && (dirty || !outgoing.empty())) schedule_flush();
     owner.flush();
 }
 
 void Seat::publish(const KeyResult &result) {
     if (!active || !method || bypass()) return;
     if (!result.committed.empty()) {
+        last_digit = result.committed.back() >= '0' && result.committed.back() <= '9';
         Packet packet{Packet::Kind::Commit};
         packet.result = result;
         if (private_input()) packet.result.learning_query.clear();
         enqueue(std::move(packet));
     }
     dirty = true;
+    update_popup();
     schedule_flush();
 }
 
@@ -342,7 +491,33 @@ void Seat::enqueue(Packet packet) {
 
 void Seat::forward_key(std::uint32_t time, std::uint32_t code, std::uint32_t pressed) {
     Packet packet{Packet::Kind::Key}; packet.a = time; packet.b = code; packet.c = pressed;
+    if (state && pressed == WL_KEYBOARD_KEY_STATE_PRESSED) {
+        const auto symbol = xkb_state_key_get_one_sym(state, code + 8);
+        const auto character = xkb_state_key_get_utf32(state, code + 8);
+        // These keys can change the application's text or selection. Native
+        // toolkits may defer key dispatch while processing IM callbacks eagerly.
+        packet.d = character >= 0x20 || symbol == XKB_KEY_BackSpace || symbol == XKB_KEY_Delete ||
+            symbol == XKB_KEY_Left || symbol == XKB_KEY_Right || symbol == XKB_KEY_Up || symbol == XKB_KEY_Down ||
+            symbol == XKB_KEY_Home || symbol == XKB_KEY_End || symbol == XKB_KEY_Return || symbol == XKB_KEY_Tab;
+    }
     enqueue(std::move(packet));
+}
+
+void Seat::clear_state_wait() {
+    Frontend::remove_source(state_timeout); state_timeout = 0;
+    state_wait = StateWait::None;
+}
+
+void Seat::await_application(StateWait kind) {
+    clear_state_wait();
+    state_wait = kind;
+    state_timeout = g_timeout_add(100, +[](gpointer data) -> gboolean {
+        auto &self = *static_cast<Seat *>(data);
+        self.state_timeout = 0; self.state_wait = StateWait::None;
+        ++self.owner.state_timeouts;
+        self.schedule_flush();
+        return G_SOURCE_REMOVE;
+    }, this);
 }
 
 void Seat::schedule_flush() {
@@ -359,6 +534,9 @@ void Seat::flush_packets() {
     if (ack || !active || bypass()) return;
     if (!frame) {
         while (!outgoing.empty() && outgoing.front().kind != Packet::Kind::Commit) {
+            if (outgoing.front().kind == Packet::Kind::Key && outgoing.front().d && state_wait != StateWait::None) {
+                owner.flush(); return;
+            }
             auto packet = std::move(outgoing.front()); outgoing.pop_front();
             switch (packet.kind) {
                 case Packet::Kind::Keymap:
@@ -372,11 +550,13 @@ void Seat::flush_packets() {
                         zwp_virtual_keyboard_v1_key(keyboard, packet.a, packet.b, packet.c);
                         if (packet.c == WL_KEYBOARD_KEY_STATE_PRESSED) emulated_down.insert(packet.b);
                         else emulated_down.erase(packet.b);
+                        if (packet.d) await_application(StateWait::Key);
                     }
                     break;
                 case Packet::Kind::Commit: break;
             }
         }
+        if (state_wait == StateWait::Key) { owner.flush(); return; }
         auto next = std::make_unique<Frame>();
         while (!outgoing.empty() && outgoing.front().kind == Packet::Kind::Commit &&
                next->text.size() + outgoing.front().result.committed.size() <= max_text_bytes) {
@@ -409,6 +589,7 @@ void Seat::flush_packets() {
         } else {
             self.owner.commits += self.frame->records.size();
             for (const auto &record : self.frame->records) self.owner.learn(record);
+            if (!self.frame->text.empty()) self.await_application(StateWait::Commit);
             self.frame.reset();
         }
         if (self.frame || self.dirty || !self.outgoing.empty()) self.schedule_flush();
@@ -419,7 +600,7 @@ void Seat::flush_packets() {
 
 std::string Seat::punctuation(std::uint32_t character) {
     switch (character) {
-        case ',': return "，"; case '.': return "。"; case '?': return "？"; case '!': return "！";
+        case ',': return "，"; case '.': return last_digit && !session.composing() ? "." : "。"; case '?': return "？"; case '!': return "！";
         case ':': return "："; case ';': return "；"; case '(': return "（"; case ')': return "）";
         case '[': return "【"; case ']': return "】"; case '<': return "《"; case '>': return "》";
         case '"': double_quote = !double_quote; return double_quote ? "“" : "”";
@@ -464,20 +645,19 @@ bool Seat::process_symbol(std::uint32_t code) {
     }
     auto result = session.handle(key, static_cast<char>(character));
     if (result.consumed) { publish(result); return true; }
-    const auto punctuation_text = punctuation(character);
+    auto punctuation_text = punctuation(character);
+    if (punctuation_text.empty() && character >= 0x20 && character != 0x7f) {
+        char literal[16]{};
+        const auto length = xkb_state_key_get_utf8(state, code + 8, literal, sizeof(literal));
+        if (length > 0 && length < static_cast<int>(sizeof(literal))) punctuation_text.assign(literal, static_cast<std::size_t>(length));
+    }
     if (!punctuation_text.empty()) {
-        // Finalize any remaining segments before committing the punctuation.
-        std::string converted;
-        std::string original = session.raw_input();
-        bool learnable = false;
-        for (std::size_t segment = 0; session.composing() && segment < max_input_bytes; ++segment) {
-            const auto part = session.handle(Key::Space);
-            learnable |= !part.learning_query.empty();
-            converted += part.committed;
-            if (part.rejected) { converted += session.handle(Key::Enter).committed; break; }
-        }
-        KeyResult commit{true, converted + punctuation_text, false};
-        if (learnable && !original.empty()) commit.learning_query = std::move(original);
+        const bool selected_prefix = !session.converted().empty();
+        const bool had_input = session.composing();
+        const auto finalized = session.finalize();
+        const auto &converted = finalized.committed;
+        if (had_input && !selected_prefix && finalized.learning_query.empty() && character < 128) punctuation_text.assign(1, static_cast<char>(character));
+        KeyResult commit{true, converted + punctuation_text, false, finalized.learning_query};
         // Learn the converted phrase, excluding punctuation that has no pinyin.
         if (commit.committed.size() > max_text_bytes) {
             publish({true, converted, false, commit.learning_query});
@@ -526,6 +706,9 @@ void Seat::key(std::uint32_t time, std::uint32_t code, std::uint32_t pressed) {
         if (shift) { shift_tap = down.empty(); shift_time = time; }
         else shift_tap = false;
         const bool consumed = !shift && process_symbol(code);
+        const auto character = state ? xkb_state_key_get_utf32(state, code + 8) : 0;
+        if (!consumed && character >= 0x20) last_digit = character >= '0' && character <= '9';
+        else if (symbol == XKB_KEY_BackSpace || symbol == XKB_KEY_Delete) last_digit = false;
         down[code] = consumed;
         if (consumed) { ++owner.consumed; start_repeat(code); }
         else { ++owner.forwarded; forward_key(time, code, pressed); }
@@ -547,22 +730,57 @@ int Frontend::run() {
                 self.manager = static_cast<zwp_input_method_manager_v2 *>(wl_registry_bind(registry, id, &zwp_input_method_manager_v2_interface, 1));
             } else if (std::strcmp(name, zwp_virtual_keyboard_manager_v1_interface.name) == 0) {
                 self.virtual_manager = static_cast<zwp_virtual_keyboard_manager_v1 *>(wl_registry_bind(registry, id, &zwp_virtual_keyboard_manager_v1_interface, 1));
+            } else if (std::strcmp(name, wl_compositor_interface.name) == 0 && version >= 4) {
+                self.compositor = static_cast<wl_compositor *>(wl_registry_bind(registry, id, &wl_compositor_interface, std::min(version, 6u)));
+            } else if (std::strcmp(name, wl_shm_interface.name) == 0) {
+                self.shm = static_cast<wl_shm *>(wl_registry_bind(registry, id, &wl_shm_interface, 1));
+                static const wl_shm_listener listener = {.format = +[](void *, wl_shm *, std::uint32_t) {}};
+                wl_shm_add_listener(self.shm, &listener, &self);
+            } else if (std::strcmp(name, wl_output_interface.name) == 0) {
+                auto output = std::make_unique<Output>(); output->owner = &self; output->id = id;
+                output->output = static_cast<wl_output *>(wl_registry_bind(registry, id, &wl_output_interface, std::min(version, 4u)));
+                static const wl_output_listener listener = {
+                    .geometry = +[](void *data, wl_output *, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+                                    std::int32_t, const char *, const char *, std::int32_t transform) { static_cast<Output *>(data)->transform = transform; },
+                    .mode = +[](void *data, wl_output *, std::uint32_t flags, std::int32_t width, std::int32_t height, std::int32_t) {
+                        auto &self = *static_cast<Output *>(data); if (flags & WL_OUTPUT_MODE_CURRENT) { self.width = width; self.height = height; }
+                    },
+                    .done = +[](void *data, wl_output *) { static_cast<Output *>(data)->owner->update_outputs(); },
+                    .scale = +[](void *data, wl_output *, std::int32_t scale) { static_cast<Output *>(data)->scale = std::max(1, scale); },
+#ifdef WL_OUTPUT_NAME_SINCE_VERSION
+                    .name = +[](void *, wl_output *, const char *) {},
+#endif
+#ifdef WL_OUTPUT_DESCRIPTION_SINCE_VERSION
+                    .description = +[](void *, wl_output *, const char *) {},
+#endif
+                };
+                wl_output_add_listener(output->output, &listener, output.get());
+                self.outputs.emplace(output->output, std::move(output));
             } else if (std::strcmp(name, wl_seat_interface.name) == 0 && version >= 5) {
                 auto seat = std::make_unique<Seat>(self, static_cast<wl_seat *>(wl_registry_bind(registry, id, &wl_seat_interface, std::min(version, 7u))), id);
-                if (self.running) seat->initialize();
+                if (self.running) { seat->initialize(); seat->setup_popup(); }
                 self.seats.push_back(std::move(seat));
             }
         },
         .global_remove = +[](void *data, wl_registry *, std::uint32_t id) {
             auto &self = *static_cast<Frontend *>(data);
             for (const auto &seat : self.seats) if (seat->registry_id == id) self.stop(1, "Wayland seat was removed");
+            for (auto it = self.outputs.begin(); it != self.outputs.end(); ++it) if (it->second->id == id) {
+                auto *output = it->first;
+                self.outputs.erase(it);
+                for (const auto &seat : self.seats) if (seat->popup) seat->popup->remove_output(output);
+                if (wl_proxy_get_version(reinterpret_cast<wl_proxy *>(output)) >= 3) wl_output_release(output);
+                else wl_output_destroy(output);
+                break;
+            }
         }
     };
     wl_registry_add_listener(registry, &listener, this);
     if (wl_display_roundtrip(display) < 0) return 1;
-    if (!manager || !virtual_manager || seats.empty()) { std::cerr << "Required Wayland input protocols or seat are unavailable\n"; return 3; }
+    if (!manager || !virtual_manager || !compositor || !shm || seats.empty()) { std::cerr << "Required Wayland input protocols or seat are unavailable\n"; return 3; }
     for (auto &seat : seats) seat->initialize();
     if (wl_display_roundtrip(display) < 0 || exit_code) return exit_code ? exit_code : 1;
+    for (auto &seat : seats) seat->setup_popup();
     running = true;
     input_source = g_unix_fd_add(wl_display_get_fd(display), static_cast<GIOCondition>(G_IO_IN | G_IO_HUP | G_IO_ERR),
         +[](gint, GIOCondition condition, gpointer data) -> gboolean {
@@ -580,13 +798,19 @@ int Frontend::run() {
     }, this));
     std::cerr << "Spinel input service ready, seats=" << seats.size() << '\n';
     flush();
+    if (options.ready_fd >= 0) {
+        ssize_t result;
+        do { result = write(options.ready_fd, "R", 1); } while (result < 0 && errno == EINTR);
+        close(options.ready_fd);
+        if (result != 1) { std::cerr << "Cannot notify input service readiness\n"; return 1; }
+    }
     g_main_loop_run(loop);
     while (!learning.empty()) {
         const auto entry = std::move(learning.front()); learning.pop_front();
         std::string error;
         if (personal && !personal->record(entry.first, entry.second, error)) std::cerr << "Cannot save learning: " << error << '\n';
     }
-    std::cerr << "Input service stopped: consumed=" << consumed << " forwarded=" << forwarded << " commits=" << commits << " serial_retries=" << retries << '\n';
+    std::cerr << "Input service stopped: consumed=" << consumed << " forwarded=" << forwarded << " commits=" << commits << " serial_retries=" << retries << " state_timeouts=" << state_timeouts << '\n';
     return exit_code;
 }
 

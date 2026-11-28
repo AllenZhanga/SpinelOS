@@ -1,0 +1,101 @@
+#include <gtk/gtk.h>
+#include <gio/gunixsocketaddress.h>
+#include <array>
+#include <string>
+#include <string_view>
+#include <sys/stat.h>
+
+namespace {
+struct Field { GtkWidget *entry = nullptr; std::string preedit; };
+struct Probe {
+    GtkApplication *application = nullptr;
+    GtkWidget *window = nullptr;
+    GSocketService *service = nullptr;
+    std::array<Field, 2> fields;
+    std::size_t active = 0;
+    std::string socket;
+
+    ~Probe() {
+        if (service) { g_socket_service_stop(service); g_object_unref(service); }
+        if (window) gtk_window_destroy(GTK_WINDOW(window));
+        if (application) g_object_unref(application);
+    }
+    std::string command(const std::string &name) {
+        auto *entry = fields[active].entry;
+        if (name == "ready") return window && gtk_window_is_active(GTK_WINDOW(window)) && gtk_root_get_focus(GTK_ROOT(window)) ? "1" : "0";
+        if (name == "text") return gtk_editable_get_text(GTK_EDITABLE(entry));
+        if (name == "text1") return gtk_editable_get_text(GTK_EDITABLE(fields[0].entry));
+        if (name == "text2") return gtk_editable_get_text(GTK_EDITABLE(fields[1].entry));
+        if (name == "preedit") return fields[active].preedit;
+        if (name == "focus1" || name == "focus2") {
+            active = name == "focus1" ? 0 : 1;
+            gtk_widget_grab_focus(fields[active].entry);
+        } else if (name == "clear") gtk_editable_set_text(GTK_EDITABLE(entry), "");
+        else if (name == "password" || name == "normal") {
+            gtk_entry_set_visibility(GTK_ENTRY(entry), name != "password");
+            gtk_entry_set_input_purpose(GTK_ENTRY(entry), name == "password" ? GTK_INPUT_PURPOSE_PASSWORD : GTK_INPUT_PURPOSE_FREE_FORM);
+            gtk_editable_set_text(GTK_EDITABLE(entry), "");
+            gtk_widget_grab_focus(entry);
+        } else if (name == "quit") g_application_quit(G_APPLICATION(application));
+        else return "ERROR";
+        return "OK";
+    }
+    void activate() {
+        window = gtk_application_window_new(application);
+        gtk_window_set_title(GTK_WINDOW(window), "Spinel 输入法 · GTK4 集成测试");
+        gtk_window_set_default_size(GTK_WINDOW(window), 620, 260);
+        auto *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+        gtk_widget_set_margin_top(box, 24); gtk_widget_set_margin_bottom(box, 24);
+        gtk_widget_set_margin_start(box, 24); gtk_widget_set_margin_end(box, 24);
+        gtk_window_set_child(GTK_WINDOW(window), box);
+        auto *heading = gtk_label_new("原生文本输入与焦点切换");
+        gtk_label_set_xalign(GTK_LABEL(heading), 0);
+        gtk_box_append(GTK_BOX(box), heading);
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            fields[i].entry = gtk_entry_new();
+            gtk_entry_set_placeholder_text(GTK_ENTRY(fields[i].entry), i == 0 ? "输入区一" : "输入区二");
+            gtk_box_append(GTK_BOX(box), fields[i].entry);
+            auto *delegate = gtk_editable_get_delegate(GTK_EDITABLE(fields[i].entry));
+            g_signal_connect(delegate, "preedit-changed", G_CALLBACK(+[](GtkText *, const char *text, gpointer data) {
+                static_cast<Field *>(data)->preedit = text ? text : "";
+            }), &fields[i]);
+        }
+        service = g_socket_service_new();
+        auto *address = g_unix_socket_address_new(socket.c_str());
+        GError *error = nullptr;
+        if (!g_socket_listener_add_address(G_SOCKET_LISTENER(service), address, G_SOCKET_TYPE_STREAM,
+                                          G_SOCKET_PROTOCOL_DEFAULT, nullptr, nullptr, &error)) {
+            g_printerr("Cannot open GTK probe socket: %s\n", error ? error->message : "unknown error");
+            g_clear_error(&error); g_object_unref(address); g_application_quit(G_APPLICATION(application)); return;
+        }
+        g_object_unref(address);
+        g_signal_connect(service, "incoming", G_CALLBACK(+[](GSocketService *, GSocketConnection *connection, GObject *, gpointer data) -> gboolean {
+            auto &self = *static_cast<Probe *>(data);
+            g_socket_set_timeout(g_socket_connection_get_socket(connection), 1);
+            char buffer[1024]{};
+            const auto length = g_input_stream_read(g_io_stream_get_input_stream(G_IO_STREAM(connection)), buffer, sizeof(buffer) - 1, nullptr, nullptr);
+            if (length > 0) {
+                std::string request(buffer, static_cast<std::size_t>(length));
+                request.erase(request.find_last_not_of("\r\n") + 1);
+                const auto response = self.command(request) + '\n';
+                g_output_stream_write_all(g_io_stream_get_output_stream(G_IO_STREAM(connection)), response.data(), response.size(), nullptr, nullptr, nullptr);
+            }
+            g_io_stream_close(G_IO_STREAM(connection), nullptr, nullptr);
+            return TRUE;
+        }), this);
+        g_socket_service_start(service);
+        gtk_window_present(GTK_WINDOW(window));
+        gtk_widget_grab_focus(fields[0].entry);
+    }
+};
+}
+
+int main(int argc, char **argv) {
+    if (argc != 3 || std::string_view(argv[1]) != "--socket") return 2;
+    umask(0077);
+    Probe probe;
+    probe.socket = argv[2];
+    probe.application = gtk_application_new("org.spinelos.ImeGtkProbe", G_APPLICATION_NON_UNIQUE);
+    g_signal_connect(probe.application, "activate", G_CALLBACK(+[](GtkApplication *, gpointer data) { static_cast<Probe *>(data)->activate(); }), &probe);
+    return g_application_run(G_APPLICATION(probe.application), 1, argv);
+}

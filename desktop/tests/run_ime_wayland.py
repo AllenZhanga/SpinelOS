@@ -5,6 +5,7 @@ import argparse
 import os
 from pathlib import Path
 import shlex
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -15,6 +16,7 @@ def main():
     for name in ("labwc", "service", "client", "compiler", "fixture"):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--dictionary")
+    parser.add_argument("--probe")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="spinel-ime-wayland-") as temporary:
         root = Path(temporary)
@@ -30,21 +32,37 @@ def main():
             subprocess.run([args.compiler, "--dictionary", args.fixture, "--compile", str(dictionary)], check=True)
         status = root / "status"
         runner = root / "run.sh"
-        command = shlex.join([str(Path(args.client).resolve()), str(Path(args.service).resolve()), str(dictionary)])
+        arguments = [str(Path(args.client).resolve()), str(Path(args.service).resolve()), str(dictionary)]
+        if args.probe:
+            arguments.append(str(Path(args.probe).resolve()))
+        command = shlex.join(arguments)
         runner.write_text("#!/bin/sh\n" + command + "\nresult=$?\nprintf '%s' \"$result\" > " + shlex.quote(str(status)) + "\nexit \"$result\"\n")
         runner.chmod(0o700)
         environment = os.environ.copy()
         environment.update({"XDG_RUNTIME_DIR": str(runtime), "XDG_CONFIG_HOME": str(config),
-                            "XDG_CONFIG_DIRS": str(config), "WLR_BACKENDS": "headless", "WLR_RENDERER": "pixman"})
+                            "XDG_CONFIG_DIRS": str(config), "XDG_CACHE_HOME": str(root / "cache"),
+                            "WLR_BACKENDS": "headless", "WLR_RENDERER": "pixman", "GSETTINGS_BACKEND": "memory",
+                            "GTK_IM_MODULE": "wayland", "GDK_BACKEND": "wayland", "GSK_RENDERER": "cairo",
+                            "NO_AT_BRIDGE": "1", "GTK_A11Y": "test", "GDK_DEBUG": "no-portals"})
         environment.pop("WAYLAND_DISPLAY", None)
         environment.pop("DISPLAY", None)
-        process = subprocess.Popen([args.labwc, "-C", str(config), "-S", str(runner)], env=environment, start_new_session=True)
+        bus = shutil.which("dbus-run-session")
+        if not bus:
+            raise RuntimeError("dbus-run-session is required for an isolated test bus")
+        process = subprocess.Popen([bus, "--", args.labwc, "-C", str(config), "-S", str(runner)], env=environment, start_new_session=True)
         try:
             process.wait(timeout=30)
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
             process.wait()
             raise RuntimeError("headless input-method test timed out") from None
+        finally:
+            # D-Bus-activated helpers can outlive the compositor. Only terminate
+            # this test's private process group, never the desktop session.
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
         if not status.exists():
             raise RuntimeError("labwc exited before running the input-method test")
         result = int(status.read_text())
