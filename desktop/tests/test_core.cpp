@@ -330,6 +330,14 @@ void test_trash_restore() {
 }
 
 void test_theme_and_wallpaper() {
+    const fs::path gtk3 = fs::path(std::getenv("XDG_CONFIG_HOME")) / "gtk-3.0";
+    const fs::path gtk4 = gtk3.parent_path() / "gtk-4.0";
+    const std::string user_rules = "/* User rules remain last. */\nbutton { padding: 7px; }\n";
+    EXPECT(write_text_file((gtk3 / "gtk.css").string(), user_rules));
+    auto contents = [](const fs::path &path) {
+        std::ifstream input(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
     g_autoptr(GSettingsSchema) schema = g_settings_schema_source_lookup(
         g_settings_schema_source_get_default(), "org.gnome.desktop.wm.preferences", TRUE);
     EXPECT(schema != nullptr);
@@ -338,11 +346,39 @@ void test_theme_and_wallpaper() {
         EXPECT(g_settings_set_string(settings, "button-layout", "appmenu:close"));
         sync_labwc_window_theme(true);
         g_autofree char *light_layout = g_settings_get_string(settings, "button-layout");
-        EXPECT(g_strcmp0(light_layout, "close,minimize,maximize:") == 0);
+        EXPECT(g_strcmp0(light_layout, ":minimize,maximize,close") == 0);
+        // Migrate the previous leading layout that collided with Electron menus.
+        EXPECT(g_settings_set_string(settings, "button-layout", "close,minimize,maximize:"));
         sync_labwc_window_theme(false);
         g_autofree char *dark_layout = g_settings_get_string(settings, "button-layout");
-        EXPECT(g_strcmp0(dark_layout, "close,minimize,maximize:") == 0);
+        EXPECT(g_strcmp0(dark_layout, ":minimize,maximize,close") == 0);
     }
+    const std::string import = "@import url(\"spinel-window-controls.css\");\n";
+    EXPECT(contents(gtk3 / "gtk.css") == import + user_rules);
+    EXPECT(contents(gtk3 / "gtk.css.before-spinel") == user_rules);
+    EXPECT(contents(gtk4 / "gtk.css") == import);
+    const auto css_time = fs::last_write_time(gtk3 / "gtk.css");
+    sync_labwc_window_theme(true);
+    EXPECT(contents(gtk3 / "gtk.css") == import + user_rules);
+    EXPECT(fs::last_write_time(gtk3 / "gtk.css") == css_time);
+    bool invalid_css = false;
+    g_autoptr(GtkCssProvider) provider = gtk_css_provider_new();
+    g_signal_connect(provider, "parsing-error", G_CALLBACK(+[](GtkCssProvider *, GtkCssSection *,
+                                                           GError *, gpointer invalid) {
+        *static_cast<bool *>(invalid) = true;
+    }), &invalid_css);
+    gtk_css_provider_load_from_path(provider, (gtk4 / "gtk.css").c_str());
+    EXPECT(!invalid_css);
+
+    // Respect external theme managers instead of replacing their symlinks.
+    const fs::path external = gtk4.parent_path() / "external-theme.css";
+    EXPECT(write_text_file(external.string(), user_rules));
+    fs::remove(gtk4 / "gtk.css");
+    fs::create_symlink(external, gtk4 / "gtk.css");
+    sync_labwc_window_theme(false);
+    EXPECT(fs::is_symlink(gtk4 / "gtk.css"));
+    EXPECT(contents(external) == user_rules);
+
     auto themes = list_available_themes();
     EXPECT(themes.size() >= 4);
     EXPECT(get_active_theme_id() == "tahoe-light");
