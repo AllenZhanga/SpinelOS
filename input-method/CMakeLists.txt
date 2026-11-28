@@ -98,7 +98,10 @@ if(SPINEL_IME_DEFAULT_DICTIONARY)
         install(DIRECTORY data/pinyin-simp DESTINATION "${CMAKE_INSTALL_DATADIR}/spinel-ime/sources" COMPONENT Runtime)
     endif()
 endif()
-add_executable(spinel-ime src/ime/main.cpp src/ime/environment.cpp src/ime/supervisor.cpp src/ime/runtime_support.cpp src/ime/wayland_frontend.cpp src/ime/candidate_window.cpp src/ime/control_server.cpp ${IME_PROTOCOLS})
+add_executable(spinel-ime
+    src/ime/main.cpp src/ime/environment.cpp src/ime/supervisor.cpp src/ime/runtime_support.cpp
+    src/ime/wayland_frontend.cpp src/ime/wayland_keyboard.cpp src/ime/wayland_text_sync.cpp
+    src/ime/candidate_window.cpp src/ime/control_server.cpp ${IME_PROTOCOLS})
 target_include_directories(spinel-ime PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(spinel-ime PRIVATE spinel-ime-core spinel-ime-input-rules spinel-ime-renderer PkgConfig::IME_WAYLAND PkgConfig::IME_XKB PkgConfig::IME_GIO)
 target_compile_definitions(spinel-ime PRIVATE SPINEL_IME_VERSION="${PROJECT_VERSION}"

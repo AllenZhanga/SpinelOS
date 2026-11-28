@@ -452,3 +452,13 @@ XIM 单次重连与正常停止有回归，但反复重启恰好打断 GTK/Xlib 
 `TextState` 及窗口匹配抽到独立头文件，Wayland 前端从约 1,170 行回到约 1,120 行；未进行协议生命周期大改，也未改动窗口布局、终端 Ctrl+V、网络代理路由或文件管理器。
 
 最终验证：按此前用户授权在宿主机构建，最后代码编辑后的全目标 Release 构建与 28 项 CTest 全通过（`build/ime-review2-final-{build,test}.log`）；独立工程 11 项通过（`build/ime-review2-independent-test.log`），试用脚本新增延迟就绪回归单独复核通过（`build/ime-review2-trial-after.log`）。最终 0.4.1 源码包在仓库外及含空格前缀中完成构建、安装、无 Spinel 桌面启动和卸载验证（`build/ime-review2-source-test.log`）。ASan/UBSan 四项通过并开启泄漏检查（`build/ime-review2-asan-test.log`），修改脚本语法与 Git diff 检查通过。全部输入和通知测试使用私有会话，没有操作真实桌面服务；无新增系统软件包或部署资源，六条集成路径继续使用同一 Runtime 暂存入口。没有完整重建 ISO、签名或上传云端 OTA。
+
+### M11：Wayland 前端按职责拆分（2026-11-29）
+
+按用户要求继续收敛内部复杂度，保留独立自研路线、当前窗口按钮布局与终端 Ctrl+V。此次不改变输入状态机，只将原有协议／席位／候选窗和控制生命周期留在 `wayland_frontend.cpp`，将键盘映射、输入批次、Shift、重复键和原始转发移入 `wayland_keyboard.cpp`，将文本上下文、确认屏障、提交队列和超时移入 `wayland_text_sync.cpp`。主文件约 323 行，两份实现约 188／324 行，共享声明在私有 `wayland_internal.hpp`；未引入新公共 API 或新的引擎依赖。
+
+拆分审查逐一比较全部 26 个原有方法定义，方法体保持逐字一致（`build/ime-split-method-review.log`）；构造、析构、GLib source 移除、隐私清理及 500ms／100ms 等待策略不改动。既有延迟确认、拒收文字、繁忙 GTK、长上下文、失焦及 Electron／终端回归保留全部断言，不放宽测试预算。同轮代理守护以 netlink 事件替代两秒轮询，其行为及隔离网络测试见 `docs/WINE_NETWORK.md`。
+
+验证时一轮完整测试中的实验性 GTK3/XIM 突发输入曾失败，预期 1,802 字符而探针返回空文本（`build/proxy-ime-final-test.log`）。未改动 XIM 引擎或放宽断言；单项复核通过，冻结代码后的完整 28 项通过，随后该专项连续三次通过（`build/ime-split-xim-recheck.log`、`build/proxy-ime-reviewed-test.log`、`build/ime-split-xim-repeat.log`）。这些结果不能证明偶发问题已修复，也未将其归因于本次拆分；保留记录继续跟踪，XIM 仍默认关闭，日用优先级不扩大到实验兼容链路。
+
+最终验证按此前授权在宿主机完成：最后代码修改后的全目标 Release 构建及 28 项 CTest 全通过（`build/proxy-ime-reviewed-{build,test}.log`），独立工程 11 项通过（`build/ime-split-independent-test.log`）。源码包在仓库外与含空格前缀中构建、安装、无 Spinel 桌面启动及卸载通过（`build/ime-split-source-test.log`）。ASan/UBSan 的核心、监护、真实 Wayland 协议链路和 CLI 四项通过，开启泄漏检查且无新增排除规则（`build/ime-split-asan-test.log`）；代理守护独立消毒器构建与隔离网络回归也通过（`build/proxy-event-asan-{build,test}.log`）。Python 语法及 Git diff 检查通过，未新增系统包、服务或运行资源，原六路集成继续分发同名二进制。未操作真实桌面输入服务或网络，未完整重建 ISO 或发布云端 OTA。
