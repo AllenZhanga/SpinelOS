@@ -141,7 +141,7 @@ if [ "$MODE" = "full" ]; then
     spice-vdagent file-roller 7zip gvfs mousepad ristretto papers cups cups-pdf system-config-printer \
     wlr-randr wl-clipboard wl-clip-persist os-prober \
     polkit-gnome xdg-desktop-portal-gtk noto-fonts-cjk noto-fonts-emoji \
-    fcitx5 fcitx5-rime fcitx5-gtk
+    fcitx5 fcitx5-rime fcitx5-gtk yaml-cpp
   for subf in /etc/subuid /etc/subgid; do
     sudo touch "${subf}"
     if ! grep -q "^${USER}:" "${subf}" 2>/dev/null; then

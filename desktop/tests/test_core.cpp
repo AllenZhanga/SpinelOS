@@ -417,6 +417,70 @@ void test_desktop_apps() {
     EXPECT(argv.empty() && error.find("找不到应用快捷方式") != std::string::npos);
 }
 
+void test_electron_ime_launch() {
+    const fs::path base = fs::path(home_dir()) / "ime-launch";
+    const fs::path command = base / "bin/portable-editor";
+    const fs::path executable = base / "application/editor";
+    const fs::path entry = fs::path(home_dir()) / ".local/share/applications/spinel-ime-editor.desktop";
+    EXPECT(write_text_file(executable.string(), "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/ime-launch/args\"\n"));
+    fs::permissions(executable, fs::perms::owner_all);
+    EXPECT(write_text_file((executable.parent_path() / "resources/app.asar").string(), "test Electron application"));
+    fs::create_directories(command.parent_path());
+    fs::create_symlink(executable, command);
+    const std::string prefix = "[Desktop Entry]\nType=Application\nName=IME editor\nExec=env PATH=" +
+                               command.parent_path().string() + " portable-editor ";
+    EXPECT(write_text_file(entry.string(), prefix + "-- %U\n"));
+    std::vector<std::string> args;
+    std::string error;
+    EXPECT(resolve_desktop_app_argv("spinel-ime-editor", args, error));
+    EXPECT((args == std::vector<std::string>{"env", "PATH=" + command.parent_path().string(), "portable-editor",
+                                            "--ozone-platform=wayland", "--enable-wayland-ime",
+                                            "--wayland-text-input-version=3", "--"}));
+    launch_desktop_app_file(entry.string());
+    std::string captured;
+    for (int i = 0; i < 100; ++i) {
+        std::ifstream input(base / "args");
+        captured.assign(std::istreambuf_iterator<char>(input), {});
+        if (captured.ends_with("--\n")) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT(captured == "--ozone-platform=wayland\n--enable-wayland-ime\n--wayland-text-input-version=3\n--\n");
+
+    EXPECT(write_text_file(entry.string(), prefix + "--ozone-platform x11 -- %U\n"));
+    EXPECT(resolve_desktop_app_argv("spinel-ime-editor", args, error));
+    EXPECT((args == std::vector<std::string>{"env", "PATH=" + command.parent_path().string(), "portable-editor",
+                                            "--ozone-platform", "x11", "--"}));
+    EXPECT(write_text_file(entry.string(), prefix + "--ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=1\n"));
+    EXPECT(resolve_desktop_app_argv("spinel-ime-editor", args, error));
+    EXPECT(std::count(args.begin(), args.end(), "--enable-wayland-ime") == 1);
+    EXPECT(std::find(args.begin(), args.end(), "--wayland-text-input-version=1") != args.end());
+    EXPECT(std::find(args.begin(), args.end(), "--wayland-text-input-version=3") == args.end());
+
+    // Recognizing ChatGPT by name covers launchers whose runtime is in a container.
+    const fs::path chatgpt = base / "bin/ChatGPT";
+    fs::copy_file(executable, chatgpt);
+    EXPECT(write_text_file(entry.string(), "[Desktop Entry]\nType=Application\nName=Codex\nExec=" + chatgpt.string() + "\n"));
+    EXPECT(resolve_desktop_app_argv("spinel-ime-editor", args, error));
+    EXPECT(std::find(args.begin(), args.end(), "--enable-wayland-ime") != args.end());
+
+    const fs::path distrobox = base / "bin/distrobox-enter";
+    fs::copy_file(executable, distrobox);
+    EXPECT(write_text_file(entry.string(), "[Desktop Entry]\nType=Application\nName=Codex container\nExec=" +
+                           distrobox.string() + " -n spinel-ubuntu -- chatgpt %U\n"));
+    EXPECT(resolve_desktop_app_argv("spinel-ime-editor", args, error));
+    EXPECT((args == std::vector<std::string>{distrobox.string(), "-n", "spinel-ubuntu", "--", "chatgpt",
+                                            "--ozone-platform=wayland", "--enable-wayland-ime",
+                                            "--wayland-text-input-version=3"}));
+
+    // The Codex CLI remains an ordinary terminal command.
+    const fs::path cli = base / "bin/codex";
+    fs::copy_file(executable, cli);
+    EXPECT(write_text_file(entry.string(), "[Desktop Entry]\nType=Application\nName=Codex CLI\nExec=" + cli.string() + "\n"));
+    EXPECT(resolve_desktop_app_argv("spinel-ime-editor", args, error));
+    EXPECT((args == std::vector<std::string>{cli.string()}));
+    fs::remove(entry);
+}
+
 void test_wine_app_catalog() {
     const auto prefix = spinel_wine_prefix();
     const auto drive = prefix / "drive_c";
@@ -733,6 +797,7 @@ void run_core_tests() {
     test_trash_restore();
     test_theme_and_wallpaper();
     test_desktop_apps();
+    test_electron_ime_launch();
     test_wine_app_catalog();
     test_steam_library();
     test_async_tasks_and_files_ops();

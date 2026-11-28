@@ -235,6 +235,55 @@ bool validate_launch_program(const std::string &program, const std::string &cwd,
     return false;
 }
 
+bool is_electron_program(const std::string &program, const std::string &cwd,
+                         std::optional<std::string_view> search_path) {
+    std::string name = fs::path(program).filename().string();
+    std::transform(name.begin(), name.end(), name.begin(), g_ascii_tolower);
+    static const std::set<std::string> known_apps = {
+        "chatgpt", "antigravity", "code", "code-oss", "vscode", "cursor",
+        "obsidian", "discord", "slack", "electron"
+    };
+    if (known_apps.contains(name)) return true;
+    for (const char *alias : {"antigravity", "vscode", "cursor", "obsidian", "discord", "slack", "electron"}) {
+        if (name.find(alias) != std::string::npos) return true;
+    }
+
+    // Desktop entries often use a PATH command or a symlink in /usr/bin.
+    // Inspect the resolved application directory, where Electron keeps app.asar.
+    std::error_code ec;
+    fs::path executable = find_launch_program(program, cwd, search_path);
+    executable = fs::canonical(executable, ec);
+    return !ec && fs::is_regular_file(executable.parent_path() / "resources/app.asar", ec);
+}
+
+void configure_electron_ime(std::vector<std::string> &args, size_t program_index) {
+    // A bare -- ends option parsing. Place our options before application URLs/files.
+    auto option_end = std::find(args.begin() + program_index + 1, args.end(), "--");
+    const auto has_option = [&](std::string_view option) {
+        return std::any_of(args.begin() + program_index + 1, option_end,
+                           [&](const std::string &arg) {
+                               return arg == option || arg.starts_with(std::string(option) + "=");
+                           });
+    };
+    const auto option_value = [&](const std::string &option) -> std::string {
+        for (auto it = args.begin() + program_index + 1; it != option_end; ++it) {
+            if (it->starts_with(option + "=")) return it->substr(option.size() + 1);
+            if (*it == option && std::next(it) != option_end) return *std::next(it);
+        }
+        return {};
+    };
+    if (option_value("--ozone-platform") == "x11" ||
+        (!has_option("--ozone-platform") && option_value("--ozone-platform-hint") == "x11")) return;
+
+    std::vector<std::string> options;
+    if (!has_option("--ozone-platform")) {
+        options.emplace_back("--ozone-platform=wayland");
+    }
+    if (!has_option("--enable-wayland-ime")) options.emplace_back("--enable-wayland-ime");
+    if (!has_option("--wayland-text-input-version")) options.emplace_back("--wayland-text-input-version=3");
+    args.insert(args.begin() + program_index + 1, options.begin(), options.end());
+}
+
 bool build_desktop_app_argv(const DesktopApp &app, std::vector<std::string> &out_argv, std::string &error,
                             size_t *program_index = nullptr) {
     out_argv.clear();
@@ -256,6 +305,17 @@ bool build_desktop_app_argv(const DesktopApp &app, std::vector<std::string> &out
     if (!app.try_exec.empty() && !validate_launch_program(app.try_exec, app.working_dir, std::nullopt, error)) return false;
     if (!validate_launch_program(args.front(), app.working_dir, std::nullopt, error)) return false;
     if (target.index && !validate_launch_program(args[target.index], app.working_dir, target.search_path, error)) return false;
+    size_t ime_program_index = target.index;
+    const std::string launcher = fs::path(args[target.index]).filename().string();
+    if (launcher == "distrobox-enter") {
+        const auto separator = std::find(args.begin() + target.index + 1, args.end(), "--");
+        if (separator != args.end() && std::next(separator) != args.end()) {
+            ime_program_index = static_cast<size_t>(std::next(separator) - args.begin());
+        }
+    }
+    if (!app.terminal && is_electron_program(args[ime_program_index], app.working_dir, target.search_path)) {
+        configure_electron_ime(args, ime_program_index);
+    }
     const size_t command_size = args.size();
     if (app.terminal) {
         if (has_executable("spinel-terminal")) {
@@ -689,23 +749,6 @@ void launch_desktop_entry(const DesktopApp &app) {
         bin.find("msedge") != std::string::npos) {
         launch_browser_command(std::move(args), tag, app.working_dir, program_index);
         return;
-    }
-    std::error_code ec;
-    const bool is_electron_app =
-        bin.find("antigravity") != std::string::npos || bin == "code" || bin.find("vscode") != std::string::npos ||
-        bin.find("cursor") != std::string::npos || bin.find("obsidian") != std::string::npos ||
-        bin.find("discord") != std::string::npos || bin.find("slack") != std::string::npos ||
-        bin.find("electron") != std::string::npos ||
-        fs::exists(fs::path(args[program_index]).parent_path() / "resources" / "app.asar", ec);
-    if (is_electron_app) {
-        auto has_flag = [&](const std::string &prefix) {
-            return std::any_of(args.begin(), args.end(), [&](const std::string &a) {
-                return a == prefix || a.rfind(prefix, 0) == 0;
-            });
-        };
-        if (!has_flag("--ozone-platform")) args.push_back("--ozone-platform=wayland");
-        if (!has_flag("--enable-wayland-ime")) args.push_back("--enable-wayland-ime");
-        if (!has_flag("--wayland-text-input-version=")) args.push_back("--wayland-text-input-version=3");
     }
     const std::string category = lower(app.category + " " + app.id + " " + bin);
     const bool is_game_or_bench =

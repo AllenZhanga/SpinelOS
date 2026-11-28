@@ -125,6 +125,7 @@ ImeStatusSnapshot query_ime_status();
 void set_ime_active_mode(AppState *state, bool chinese);
 void toggle_ime_active_mode(AppState *state);
 void set_ime_traditional(AppState *state, bool traditional);
+bool set_ime_preferences(AppState *state, const std::string &payload);
 void push_ime_state(AppState *state);
 void set_ime_engine(AppState *state, const std::string &engine);
 void install_rime_ice_dict(AppState *state);

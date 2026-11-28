@@ -336,10 +336,27 @@
     const mode = document.getElementById("ime-mode-desc");
     if (mode) {
       const current = data.running ? `当前为${data.active_zh ? "中文" : "英文"}输入。` : "";
-      mode.textContent = `${current}按 Shift 或 Ctrl + Space 切换，也可使用顶栏输入法菜单。`;
+      mode.textContent = `${current}按${data.shift_switch === false ? " Ctrl + Space" : " Shift 或 Ctrl + Space"}切换，也可使用顶栏输入法菜单。`;
     }
     const dictionary = document.getElementById("ime-dict-status");
-    if (dictionary) dictionary.textContent = data.rime_ice ? "雾凇拼音" : "内置拼音";
+    if (dictionary) dictionary.textContent = data.dictionary === "ice" ? "雾凇词库已启用" : "使用本机内置词库";
+    const dictionarySelect = document.getElementById("ime-dictionary");
+    if (dictionarySelect) {
+      dictionarySelect.value = data.dictionary || (data.rime_ice ? "ice" : "builtin");
+      dictionarySelect.disabled = !data.installed || !data.rime_installed;
+    }
+    const pageSize = document.getElementById("ime-page-size");
+    if (pageSize) {
+      pageSize.value = String(data.page_size || 7);
+      pageSize.disabled = !data.installed;
+    }
+    const shiftSwitch = document.getElementById("ime-shift-switch");
+    if (shiftSwitch) {
+      const enabled = data.shift_switch !== false;
+      shiftSwitch.classList.toggle("is-on", enabled);
+      shiftSwitch.setAttribute("aria-checked", String(enabled));
+      shiftSwitch.disabled = !data.installed;
+    }
 
     const iceBtn = document.getElementById("btn-ime-ice");
     if (iceBtn) {
@@ -350,6 +367,17 @@
 
   document.getElementById("ime-script")?.addEventListener("change", (event) => {
     sendCommand(`ime:trad:${event.target.value}`);
+  });
+
+  document.getElementById("ime-dictionary")?.addEventListener("change", (event) => {
+    sendCommand(event.target.value === "ice" ? "ime:mode:rime" : "ime:mode:pinyin");
+  });
+  document.getElementById("ime-page-size")?.addEventListener("change", (event) => {
+    sendCommand(buildKvCommand("ime:preferences-set", { page_size: event.target.value }));
+  });
+  document.getElementById("ime-shift-switch")?.addEventListener("click", (event) => {
+    const enabled = event.currentTarget.getAttribute("aria-checked") !== "true";
+    sendCommand(buildKvCommand("ime:preferences-set", { shift_switch: String(enabled) }));
   });
 
   window.__spinelImeFeedback = (ok, msg) => showFeedback("ime-feedback", msg || "", !ok);

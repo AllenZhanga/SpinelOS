@@ -1,8 +1,108 @@
 #include "test_harness.hpp"
+#include <yaml-cpp/yaml.h>
 
 namespace spinel_test {
 
 namespace {
+
+void test_ime_preferences() {
+    const fs::path config = fs::path(home_dir()) / ".config/fcitx5/config";
+    const fs::path rime = fs::path(home_dir()) / ".local/share/fcitx5/rime";
+    const fs::path prefs = fs::path(home_dir()) / ".config/spinelos/ime.conf";
+    auto read = [](const fs::path &path) {
+        std::ifstream input(path);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    EXPECT(write_text_file(config.string(),
+                           "# My shortcuts\n[Hotkey/TriggerKeys]\n0=Super+space\n"
+                           "[Behavior]\nShareInputState=No\n[Custom]\nKeep=mine\n"));
+    EXPECT(write_text_file((rime / "default.custom.yaml").string(),
+                           "patch:\n  translator/enable_user_dict: true\n  custom/options: [one, two]\n"));
+    EXPECT(write_text_file((rime / "luna_pinyin_simp.custom.yaml").string(),
+                           "patch:\n  speller/auto_select: false\n"));
+    EXPECT(set_ime_preferences(nullptr, "ime:preferences-set\npage_size=5\nshift_switch=false"));
+    ensure_fcitx5_defaults(true);
+    const std::string global = read(config);
+    EXPECT(global.find("0=Super+space") != std::string::npos);
+    EXPECT(global.find("ShareInputState=No") != std::string::npos);
+    EXPECT(global.find("Keep=mine") != std::string::npos);
+    EXPECT(global.find("DefaultPageSize=5") != std::string::npos);
+    EXPECT(global.find("Shift_L") == std::string::npos);
+    auto custom = YAML::LoadFile((rime / "default.custom.yaml").string())["patch"];
+    EXPECT(custom["translator/enable_user_dict"].as<bool>());
+    EXPECT(custom["custom/options"].size() == 2);
+    EXPECT(custom["menu/page_size"].as<int>() == 5);
+    EXPECT(!YAML::LoadFile((rime / "luna_pinyin_simp.custom.yaml").string())["patch"]["speller/auto_select"].as<bool>());
+    const std::string before_theme = read(rime / "default.custom.yaml");
+    sync_fcitx5_theme(false);
+    EXPECT(read(config) == global);
+    EXPECT(read(rime / "default.custom.yaml") == before_theme);
+
+    const std::string saved = read(prefs);
+    EXPECT(!set_ime_preferences(nullptr, "ime:preferences-set\npage_size=99"));
+    EXPECT(!set_ime_preferences(nullptr, "ime:preferences-set\nshift_switch=maybe"));
+    EXPECT(!set_ime_preferences(nullptr, "ime:preferences-set\npage_size=7\nunrecognized=true"));
+    EXPECT(read(prefs) == saved);
+    set_ime_traditional(nullptr, true);
+    EXPECT(read(prefs).find("page_size=5") != std::string::npos);
+    EXPECT(read(prefs).find("shift_switch=false") != std::string::npos);
+
+    EXPECT(write_text_file((rime / "rime_ice.schema.yaml").string(), "schema: {}\n"));
+    set_ime_engine(nullptr, "pinyin");
+    ensure_fcitx5_defaults(true);
+    EXPECT(YAML::LoadFile((rime / "default.custom.yaml").string())["patch"]["schema_list"][0]["schema"].as<std::string>() == "luna_pinyin_simp");
+    set_ime_engine(nullptr, "rime");
+    ensure_fcitx5_defaults(true);
+    EXPECT(YAML::LoadFile((rime / "default.custom.yaml").string())["patch"]["schema_list"][0]["schema"].as<std::string>() == "rime_ice");
+
+    AppState dummy;
+    EXPECT(dispatch_ipc_command(&dummy,
+                               R"({"id":91,"method":"ime:preferences-set","params":{"page_size":9,"shift_switch":true}})", {}));
+    EXPECT(read(config).find("DefaultPageSize=9") != std::string::npos);
+    EXPECT(read(config).find("0=Shift_L") != std::string::npos);
+    EXPECT(read(config).find("0=Super+space") != std::string::npos);
+
+    const std::string valid_yaml = read(rime / "default.custom.yaml");
+    const std::string valid_prefs = read(prefs);
+    EXPECT(write_text_file((rime / "default.custom.yaml").string(), "patch: [broken\n"));
+    EXPECT(!set_ime_preferences(nullptr, "ime:preferences-set\npage_size=3"));
+    EXPECT(read(rime / "default.custom.yaml") == "patch: [broken\n");
+    EXPECT(read(prefs) == valid_prefs);
+    EXPECT(write_text_file((rime / "default.custom.yaml").string(), valid_yaml));
+
+    // A later file failure must restore exact bytes, including values that
+    // differ from Spinel preferences, comments and files created by the attempt.
+    const std::string custom_yaml = "# Keep my page size\npatch:\n  menu/page_size: 11\n";
+    const std::string ice_yaml = read(rime / "rime_ice.custom.yaml");
+    const std::string global_config = read(config);
+    EXPECT(write_text_file((rime / "default.custom.yaml").string(), custom_yaml));
+    EXPECT(write_text_file((rime / "rime_ice.custom.yaml").string(), "patch: [broken\n"));
+    EXPECT(!set_ime_preferences(nullptr, "ime:preferences-set\npage_size=3"));
+    EXPECT(read(rime / "default.custom.yaml") == custom_yaml);
+    EXPECT(read(prefs) == valid_prefs);
+    EXPECT(read(config) == global_config);
+    EXPECT(read(rime / "rime_ice.custom.yaml") == "patch: [broken\n");
+    const auto profile = fs::path(home_dir()) / ".config/fcitx5/profile";
+    const auto previous_profile = read(profile);
+    set_ime_engine(nullptr, "pinyin");
+    EXPECT(read(prefs) == valid_prefs);
+    EXPECT(read(profile) == previous_profile);
+    EXPECT(read(rime / "default.custom.yaml") == custom_yaml);
+    EXPECT(write_text_file((rime / "rime_ice.custom.yaml").string(), ice_yaml));
+
+    const auto builtin_yaml = read(rime / "luna_pinyin_simp.custom.yaml");
+    fs::remove(rime / "luna_pinyin_simp.custom.yaml");
+    EXPECT(write_text_file(config.string(), "[broken\n"));
+    EXPECT(!set_ime_preferences(nullptr, "ime:preferences-set\npage_size=3"));
+    EXPECT(read(rime / "default.custom.yaml") == custom_yaml);
+    EXPECT(read(rime / "rime_ice.custom.yaml") == ice_yaml);
+    EXPECT(!fs::exists(rime / "luna_pinyin_simp.custom.yaml"));
+    EXPECT(read(config) == "[broken\n");
+    EXPECT(read(prefs) == valid_prefs);
+    EXPECT(write_text_file(config.string(), global_config));
+    EXPECT(write_text_file((rime / "default.custom.yaml").string(), valid_yaml));
+    EXPECT(write_text_file((rime / "luna_pinyin_simp.custom.yaml").string(), builtin_yaml));
+}
 
 void test_system_control_configs() {
     // Shortcuts config + invalid injection rejection
@@ -109,8 +209,10 @@ void test_system_control_configs() {
     std::ostringstream rime_buf;
     rime_buf << rime_ifs.rdbuf();
     EXPECT(rime_buf.str().find("schema: luna_pinyin_simp") != std::string::npos);
-    EXPECT(rime_buf.str().find("\"ascii_composer/switch_key/Shift_L\": noop") != std::string::npos);
-    EXPECT(rime_buf.str().find("\"switcher/hotkeys\": []") != std::string::npos);
+    const auto rime_config = YAML::Load(rime_buf.str());
+    EXPECT(rime_config["patch"]["ascii_composer/switch_key/Shift_L"].as<std::string>() == "noop");
+    EXPECT(rime_config["patch"]["switcher/hotkeys"].IsSequence());
+    EXPECT(rime_config["patch"]["switcher/hotkeys"].size() == 0);
 
     // Traditional toggle persists and updates Rime schema custom switch
     set_ime_traditional(nullptr, true);
@@ -118,7 +220,7 @@ void test_system_control_configs() {
     std::ifstream rice_cust_ifs(fs::path(home_dir()) / ".local/share/fcitx5/rime/rime_ice.custom.yaml");
     std::ostringstream rice_cust_buf;
     rice_cust_buf << rice_cust_ifs.rdbuf();
-    EXPECT(rice_cust_buf.str().find("\"switches/@2/reset\": 1") != std::string::npos);
+    EXPECT(YAML::Load(rice_cust_buf.str())["patch"]["switches/@2/reset"].as<int>() == 1);
     set_ime_traditional(nullptr, false);
     EXPECT(query_ime_status().traditional == false);
 
@@ -514,9 +616,24 @@ void test_temp_memory_cleanup() {
     const int busy_lock = register_temp_directory(busy);
     EXPECT(busy_lock >= 0);
 
+    EXPECT(fs::file_size(stale / "data") == 2 * 1024 * 1024);
+    const auto allocated = tmpfs_used_bytes(root);
+    EXPECT(allocated && *allocated >= 6 * 1024 * 1024);
     const auto result = clean_temp_memory(root);
     EXPECT(result.directories_removed == 1);
-    EXPECT(result.released_bytes && *result.released_bytes >= 2 * 1024 * 1024);
+    EXPECT(result.released_bytes && allocated && *result.released_bytes <= *allocated);
+    // The returned byte count is an immediate mount-wide sample. tmpfs can
+    // reclaim unlinked pages later, so verify the fixture's eventual release.
+    bool released = false;
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        const auto after = tmpfs_used_bytes(root);
+        if (allocated && after && *allocated >= *after && *allocated - *after >= 2 * 1024 * 1024) {
+            released = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT(released);
     EXPECT(!result.incomplete);
     EXPECT(!fs::exists(stale));
     EXPECT(fs::exists(busy / "data"));
@@ -524,7 +641,19 @@ void test_temp_memory_cleanup() {
     EXPECT(fs::is_symlink(root / "spinel-link"));
 
     if (busy_lock >= 0) close(busy_lock);
-    EXPECT(clean_temp_memory(root).directories_removed == 1);
+    // Cleanup is best effort per call. Require eventual reclamation after
+    // unlocking, while retaining all unrelated directories and symlinks.
+    std::size_t removed = 0;
+    for (int attempt = 0; attempt < 100 && removed == 0; ++attempt) {
+        const auto retry = clean_temp_memory(root);
+        EXPECT(!retry.incomplete);
+        removed += retry.directories_removed;
+        if (!removed) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT(removed == 1);
+    EXPECT(!fs::exists(busy));
+    EXPECT(fs::exists(unrelated / "data"));
+    EXPECT(fs::is_symlink(root / "spinel-link"));
     EXPECT(clean_temp_memory(root).directories_removed == 0);
     fs::remove_all(root);
 }
@@ -534,6 +663,7 @@ void test_temp_memory_cleanup() {
 
 void run_sys_tests() {
     test_system_control_configs();
+    test_ime_preferences();
     test_ipc_router();
     test_dock_quit_and_store_helpers();
     test_temp_memory_cleanup();

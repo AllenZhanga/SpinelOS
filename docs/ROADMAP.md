@@ -37,6 +37,8 @@
    - 应用中心覆盖 LibreOffice、Papers PDF、Xournal++ PDF 批注、CUPS + PDF 虚拟打印、Obsidian、Thunderbird 邮件日程及原生浏览器。
 3. **多工作区与窗口生产力**
    - 顶栏工作区指示与滚轮/快捷键切换（`Super + 1~4` / `Super + Shift + 1~4` / `Ctrl + Alt + ←/→`），`Alt+Tab` 窗口切换器支持直接 `Delete` 关窗，顶栏动态窗口控制菜单。
+4. **Spinel 自研输入法**
+   - 按 [IME_PLAN.md](IME_PLAN.md) 依次推进转换核心、词库存储与学习、Wayland 服务、应用兼容及日用验收。M1 核心已实现，生产输入链路在后续验收完成后切换。
 
 ---
 

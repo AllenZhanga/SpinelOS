@@ -712,6 +712,9 @@ bool dispatch_ipc_command(AppState *state,
         {"ime:status", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             push_ime_state(s);
         }},
+        {"ime:preferences-set", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            set_ime_preferences(s, r.legacy_raw);
+        }},
         {"ime:mode:en", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             set_ime_active_mode(s, false);
         }},

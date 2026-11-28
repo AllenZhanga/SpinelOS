@@ -43,6 +43,7 @@ spice-vdagent
 gtk4
 gtk4-layer-shell
 webkitgtk-6.0
+yaml-cpp
 xdg-desktop-portal
 xdg-desktop-portal-gtk
 xdg-desktop-portal-wlr

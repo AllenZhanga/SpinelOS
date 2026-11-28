@@ -7,6 +7,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 find_package(PkgConfig REQUIRED)
 find_package(OpenSSL REQUIRED)
+find_package(yaml-cpp REQUIRED)
 pkg_check_modules(ZLIB REQUIRED IMPORTED_TARGET zlib)
 pkg_check_modules(GTK4 REQUIRED IMPORTED_TARGET gtk4)
 pkg_check_modules(GIO_UNIX REQUIRED IMPORTED_TARGET gio-unix-2.0)
@@ -179,6 +180,7 @@ target_include_directories(spinel-shell PRIVATE
 )
 
 target_link_libraries(spinel-shell PRIVATE
+    yaml-cpp::yaml-cpp
     PkgConfig::GTK4
     PkgConfig::GIO_UNIX
     PkgConfig::LAYER_SHELL
@@ -226,6 +228,7 @@ target_include_directories(spinel-webui PRIVATE
 )
 
 target_link_libraries(spinel-webui PRIVATE
+    yaml-cpp::yaml-cpp
     PkgConfig::GTK4
     PkgConfig::GIO_UNIX
     PkgConfig::WEBKIT6
@@ -354,7 +357,25 @@ target_compile_options(spinel-os-mcp PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -O2>
 )
 
+add_library(spinel-ime-core STATIC
+    src/ime/dictionary.cpp
+    src/ime/decoder.cpp
+    src/ime/session.cpp
+)
+target_include_directories(spinel-ime-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(spinel-ime-core PRIVATE -Wall -Wextra)
+
+# Development targets. Production service installation follows the Wayland milestone.
+add_executable(spinel-ime-query src/ime/query_main.cpp)
+target_link_libraries(spinel-ime-query PRIVATE spinel-ime-core)
+target_compile_options(spinel-ime-query PRIVATE -Wall -Wextra)
+
+add_executable(spinel-ime-tests tests/test_ime.cpp)
+target_link_libraries(spinel-ime-tests PRIVATE spinel-ime-core)
+target_compile_options(spinel-ime-tests PRIVATE -Wall -Wextra)
+
 enable_testing()
+add_test(NAME spinel_unit_tests_ime COMMAND spinel-ime-tests)
 configure_file(../archiso/airootfs/usr/local/bin/spinel-wine spinel-wine COPYONLY)
 configure_file(../archiso/airootfs/usr/local/bin/spinel-pkg spinel-pkg COPYONLY)
 
@@ -399,6 +420,7 @@ target_include_directories(spinel-tests PRIVATE
 )
 
 target_link_libraries(spinel-tests PRIVATE
+    yaml-cpp::yaml-cpp
     PkgConfig::GTK4
     PkgConfig::GIO_UNIX
     OpenSSL::SSL

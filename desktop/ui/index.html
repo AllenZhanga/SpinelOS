@@ -1067,7 +1067,31 @@
             </select>
           </div>
           <div class="perf-row">
-            <div class="perf-row-info"><strong>拼音词库</strong><span class="muted-hint" id="ime-dict-status">检测中</span></div>
+            <div class="perf-row-info"><label for="ime-dictionary"><strong>拼音词库</strong></label><span class="muted-hint" id="ime-dict-status">检测中</span></div>
+            <select id="ime-dictionary" class="spinel-select set-select-sm">
+              <option value="builtin">内置拼音</option>
+              <option value="ice">雾凇拼音</option>
+            </select>
+          </div>
+          <div class="perf-row">
+            <div class="perf-row-info"><label for="ime-page-size"><strong>每页候选词</strong></label></div>
+            <select id="ime-page-size" class="spinel-select set-select-sm">
+              <option value="3">3 个</option>
+              <option value="4">4 个</option>
+              <option value="5">5 个</option>
+              <option value="6">6 个</option>
+              <option value="7" selected>7 个</option>
+              <option value="8">8 个</option>
+              <option value="9">9 个</option>
+            </select>
+          </div>
+          <div class="perf-row">
+            <div class="perf-row-info"><strong>轻按 Shift 切换中英文</strong><span class="muted-hint">关闭后仍可用 Ctrl + Space 切换</span></div>
+            <button type="button" class="sp-switch is-on" role="switch" aria-checked="true" id="ime-shift-switch" aria-label="轻按 Shift 切换中英文"><span class="sp-switch-thumb"></span></button>
+          </div>
+          <div class="perf-row">
+            <div class="perf-row-info"><label for="ime-test-input"><strong>输入试写</strong></label></div>
+            <input id="ime-test-input" type="text" class="search-input" placeholder="试试输入 shurufa" autocomplete="off" spellcheck="false" />
           </div>
         </div>
         <details class="ime-maintenance">

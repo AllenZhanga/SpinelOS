@@ -11,6 +11,7 @@ RUN printf 'Server = https://mirrors.aliyun.com/archlinux/$repo/os/$arch\nServer
         base-devel \
         cmake \
         pkgconf \
+        yaml-cpp \
         gtk4 \
         webkitgtk-6.0 \
         gtk4-layer-shell \

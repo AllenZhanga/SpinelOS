@@ -256,7 +256,7 @@ apply_stage_and_restart() {
       spice-vdagent file-roller 7zip gvfs mousepad ristretto papers cups cups-pdf system-config-printer
       wlr-randr wl-clipboard wl-clip-persist os-prober
       polkit-gnome xdg-desktop-portal-gtk noto-fonts-cjk noto-fonts-emoji
-      fcitx5 fcitx5-rime fcitx5-gtk
+      fcitx5 fcitx5-rime fcitx5-gtk yaml-cpp
     )
     local -a missing_pkgs=()
     local pkg_item
