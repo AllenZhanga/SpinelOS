@@ -153,12 +153,20 @@ ensure_container() {
 
   pull_image_fast "$image" "${pull_list[@]}"
 
+  # distrobox-create double-quotes --pre-init-hooks and runs `eval ${cmd}`, then
+  # distrobox-init runs `eval ${pre_init_hook}`. Encoding the hook script with base64
+  # keeps only [A-Za-z0-9+/= %|] characters so quotes, newlines, `$var` and `;`
+  # survive both `eval` passes intact without requiring a host temp file.
+  local pre_hook_b64 pre_hook_cmd
+  pre_hook_b64="$(printf '%s\n' "$pre_hook" | (base64 -w0 2>/dev/null || base64 | tr -d '\n'))"
+  pre_hook_cmd="printf %s ${pre_hook_b64} | base64 -d | sh"
+
   local -a create_args=(
     distrobox create
     --yes
     --name "$ctr"
     --image "$image"
-    --pre-init-hooks "$pre_hook"
+    --pre-init-hooks "$pre_hook_cmd"
     --additional-packages "xdg-utils desktop-file-utils"
   )
   if [[ -d /sys/module/nvidia || -e /dev/nvidia0 ]]; then
@@ -231,7 +239,7 @@ cmd_install() {
   log "==> 正在进入 ${ctr} 容器安装 $(basename "$abs_file") ..."
 
   if [[ "$distro" == "ubuntu" ]]; then
-    distrobox enter --yes "$ctr" -- bash -euo pipefail -s "$stage_file" "$res_file" <<'INNER_DEB'
+    distrobox enter --yes --no-tty "$ctr" -- bash -euo pipefail -s "$stage_file" "$res_file" <<'INNER_DEB'
 pkg_host="$1"
 res_host="$2"
 tmp_pkg="/tmp/spinel-pkg-$$.deb"
@@ -270,7 +278,7 @@ done <<< "$new_desktops"
 printf '%s\n%s\n' "$pkg_name" "$exported" > "$res_host"
 INNER_DEB
   else
-    distrobox enter --yes "$ctr" -- bash -euo pipefail -s "$stage_file" "$res_file" <<'INNER_RPM'
+    distrobox enter --yes --no-tty "$ctr" -- bash -euo pipefail -s "$stage_file" "$res_file" <<'INNER_RPM'
 pkg_host="$1"
 res_host="$2"
 tmp_pkg="/tmp/spinel-pkg-$$.rpm"
@@ -367,13 +375,13 @@ cmd_uninstall() {
     IFS=',' read -ra arr <<< "$desktops"
     for d in "${arr[@]}"; do
       [[ -n "$d" ]] || continue
-      distrobox enter --yes "$ctr" -- distrobox-export --app "$d" --delete >/dev/null 2>&1 || true
+      distrobox enter --yes --no-tty "$ctr" -- distrobox-export --app "$d" --delete >/dev/null 2>&1 || true
     done
     log "==> 正在从 ${ctr} 容器卸载 ${pkg} ..."
     if [[ "$distro" == "ubuntu" ]]; then
-      distrobox enter --yes "$ctr" -- sudo DEBIAN_FRONTEND=noninteractive apt-get remove -y "$pkg"
+      distrobox enter --yes --no-tty "$ctr" -- sudo DEBIAN_FRONTEND=noninteractive apt-get remove -y "$pkg"
     else
-      distrobox enter --yes "$ctr" -- sudo dnf remove -y "$pkg"
+      distrobox enter --yes --no-tty "$ctr" -- sudo dnf remove -y "$pkg"
     fi
   fi
 
