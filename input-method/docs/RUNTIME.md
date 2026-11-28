@@ -100,7 +100,7 @@ GDK_BACKEND=x11 GTK_IM_MODULE=spinel XMODIFIERS=@im=spinel \
 
 `SPINEL_IME_GTK3_DIRECT_KEYS=1` 是显式的实验性 Electron 兼容模式：普通英文、修饰键和非组合态编辑键直接交给应用，避免 XIM 回送与 Chromium 已处理的事件交错。它通过独立服务的会话 D-Bus 状态与偏好接口处理语言模式及 Shift 切换，**要求保持控制接口启用，不能搭配 `--no-control`**。状态查询发生在焦点及模式切换时，不按每个英文字母查询；查询不会自动启动服务。不要对普通 GTK3 应用或整场会话全局设置这个变量，普通 GTK3 的标准传输也有独立回归。
 
-两条 Electron 路径均覆盖完整 `shurufa`、连续 100/600 词、紧接退格、快速中英切换、Shift 切换与偏好、英文选区替换、十次焦点变化及密码直通。XIM 路径不学习文字；服务中断恢复、跨应用模式一致性与真实 Codex 日用体验仍待继续验收。
+两条 Electron 路径均覆盖完整 `shurufa`、连续 100/600 词、紧接退格、快速中英切换、Shift 切换与偏好、英文选区替换、十次焦点变化及密码直通。XIM 路径不学习文字；原生 Wayland 已增加服务崩溃、同窗口重连、停止后原文输入、已有选区保留与重启限额回归。XIM 单次重连有回归，但连续崩溃恰逢 GTK/Xlib 同步重连时仍出现过客户端阻塞；相关限额测试在关闭 XIM 编辑器后运行，不代表这个挂起问题已修复。跨应用模式一致性与真实 Codex 界面日用验收继续推进。
 
 ## 附加测试选项
 
@@ -117,3 +117,11 @@ cmake -S . -B build-tests \
 SpinelOS 可以将本目录作为 CMake 子项目构建，并链接小型控制客户端供顶栏与设置使用。集成构建默认不安装输入法文件，避免在生产切换尚未验收时与现有部署清单不一致；独立构建默认启用安装。
 
 此阶段没有变更 SpinelOS 的默认输入后端、自启或 OTA。后续切换需要同步核对系统包、ISO 构筑、安装器、热部署、OTA 打包和设备更新六条路径。独立软件的运行与安装不依赖这六条 SpinelOS 专用路径。
+
+## 0.2.0 的启停与启动器
+
+服务可通过 `--supervise` 由同一程序的轻量父进程监护，不依赖 systemd 或外部守护程序。只在 worker 成功就绪后重启异常退出；启动有 5 秒就绪期限，30 秒窗口内最多重启三次。正常停止不会重启，监护进程收到退出信号后给 worker 1.5 秒清理时间，再终止未退出者。具体使用与已知限制见 [独立说明](../README.md) 和 [日用验收](DAILY_USE.md)。
+
+`spinel-ime-ctl launch gtk-wayland|electron-wayland|electron-x11 -- PROGRAM [ARGS...]` 按参数数组启动程序，不执行 shell 拼接。Wayland 模式只影响所启动的进程，Electron 平台参数统一由启动器提供；不注入关闭沙箱或替换资料目录的参数。X11 模式要求服务启用 XIM，并提供目标应用环境中的 GTK3 缓存，可用 `--gtk-cache FILE` 显式选择。Qt 模块仍按上文要求单独配置，GTK/Electron 启动模式不代表对 Qt 的通用适配。
+
+`spinel-ime-try` 是 POSIX shell 前台试用工具，使用 `id`、`dirname`、`mktemp`、`sleep` 等常规 Unix 工具（Arch 中由 bash/coreutils 提供）。只有显式使用 `--from-fcitx` 时才需要当前系统的 `pgrep`、`fcitx5-remote` 和 `fcitx5` 来切换及恢复原后端；这些程序不参与自研引擎的输入转换。已有服务、无效词库和不满足协议要求时，不会先退出原后端。被 SIGKILL、系统断电或原后端自身启动失败时无法保证自动恢复，用户可以按原桌面方式重新启用旧后端。

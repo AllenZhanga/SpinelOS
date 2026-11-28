@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-service, control = sys.argv[1:]
+service, control, version = sys.argv[1:]
 with tempfile.TemporaryDirectory(prefix="spinel-ime-cli-") as temporary:
     root = Path(temporary)
     runtime = root / "runtime"
@@ -21,14 +21,18 @@ with tempfile.TemporaryDirectory(prefix="spinel-ime-cli-") as temporary:
         assert result.returncode == expected, (arguments, result.returncode, result.stdout, result.stderr)
         return result.stdout + result.stderr
 
-    assert "Spinel Input Method 0.1.0" in run(service, ["--version"], 0)
+    assert "Spinel Input Method " + version in run(service, ["--version"], 0)
     assert "Wayland" in run(service, ["--help"], 0)
     assert "Wayland: unavailable" in run(service, ["--check-environment"], 3)
     run(service, ["--dictionary", str(root / "missing.spindict")], 1)
+    assert "restarting" not in run(service, ["--supervise", "--dictionary", str(root / "missing.spindict")], 1)
     run(service, ["--page-size", "10"], 2)
     run(control, ["--help"], 0)
     run(control, ["status"], 1)
     run(control, ["toggle"], 1)
+    run(control, ["stop"], 1)
+    run(control, ["launch", "electron-wayland", "--", "/usr/bin/true"], 1)
+    run(control, ["launch", "bad-mode", "--", "/usr/bin/true"], 2)
     run(control, ["set", "page-size", "10"], 2)
     run(control, ["set", "theme", "invalid"], 2)
     assert not (root / "config").exists(), "a disconnected query changed preferences"

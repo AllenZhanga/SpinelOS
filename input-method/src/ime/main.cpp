@@ -2,6 +2,7 @@
 #include "user_dictionary.hpp"
 #include "preferences.hpp"
 #include "environment.hpp"
+#include "supervisor.hpp"
 
 #include <charconv>
 #include <cstdlib>
@@ -13,7 +14,7 @@ int main(int argc, char **argv) {
     spinel::ime::WaylandOptions options;
     std::string dictionary, personal;
     std::string preferences_path;
-    bool page_override = false, shift_override = false, theme_override = false;
+    bool page_override = false, shift_override = false, theme_override = false, supervised = false;
     if (argc == 2 && std::string_view(argv[1]) == "--version") { std::cout << "Spinel Input Method " SPINEL_IME_VERSION "\n"; return 0; }
     if (argc == 2 && std::string_view(argv[1]) == "--check-environment") return spinel::ime::check_environment(std::cout);
     for (int i = 1; i < argc; ++i) {
@@ -21,13 +22,15 @@ int main(int argc, char **argv) {
         if (option == "--help") {
             std::cout << "Usage: spinel-ime [--dictionary FILE.spindict] [--user-dictionary FILE]\n"
                          "                  [--english] [--dark] [--no-learning] [--no-shift-switch] [--page-size 3..9]\n"
-                         "                  [--config FILE] [--no-control] [--xim] [--ready-fd FD]\n"
+                         "                  [--config FILE] [--no-control] [--xim] [--supervise] [--ready-fd FD]\n"
                          "       spinel-ime --version | --check-environment\n"
                          "Requires a Linux Wayland compositor with input-method-v2 and virtual-keyboard-v1.\n"
                          "Readiness writes R after input and control registration.\n";
             return 0;
         }
         if (option == "--english") { options.chinese = false; continue; }
+        if (option == "--supervise") { supervised = true; continue; }
+        if (option == "--recover-preedit") { options.recover_preedit = true; continue; }
         if (option == "--dark") { options.light = false; theme_override = true; continue; }
         if (option == "--no-control") { options.control_bus = false; continue; }
         if (option == "--xim") { options.xim = true; continue; }
@@ -72,6 +75,15 @@ int main(int argc, char **argv) {
         if (flags < 0 || (flags & O_ACCMODE) == O_RDONLY) {
             std::cerr << "Readiness descriptor must be an inherited writable descriptor\n"; return 2;
         }
+    }
+    if (supervised) {
+        std::vector<std::string> command{std::filesystem::read_symlink("/proc/self/exe").string()};
+        for (int i = 1; i < argc; ++i) {
+            if (std::string_view(argv[i]) == "--supervise") continue;
+            if (std::string_view(argv[i]) == "--ready-fd") { ++i; continue; }
+            command.emplace_back(argv[i]);
+        }
+        return spinel::ime::supervise_service(command, options.ready_fd);
     }
     try {
         if (preferences_path.empty()) {

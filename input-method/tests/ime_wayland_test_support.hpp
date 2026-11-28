@@ -33,10 +33,11 @@ using Clock = std::chrono::steady_clock;
 struct Child {
     pid_t pid = -1;
     ~Child() { stop(); }
-    void start(const char *program, const char *dictionary, const std::string &personal, bool learning = true, bool wait_ready = true, bool xim = false) {
+    void start(const char *program, const char *dictionary, const std::string &personal, bool learning = true, bool wait_ready = true, bool xim = false, bool supervise = false) {
         std::vector<std::string> values{program, "--dictionary", dictionary, "--user-dictionary", personal};
         if (!learning) values.push_back("--no-learning");
         if (xim) values.push_back("--xim");
+        if (supervise) values.push_back("--supervise");
         if (!wait_ready) { start_args(std::move(values)); return; }
         int ready[2];
         require(pipe2(ready, O_CLOEXEC) == 0, "cannot make service readiness pipe");

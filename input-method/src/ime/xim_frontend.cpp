@@ -1,4 +1,5 @@
 #include "xim_frontend.hpp"
+#include "input_rules.hpp"
 #include "xim_protocol.hpp"
 #include "session.hpp"
 #include "candidate_renderer.hpp"
@@ -622,39 +623,14 @@ void XimFrontend::Impl::forward(Client &client, Reader &input, std::span<const s
         } else if (active && (state & (XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_1 | XCB_MOD_MASK_4 | XCB_MOD_MASK_LOCK))) {
             if (context.session.composing()) result = context.session.handle(Key::Enter);
         } else if (active && context.session.chinese() && !shift) {
-            Key key = Key::Other;
-            if ((character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') || (character == '\'' && context.session.composing())) key = Key::Character;
-            else if (character >= '0' && character <= '9') key = Key::Digit;
-            else switch (symbol) {
-                case XKB_KEY_BackSpace: key = Key::Backspace; break;
-                case XKB_KEY_Delete: key = Key::Delete; break;
-                case XKB_KEY_Left: key = Key::Left; break;
-                case XKB_KEY_Right: key = Key::Right; break;
-                case XKB_KEY_Home: key = Key::Home; break;
-                case XKB_KEY_End: key = Key::End; break;
-                case XKB_KEY_Up: key = Key::PreviousCandidate; break;
-                case XKB_KEY_Down: key = Key::NextCandidate; break;
-                case XKB_KEY_Page_Up: key = Key::PreviousPage; break;
-                case XKB_KEY_Page_Down: key = Key::NextPage; break;
-                case XKB_KEY_space: key = Key::Space; break;
-                case XKB_KEY_Return: case XKB_KEY_KP_Enter: key = Key::Enter; break;
-                case XKB_KEY_Escape: key = Key::Escape; break;
-                default: break;
-            }
+            const auto key = composition_key(symbol, character, context.session.composing());
             result = context.session.handle(key, static_cast<char>(character)); consumed = result.consumed;
             if (!consumed && character >= 0x20 && character != 0x7f) {
-                std::string punctuation;
-                switch (character) {
-                    case ',': punctuation = "，"; break;
-                    case '.': punctuation = context.last_digit && !context.session.composing() ? "." : "。"; break;
-                    case '?': punctuation = "？"; break; case '!': punctuation = "！"; break;
-                    case ':': punctuation = "："; break; case ';': punctuation = "；"; break;
-                    case '(': punctuation = "（"; break; case ')': punctuation = "）"; break;
-                    case '[': punctuation = "【"; break; case ']': punctuation = "】"; break;
-                    case '<': punctuation = "《"; break; case '>': punctuation = "》"; break;
-                    case '"': context.double_quote = !context.double_quote; punctuation = context.double_quote ? "“" : "”"; break;
-                    case '\'': context.single_quote = !context.single_quote; punctuation = context.single_quote ? "‘" : "’"; break;
-                    default: { char text[8]{}; if (xkb_keysym_to_utf8(symbol, text, sizeof(text)) > 0) punctuation = text; break; }
+                auto punctuation = chinese_punctuation(character, context.last_digit && !context.session.composing(),
+                    context.single_quote, context.double_quote);
+                if (punctuation.empty()) {
+                    char text[8]{};
+                    if (xkb_keysym_to_utf8(symbol, text, sizeof(text)) > 0) punctuation = text;
                 }
                 if (!punctuation.empty()) {
                     const bool had_input = context.session.composing(), selected_prefix = !context.session.converted().empty();

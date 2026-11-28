@@ -63,12 +63,14 @@ def main():
     resources.mkdir(exist_ok=True)
     pack_probe(Path(__file__).parent / "electron", resources / "app.asar")
     launcher = output / "run-probe"
-    launcher.write_text("#!/bin/sh\nexec " + shlex.quote(str(runtime)) +
+    launcher.write_text('#!/bin/sh\nif [ -n "${SPINEL_IME_TEST_CONTROL_TOOL:-}" ]; then\nexec "$SPINEL_IME_TEST_CONTROL_TOOL" launch electron-wayland -- ' + shlex.quote(str(runtime)) +
+        ' --disable-gpu --no-sandbox --password-store=basic --user-data-dir="${XDG_RUNTIME_DIR:?}/electron-profile" "$@"\nfi\nexec ' + shlex.quote(str(runtime)) +
         ' --ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3 --disable-gpu --no-sandbox'
         ' --password-store=basic --user-data-dir="${XDG_RUNTIME_DIR:?}/electron-profile" "$@"\n')
     launcher.chmod(0o700)
     x11 = output / "run-probe-x11"
-    x11.write_text("#!/bin/sh\nexport GDK_BACKEND=x11 XMODIFIERS=@im=spinel\n"
+    x11.write_text('#!/bin/sh\nif [ "${SPINEL_IME_TEST_GTK3_ADAPTER:-}" = 1 ] && [ -n "${SPINEL_IME_TEST_CONTROL_TOOL:-}" ]; then\nexec "$SPINEL_IME_TEST_CONTROL_TOOL" launch electron-x11 --gtk-cache "${GTK_IM_MODULE_FILE:?}" -- ' + shlex.quote(str(runtime)) +
+        ' --disable-gpu --no-sandbox --password-store=basic --user-data-dir="${XDG_RUNTIME_DIR:?}/electron-profile-x11" "$@"\nfi\nexport GDK_BACKEND=x11 XMODIFIERS=@im=spinel\n'
         'if [ "${SPINEL_IME_TEST_GTK3_ADAPTER:-}" = 1 ]; then export GTK_IM_MODULE=spinel SPINEL_IME_GTK3_DIRECT_KEYS=1; else export GTK_IM_MODULE=xim; fi\nexec ' + shlex.quote(str(runtime)) +
         ' --ozone-platform=x11 --gtk-version=3 --disable-gpu --no-sandbox'
         ' --password-store=basic --user-data-dir="${XDG_RUNTIME_DIR:?}/electron-profile-x11" "$@"\n')

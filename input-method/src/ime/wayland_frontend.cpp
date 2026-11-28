@@ -1,5 +1,6 @@
 #include "wayland_frontend.hpp"
 #include "session.hpp"
+#include "input_rules.hpp"
 #include "user_dictionary.hpp"
 #include "candidate_window.hpp"
 #include "control_server.hpp"
@@ -94,6 +95,7 @@ struct Seat {
     };
     struct Frame {
         std::string text, preedit;
+        bool recover_preedit = false;
         std::int32_t cursor = 0;
         std::uint32_t serial = 0;
         std::vector<KeyResult> records;
@@ -126,6 +128,7 @@ struct Seat {
     guint flush_source = 0;
     guint focus_source = 0;
     gint64 focus_guard_until = 0;
+    bool recovery_pending = false;
     enum class StateWait { None, Commit, Key } state_wait = StateWait::None;
     guint state_timeout = 0;
     bool dirty = false, virtual_ready = false;
@@ -175,7 +178,6 @@ struct Seat {
     void predict_key(const Packet &packet);
     bool bypass() const;
     bool private_input() const;
-    std::string punctuation(std::uint32_t character);
 };
 
 struct Frontend {
@@ -309,6 +311,7 @@ struct Frontend {
     ControlState control_state() const {
         ControlState result;
         result.present = result.running = true;
+        result.xim = options.xim;
         result.chinese = seats.empty() ? options.chinese : seats.front()->session.chinese();
         for (const auto &seat : seats) if (seat->active) { result.active = true; result.chinese = seat->session.chinese(); break; }
         result.learning = personal && options.learning;
@@ -328,6 +331,7 @@ struct Frontend {
 
 Seat::Seat(Frontend &parent, wl_seat *surface_seat, std::uint32_t id)
     : owner(parent), seat(surface_seat), decoder(parent.dictionary, parent.personal), session(decoder, parent.options.page_size), registry_id(id) {
+    recovery_pending = parent.options.recover_preedit;
     static const wl_seat_listener listener = {
         .capabilities = +[](void *data, wl_seat *, std::uint32_t capabilities) {
             auto &self = *static_cast<Seat *>(data);
@@ -843,6 +847,8 @@ void Seat::flush_packets() {
             outgoing.pop_front();
         }
         if (!dirty && next->text.empty()) { owner.flush(); return; }
+        next->recover_preedit = recovery_pending;
+        recovery_pending = false;
         if (outgoing.empty()) {
             next->preedit = session.preedit();
             next->cursor = static_cast<std::int32_t>(session.converted().size() + session.cursor());
@@ -853,7 +859,15 @@ void Seat::flush_packets() {
     frame->serial = serial;
     owner.trace(*this, "frame_send", static_cast<std::uint32_t>(frame->text.size()));
     if (!frame->text.empty()) zwp_input_method_v2_commit_string(method, frame->text.c_str());
-    zwp_input_method_v2_set_preedit_string(method, frame->preedit.c_str(), frame->cursor, frame->cursor);
+    // An empty preedit can delete a selection. A freshly attached worker must
+    // preserve selected application text rather than treating it as its own.
+    if (!frame->preedit.empty() || !frame->text.empty() || surrounding_cursor == surrounding_anchor) {
+        // On worker recovery Chromium may have reset its protocol cache while
+        // keeping old DOM preedit. Hidden cursor distinguishes cancellation
+        // from its cached (empty, 0, 0) state. Normal activation stays unchanged.
+        const auto cursor = frame->recover_preedit && frame->preedit.empty() ? -1 : frame->cursor;
+        zwp_input_method_v2_set_preedit_string(method, frame->preedit.c_str(), cursor, cursor);
+    }
     zwp_input_method_v2_commit(method, frame->serial);
     // Keep the commit and sync in the same flush. labwc processes this client's
     // requests in order. A done event preceding the sync reply identifies a
@@ -881,17 +895,6 @@ void Seat::flush_packets() {
     owner.flush();
 }
 
-std::string Seat::punctuation(std::uint32_t character) {
-    switch (character) {
-        case ',': return "，"; case '.': return last_digit && !session.composing() ? "." : "。"; case '?': return "？"; case '!': return "！";
-        case ':': return "："; case ';': return "；"; case '(': return "（"; case ')': return "）";
-        case '[': return "【"; case ']': return "】"; case '<': return "《"; case '>': return "》";
-        case '"': double_quote = !double_quote; return double_quote ? "“" : "”";
-        case '\'': single_quote = !single_quote; return single_quote ? "‘" : "’";
-        default: return {};
-    }
-}
-
 bool Seat::process_symbol(std::uint32_t code) {
     if (!state || !active || bypass()) return false;
     const auto symbol = xkb_state_key_get_one_sym(state, code + 8);
@@ -906,29 +909,10 @@ bool Seat::process_symbol(std::uint32_t code) {
     }
     if (!session.chinese()) return false;
     const auto character = xkb_state_key_get_utf32(state, code + 8);
-    Key key = Key::Other;
-    if ((character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') ||
-        (character == '\'' && session.composing())) key = Key::Character;
-    else if (character >= '0' && character <= '9') key = Key::Digit;
-    else switch (symbol) {
-        case XKB_KEY_BackSpace: key = Key::Backspace; break;
-        case XKB_KEY_Delete: key = Key::Delete; break;
-        case XKB_KEY_Left: key = Key::Left; break;
-        case XKB_KEY_Right: key = Key::Right; break;
-        case XKB_KEY_Home: key = Key::Home; break;
-        case XKB_KEY_End: key = Key::End; break;
-        case XKB_KEY_Up: key = Key::PreviousCandidate; break;
-        case XKB_KEY_Down: key = Key::NextCandidate; break;
-        case XKB_KEY_Page_Up: key = Key::PreviousPage; break;
-        case XKB_KEY_Page_Down: key = Key::NextPage; break;
-        case XKB_KEY_space: key = Key::Space; break;
-        case XKB_KEY_Return: case XKB_KEY_KP_Enter: key = Key::Enter; break;
-        case XKB_KEY_Escape: key = Key::Escape; break;
-        default: break;
-    }
+    const auto key = composition_key(symbol, character, session.composing());
     auto result = session.handle(key, static_cast<char>(character));
     if (result.consumed) { publish(result); return true; }
-    auto punctuation_text = punctuation(character);
+    auto punctuation_text = chinese_punctuation(character, last_digit && !session.composing(), single_quote, double_quote);
     if (punctuation_text.empty() && character >= 0x20 && character != 0x7f) {
         char literal[16]{};
         const auto length = xkb_state_key_get_utf8(state, code + 8, literal, sizeof(literal));
@@ -1094,7 +1078,7 @@ int Frontend::run() {
                 seat->update_popup();
             }
             control_changed(); return true;
-        }, [&] { stop(1, "Input control bus connection closed"); });
+        }, [&] { stop(1, "Input control bus connection closed"); }, [&] { stop(0, nullptr); });
         std::string error;
         if (!control->start(error)) { std::cerr << "Cannot start input control: " << error << '\n'; return 1; }
         control_changed();

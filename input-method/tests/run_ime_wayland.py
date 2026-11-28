@@ -9,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+from xml.sax.saxutils import escape
 
 
 def main():
@@ -85,7 +86,16 @@ def main():
         bus = shutil.which("dbus-run-session")
         if not bus:
             raise RuntimeError("dbus-run-session is required for an isolated test bus")
-        process = subprocess.Popen([bus, "--", args.labwc, "-C", str(config), "-S", str(runner)], env=environment, start_new_session=True)
+        # Only our activation trap belongs to this private test bus. Loading
+        # the system service directories can launch portals/keyrings and mount
+        # a document FUSE filesystem inside the temporary runtime directory.
+        bus_config = root / "session-bus.conf"
+        bus_config.write_text('<busconfig><type>session</type><auth>EXTERNAL</auth>'
+            '<listen>unix:tmpdir=' + escape(str(runtime)) + '</listen>'
+            '<servicedir>' + escape(str(services)) + '</servicedir>'
+            '<policy context="default"><allow send_destination="*"/>'
+            '<allow receive_sender="*"/><allow own="*"/></policy></busconfig>')
+        process = subprocess.Popen([bus, "--config-file=" + str(bus_config), "--", args.labwc, "-C", str(config), "-S", str(runner)], env=environment, start_new_session=True)
         try:
             process.wait(timeout=30)
         except subprocess.TimeoutExpired:

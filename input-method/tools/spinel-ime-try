@@ -1,0 +1,88 @@
+#!/bin/sh
+# Foreground trial session. Core input never depends on the optional old backend.
+set -eu
+if [ "${1:-}" = --help ]; then
+    echo 'Usage: spinel-ime-try [--from-fcitx]'
+    echo 'Starts a supervised foreground trial; Ctrl+C stops it.'
+    echo "--from-fcitx explicitly stops and restores this user's existing Fcitx5."
+    echo 'SPINEL_IME_PREFIX and SPINEL_IME_DICTIONARY can override installed paths.'
+    exit 0
+fi
+restore_fcitx=false
+if [ "${1:-}" = --from-fcitx ]; then restore_fcitx=true; shift; fi
+if [ "$#" -ne 0 ]; then echo 'Invalid arguments; see --help' >&2; exit 2; fi
+if [ "$(id -u)" = 0 ]; then echo 'Run the trial as your desktop user.' >&2; exit 1; fi
+prefix=${SPINEL_IME_PREFIX:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)}
+service="$prefix/bin/spinel-ime"
+control="$prefix/bin/spinel-ime-ctl"
+query="$prefix/bin/spinel-ime-query"
+for program in "$service" "$control" "$query"; do
+    if [ ! -x "$program" ]; then echo "Missing installed command: $program" >&2; exit 1; fi
+done
+"$service" --check-environment
+if "$control" status >/dev/null 2>&1; then echo 'Spinel input is already running.' >&2; exit 1; fi
+dictionary=${SPINEL_IME_DICTIONARY:-${XDG_DATA_HOME:-$HOME/.local/share}/spinel-ime/system.spindict}
+if [ ! -f "$dictionary" ] && [ -z "${SPINEL_IME_DICTIONARY:-}" ]; then
+    dictionary="$prefix/share/spinel-ime/system.spindict"
+fi
+if [ ! -f "$dictionary" ]; then echo 'Import a dictionary before starting the trial.' >&2; exit 1; fi
+if "$query" --binary "$dictionary" --query shurufa >/dev/null; then
+    :
+else
+    result=$?
+    if [ "$result" -ne 3 ]; then exit "$result"; fi
+fi
+old_running=false
+if [ "$restore_fcitx" = true ] && ! command -v pgrep >/dev/null 2>&1; then
+    echo 'pgrep is required for --from-fcitx; no input backend was stopped.' >&2; exit 1
+fi
+if command -v pgrep >/dev/null 2>&1 && pgrep -u "$(id -u)" -x fcitx5 >/dev/null 2>&1; then
+    old_running=true
+    if [ "$restore_fcitx" != true ]; then
+        echo 'Fcitx5 is running. Use --from-fcitx for a trial with automatic restoration.' >&2; exit 1
+    fi
+    if ! command -v fcitx5-remote >/dev/null 2>&1 || ! command -v fcitx5 >/dev/null 2>&1; then
+        echo 'Cannot safely stop and restore Fcitx5.' >&2; exit 1
+    fi
+fi
+umask 077
+logs=$(mktemp -d "${XDG_RUNTIME_DIR:?}/spinel-ime-trial.XXXXXX")
+worker=''
+restore_needed=false
+cleanup() {
+    trap - EXIT HUP INT TERM
+    if [ -n "$worker" ]; then
+        kill -TERM "$worker" 2>/dev/null || true
+        wait "$worker" 2>/dev/null || true
+    fi
+    if [ "$restore_needed" = true ]; then
+        if ! fcitx5 -d >>"$logs/previous-backend.log" 2>&1; then
+            echo 'Could not restore Fcitx5; run fcitx5 -d from your desktop terminal.' >&2
+        fi
+    fi
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+if [ "$old_running" = true ]; then
+    restore_needed=true
+    fcitx5-remote -e
+fi
+"$service" --supervise --dictionary "$dictionary" >"$logs/input.log" 2>&1 &
+worker=$!
+attempt=0
+ready=false
+while [ "$attempt" -lt 50 ] && kill -0 "$worker" 2>/dev/null; do
+    if "$control" status >/dev/null 2>&1; then ready=true; break; fi
+    sleep 0.1
+    attempt=$((attempt + 1))
+done
+if [ "$ready" != true ]; then
+    echo "Trial could not start. See $logs/input.log" >&2; exit 1
+fi
+echo "Spinel input trial is running. Logs: $logs/input.log"
+echo 'Start applications with spinel-ime-ctl launch; Ctrl+C ends the trial and restores the previous backend.'
+if wait "$worker"; then result=0; else result=$?; fi
+worker=''
+exit "$result"

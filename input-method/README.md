@@ -25,7 +25,8 @@ cmake --install build
 
 - `spinel-ime`：输入服务与原生候选窗。
 - `spinel-ime-query`：导入、编译、校验及查询词库。
-- `spinel-ime-ctl`：查询状态、切换中英文及修改候选偏好。
+- `spinel-ime-ctl`：查询状态、切换中英文、修改偏好、停止服务及按应用选择输入接入。
+- `spinel-ime-try`：前台试用与退出恢复工具，使用 POSIX shell；旧后端的切换为显式可选项。
 
 ## 准备词库
 
@@ -69,6 +70,38 @@ mkdir -p "${XDG_DATA_HOME:-$HOME/.local/share}/spinel-ime"
 
 安装不会自动切换现有输入法，也不会建立自启。完成本机验收后，可将服务加入当前桌面自己的用户启动机制；服务需要在 Wayland 会话可用后启动，不要求 systemd。
 
+## 本机日用试用与恢复
+
+0.2.0 优先完善 labwc 上的原生 Wayland 日用路径。词库准备完成后，以桌面普通用户在终端运行：
+
+```bash
+"$HOME/.local/bin/spinel-ime-try" --from-fcitx
+```
+
+仅当当前后端是 Fcitx5 时使用 `--from-fcitx`。它在校验协议、词库和已有服务后，明确退出当前用户的旧后端，启动受监护的自研服务；正常退出、Ctrl+C 或启动失败时尝试恢复原 Fcitx5。未使用这个选项时不切换旧后端，输入法本身不要求安装 Fcitx。其他旧后端由用户按桌面方式退出和恢复。
+
+试用保持前台运行。另一终端启动 GTK 或 Electron 应用：
+
+```bash
+"$HOME/.local/bin/spinel-ime-ctl" launch gtk-wayland -- /path/to/gtk-app
+"$HOME/.local/bin/spinel-ime-ctl" launch electron-wayland -- /path/to/Codex
+```
+
+路径需替换为实际程序。启动器只为新应用设置输入环境和平台参数，不修改会话全局配置，不关闭应用沙箱，也不更换账户资料目录。已经运行的单实例应用必须先由用户正常退出，再从启动器打开。
+
+Codex 位于 Distrobox 等应用环境时，在该环境中运行安装的控制工具与应用；控制工具必须兼容目标环境的运行库，并连接同一用户会话 D-Bus。当前本机的具体试用步骤见 [本机日用验收](docs/DAILY_USE.md)。
+
+直接启动服务也可使用：
+
+```bash
+"$HOME/.local/bin/spinel-ime" --supervise
+"$HOME/.local/bin/spinel-ime-ctl" stop
+```
+
+`--supervise` 仅恢复成功就绪后发生的异常退出：30 秒内最多重启 3 次，退避为 200/400/800ms；启动错误、正常停止或超出预算会退出。新 worker 重新加载已保存偏好与个人词库，语言回到启动值，不恢复或学习崩溃时未确认的组合。父监护进程退出时会请求其 worker 退出；不能把它描述为所有硬件/内核故障下的输入恢复保证。`--no-control` 下使用前台 Ctrl+C 或终止监护进程。
+
+当前 XIM 单次崩溃重连有回归，但连续崩溃发生在 GTK/Xlib 同步握手期间仍可挂住客户端。因此本机 Codex 日用试用优先使用上述原生 Wayland 启动器，X11 兼容模式继续作为实验选项，不按原生 Wayland 的恢复范围承诺。
+
 ## 测试、打包与卸载
 
 ```bash
@@ -94,7 +127,7 @@ cmake --build build --target package_source
 
 ```bash
 python3 tests/check_source_package.py \
-  --archive build/spinel-ime-0.1.0-Source.tar.gz --labwc /usr/bin/labwc
+  --archive build/spinel-ime-0.2.0-Source.tar.gz --labwc /usr/bin/labwc
 ```
 
 该检查在临时目录解包、构建及安装到含空格的前缀，检查基础服务未链接 GTK/Qt/WebKit/VTE，并在私有 headless 合成器中启动已安装服务；不访问真实桌面的输入会话。
@@ -103,7 +136,7 @@ Arch 构建机上可将上述本地源码包制作为原生开发预览包：
 
 ```bash
 python3 packaging/package_arch.py \
-  --archive build/spinel-ime-0.1.0-Source.tar.gz --output build/packages
+  --archive build/spinel-ime-0.2.0-Source.tar.gz --output build/packages
 ```
 
 此命令需要 `makepkg` 及配方列出的构建依赖，只生成包，不安装依赖、不安装软件，也不修改系统输入法。生成的 PKGBUILD 固定本次源码包的 SHA-256。包不附带第三方词库或可选 GTK/Qt 模块，仍需按本说明准备数据和应用接入。发行版的包管理器只负责文件安装，桌面协议要求保持不变。

@@ -9,7 +9,8 @@ namespace spinel::ime {
 class ControlServer {
 public:
     ControlServer(std::function<ControlState()> state, std::function<void(bool)> mode,
-                  std::function<bool(const Preferences &, std::string &)> preferences, std::function<void()> disconnected);
+                  std::function<bool(const Preferences &, std::string &)> preferences, std::function<void()> disconnected,
+                  std::function<void()> shutdown);
     ~ControlServer();
     bool start(std::string &error);
     void changed();

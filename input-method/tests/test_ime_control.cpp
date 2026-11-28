@@ -52,6 +52,16 @@ int main(int argc, char **argv) {
         cli({"toggle"}); require(query_native_input().chinese, "CLI did not switch back to Chinese");
         cli({"set", "page-size", "5"}); require(query_native_input().preferences.page_size == 5, "CLI did not set candidate count");
         cli({"set", "page-size", "10"}, 2); require(query_native_input().preferences.page_size == 5, "invalid CLI arguments changed settings");
+        const auto launch_probe = (std::filesystem::path(__FILE__).parent_path() / "ime_launch_probe.py").string();
+        const auto launch_result = (std::filesystem::path(runtime) / "launch-result").string();
+        const std::string literal = "spaces 'quotes' ; $(touch should-not-exist) `literal`";
+        for (const auto *mode : {"gtk-wayland", "electron-wayland"}) {
+            cli({"launch", mode, "--", "/usr/bin/python3", launch_probe, mode, launch_result, literal});
+            require(read(launch_result) == literal, "launcher changed literal application arguments");
+        }
+        cli({"launch", "electron-x11", "--", "/usr/bin/true"}, 1);
+        cli({"launch", "electron-wayland", "--", "/usr/bin/true", "--ozone-platform=x11"}, 2);
+        std::cout << "PASS standalone application launch environment and literal arguments\n";
         if (argc == 5) {
             Child system_probe; system_probe.start_args({argv[4], "--suite", "sys-native-ime"});
             const auto system_status = system_probe.stop(0);

@@ -1,4 +1,5 @@
 #include "control.hpp"
+#include "application_launcher.hpp"
 #include <charconv>
 #include <iostream>
 #include <string_view>
@@ -6,11 +7,13 @@
 using namespace spinel::ime;
 int main(int argc, char **argv) {
     const std::string_view command = argc > 1 ? argv[1] : "help";
+    if (command == "launch") return launch_application(argc, argv);
     if (command == "help" || command == "--help") {
-        std::cout << "Usage: spinel-ime-ctl status|chinese|english|toggle\n"
+        std::cout << "Usage: spinel-ime-ctl status|chinese|english|toggle|stop\n"
                      "       spinel-ime-ctl set page-size 3..9\n"
                      "       spinel-ime-ctl set shift-switch on|off\n"
                      "       spinel-ime-ctl set theme light|dark\n"
+                     "       spinel-ime-ctl launch gtk-wayland|electron-wayland|electron-x11 [--gtk-cache FILE] -- PROGRAM [ARGS...]\n"
                      "Requires the user's session D-Bus. Never auto-starts an input backend.\n";
         return 0;
     }
@@ -18,13 +21,15 @@ int main(int argc, char **argv) {
         const auto state = query_native_input();
         if (!state.running) { std::cout << (state.present ? "unresponsive\n" : "not running\n"); return 1; }
         std::cout << "running\nlanguage=" << (state.chinese ? "chinese" : "english")
-            << "\nactive=" << state.active << "\nlearning=" << state.learning << "\ndictionary_entries=" << state.dictionary_entries
+            << "\nactive=" << state.active << "\nlearning=" << state.learning << "\nxim=" << state.xim << "\ndictionary_entries=" << state.dictionary_entries
             << "\npage_size=" << state.preferences.page_size << "\nshift_switch=" << state.preferences.shift_switch
             << "\ntheme=" << (state.preferences.light ? "light" : "dark") << '\n';
         return 0;
     }
     std::string error;
-    if (argc == 2 && (command == "chinese" || command == "english" || command == "toggle")) {
+    if (argc == 2 && command == "stop") {
+        if (stop_native_input(error)) return 0;
+    } else if (argc == 2 && (command == "chinese" || command == "english" || command == "toggle")) {
         const auto state = command == "toggle" ? query_native_input() : ControlState{};
         if (command == "toggle" && !state.running) { std::cerr << "Input service is not responding\n"; return 1; }
         if (set_native_input_mode(command == "toggle" ? !state.chinese : command == "chinese", error)) return 0;

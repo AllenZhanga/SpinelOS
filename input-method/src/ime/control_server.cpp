@@ -10,6 +10,7 @@ struct ControlServer::Impl {
     std::function<void(bool)> mode;
     std::function<bool(const Preferences &, std::string &)> preferences;
     std::function<void()> disconnected;
+    std::function<void()> shutdown;
     GDBusConnection *bus = nullptr;
     GDBusNodeInfo *node = nullptr;
     guint registration = 0;
@@ -34,6 +35,7 @@ struct ControlServer::Impl {
         g_variant_builder_add(&builder, "{sv}", "chinese", g_variant_new_boolean(value.chinese));
         g_variant_builder_add(&builder, "{sv}", "active", g_variant_new_boolean(value.active));
         g_variant_builder_add(&builder, "{sv}", "learning", g_variant_new_boolean(value.learning));
+        g_variant_builder_add(&builder, "{sv}", "xim", g_variant_new_boolean(value.xim));
         g_variant_builder_add(&builder, "{sv}", "page_size", g_variant_new_uint32(value.preferences.page_size));
         g_variant_builder_add(&builder, "{sv}", "shift_switch", g_variant_new_boolean(value.preferences.shift_switch));
         g_variant_builder_add(&builder, "{sv}", "light", g_variant_new_boolean(value.preferences.light));
@@ -41,6 +43,10 @@ struct ControlServer::Impl {
         return g_variant_builder_end(&builder);
     }
     void method(const char *method, GVariant *parameters, GDBusMethodInvocation *invocation) {
+        if (g_str_equal(method, "Stop")) {
+            g_dbus_method_invocation_return_value(invocation, g_variant_new("()"));
+            shutdown(); return;
+        }
         if (g_str_equal(method, "GetState")) {
             g_dbus_method_invocation_return_value(invocation, g_variant_new("(@a{sv})", snapshot(state()))); return;
         }
@@ -76,10 +82,12 @@ struct ControlServer::Impl {
 };
 
 ControlServer::ControlServer(std::function<ControlState()> state, std::function<void(bool)> mode,
-    std::function<bool(const Preferences &, std::string &)> preferences, std::function<void()> disconnected)
+    std::function<bool(const Preferences &, std::string &)> preferences, std::function<void()> disconnected,
+    std::function<void()> shutdown)
     : impl_(std::make_unique<Impl>()) {
     impl_->state = std::move(state); impl_->mode = std::move(mode); impl_->preferences = std::move(preferences);
     impl_->disconnected = std::move(disconnected);
+    impl_->shutdown = std::move(shutdown);
 }
 ControlServer::~ControlServer() = default;
 
@@ -99,6 +107,7 @@ bool ControlServer::start(std::string &error) {
     self.node = g_dbus_node_info_new_for_xml(
         "<node><interface name='org.spinelos.InputMethod1'>"
         "<method name='GetState'><arg type='a{sv}' direction='out'/></method>"
+        "<method name='Stop'/>"
         "<method name='SetChinese'><arg type='b' direction='in'/></method>"
         "<method name='SetPreferences'><arg type='a{sv}' direction='in'/></method>"
         "<signal name='StateChanged'><arg type='a{sv}'/></signal></interface></node>", &failure);

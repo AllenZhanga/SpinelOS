@@ -11,6 +11,7 @@ struct WaylandOptions {
     std::filesystem::path preferences_path;
     bool control_bus = true;
     bool xim = false;
+    bool recover_preedit = false;
     std::size_t page_size = 7;
     bool chinese = true;
     bool shift_switch = true;

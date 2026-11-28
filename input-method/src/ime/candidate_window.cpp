@@ -2,6 +2,7 @@
 #include "input-method-unstable-v2-client-protocol.h"
 
 #include <wayland-client.h>
+#include <glib.h>
 #include <algorithm>
 #include <cstring>
 #include <limits>
@@ -36,9 +37,11 @@ struct CandidateWindow::Impl {
     CandidateView view, rendered_view;
     CandidateLayout rendered_layout;
     bool dirty = false, visible = false;
+    guint draw_source = 0;
     int scale = 1, preferred_scale = 0;
 
     ~Impl() {
+        if (draw_source) g_source_remove(draw_source);
         buffers.clear();
         if (popup) zwp_input_popup_surface_v2_destroy(popup);
         if (surface) wl_surface_destroy(surface);
@@ -57,7 +60,20 @@ struct CandidateWindow::Impl {
         scale = next;
         style.max_width = width;
         dirty = true;
-        safe_draw();
+        request_draw();
+    }
+
+    void request_draw() {
+        if (draw_source || !dirty || !visible) return;
+        // Input processing and protocol commits use the normal idle priority.
+        // Draw only the latest candidate state once those queued updates have
+        // run, rather than allocating and painting a surface for every key.
+        draw_source = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE + 10, +[](void *data) -> gboolean {
+            auto &self = *static_cast<Impl *>(data);
+            self.draw_source = 0;
+            self.safe_draw();
+            return G_SOURCE_REMOVE;
+        }, this, nullptr);
     }
 
     void safe_draw() {
@@ -87,7 +103,7 @@ struct CandidateWindow::Impl {
             auto &self = *buffer->owner;
             const auto found = std::find_if(self.buffers.begin(), self.buffers.end(), [&](const auto &entry) { return entry.get() == buffer; });
             if (found != self.buffers.end()) self.buffers.erase(found);
-            self.safe_draw();
+            self.request_draw();
         }};
         wl_buffer_add_listener(buffer->buffer, &listener, buffer.get());
         auto *image = cairo_image_surface_create_for_data(static_cast<unsigned char *>(buffer->pixels), CAIRO_FORMAT_ARGB32, width, height, stride);
@@ -149,15 +165,16 @@ void CandidateWindow::update(CandidateView view) {
     impl_->view = std::move(view);
     impl_->dirty = true;
     if (impl_->view.preedit.empty()) {
+        if (impl_->draw_source) { g_source_remove(impl_->draw_source); impl_->draw_source = 0; }
         if (impl_->visible) { wl_surface_attach(impl_->surface, nullptr, 0, 0); wl_surface_commit(impl_->surface); impl_->flush(); }
         impl_->visible = false;
         return;
     }
     impl_->visible = true;
-    impl_->safe_draw();
+    impl_->request_draw();
 }
 
-void CandidateWindow::set_light(bool light) { impl_->style.light=light;impl_->dirty=true;impl_->safe_draw(); }
+void CandidateWindow::set_light(bool light) { impl_->style.light=light;impl_->dirty=true;impl_->request_draw(); }
 void CandidateWindow::refresh_outputs() { impl_->update_scale(); }
 void CandidateWindow::remove_output(void *output) {
     impl_->outputs.erase(static_cast<wl_output *>(output));

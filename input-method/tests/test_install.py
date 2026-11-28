@@ -15,12 +15,13 @@ with tempfile.TemporaryDirectory(prefix="spinel-ime-install-") as temporary:
     env = dict(os.environ, DESTDIR=str(stage))
     subprocess.run([cmake, "--install", str(build)], env=env, check=True, timeout=30)
     install_root = stage / prefix.lstrip("/")
-    for name in ("spinel-ime", "spinel-ime-query", "spinel-ime-ctl"):
+    for name in ("spinel-ime", "spinel-ime-query", "spinel-ime-ctl", "spinel-ime-try"):
         executable = stage / bindir.lstrip("/") / name
         assert executable.is_file() and os.access(executable, os.X_OK), executable
         subprocess.run([str(executable), "--help"], env=env, check=True, capture_output=True, timeout=5)
     assert (stage / datadir.lstrip("/") / "licenses/spinel-ime/LICENSE").is_file()
     assert (stage / datadir.lstrip("/") / "doc/spinel-ime/docs/RUNTIME.md").is_file()
+    assert (stage / datadir.lstrip("/") / "doc/spinel-ime/docs/DAILY_USE.md").is_file()
     for adapter in adapters:
         assert (install_root / adapter).is_file(), ("adapter escaped installation prefix", adapter)
     # Resolve the installed data directory without connecting to any desktop.
@@ -46,7 +47,7 @@ with tempfile.TemporaryDirectory(prefix="spinel-ime-install-") as temporary:
     user_data.parent.mkdir(parents=True)
     user_data.write_text("preserve unrelated files")
     subprocess.run([cmake, "-P", str(build / "uninstall.cmake")], env=env, check=True, timeout=15)
-    for name in ("spinel-ime", "spinel-ime-query", "spinel-ime-ctl"):
+    for name in ("spinel-ime", "spinel-ime-query", "spinel-ime-ctl", "spinel-ime-try"):
         assert not (stage / bindir.lstrip("/") / name).exists(), name
     for adapter in adapters:
         assert not (install_root / adapter).exists(), ("adapter survived uninstall", adapter)

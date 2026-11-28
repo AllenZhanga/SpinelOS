@@ -33,6 +33,8 @@ ControlState query_native_input() {
         !g_variant_lookup(dictionary, "light", "b", &light) || !g_variant_lookup(dictionary, "page_size", "u", &page_size) ||
         !g_variant_lookup(dictionary, "dictionary_entries", "t", &state.dictionary_entries) || page_size < 3 || page_size > 9) return state;
     state.running = true; state.chinese = chinese; state.active = active; state.learning = learning;
+    gboolean xim = false;
+    g_variant_lookup(dictionary, "xim", "b", &xim); state.xim = xim;
     state.preferences = {page_size, static_cast<bool>(shift), static_cast<bool>(light)};
     return state;
 }
@@ -40,6 +42,13 @@ ControlState query_native_input() {
 bool set_native_input_mode(bool chinese, std::string &error) {
     g_autoptr(GError) failure = nullptr;
     g_autoptr(GVariant) result = call("SetChinese", g_variant_new("(b)", chinese), G_VARIANT_TYPE("()"), &failure);
+    if (!result) error = failure ? failure->message : "input control is unavailable";
+    return result;
+}
+
+bool stop_native_input(std::string &error) {
+    g_autoptr(GError) failure = nullptr;
+    g_autoptr(GVariant) result = call("Stop", nullptr, G_VARIANT_TYPE("()"), &failure);
     if (!result) error = failure ? failure->message : "input control is unavailable";
     return result;
 }
