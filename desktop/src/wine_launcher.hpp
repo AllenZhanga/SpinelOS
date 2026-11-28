@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <utility>
 
 struct WineShortcut {
     std::string id;
@@ -23,6 +24,9 @@ struct WineInstalledApp {
 
 bool is_windows_executable(const std::filesystem::path &path);
 bool wine_is_available();
+std::vector<std::pair<std::string, std::string>> wine_proxy_environment(
+    const std::vector<std::pair<std::string, std::string>> &proxy_env);
+void sync_wine_proxy_settings();
 GSubprocess *launch_windows_executable(const std::filesystem::path &path, GError **error);
 std::filesystem::path spinel_wine_prefix();
 std::vector<WineShortcut> list_wine_shortcuts();

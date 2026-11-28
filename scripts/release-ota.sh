@@ -97,6 +97,7 @@ done
 for svg in "${SPINEL_ICON_SVGS[@]}"; do
   cp -f "${ROOT_DIR}/archiso/airootfs/usr/share/icons/hicolor/scalable/apps/${svg}" "${STAGE_ABS}/assets/"
 done
+cp -f "${ROOT_DIR}/build/linux-amd64/spinel-proxy-route.service" "${STAGE_ABS}/assets/"
 cp -f "${ROOT_DIR}/archiso/airootfs/usr/share/dbus-1/services/org.spinelos.FileManager1.service" "${STAGE_ABS}/assets/"
 cp -f "${ROOT_DIR}/archiso/airootfs/etc/xdg/mimeapps.list" "${STAGE_ABS}/assets/"
 

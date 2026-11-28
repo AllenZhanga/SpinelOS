@@ -97,6 +97,7 @@ pipewire-pulse
 pipewire-alsa
 lib32-pipewire
 networkmanager
+iproute2
 bluez
 bluez-utils
 

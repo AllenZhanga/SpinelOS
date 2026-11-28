@@ -245,6 +245,11 @@ target_compile_options(spinel-webui PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -O2>
 )
 
+add_executable(spinel-proxy-route src/spinel_proxy_route.cpp)
+target_link_libraries(spinel-proxy-route PRIVATE PkgConfig::GIO_UNIX)
+target_compile_options(spinel-proxy-route PRIVATE -Wall -Wextra)
+configure_file(systemd/spinel-proxy-route.service.in spinel-proxy-route.service @ONLY)
+
 add_executable(spinel-terminal
     src/spinel_terminal.cpp
     src/common.cpp
@@ -369,6 +374,15 @@ set(SPINEL_IME_DESKTOP_TEST_INTEGRATION ON)
 set(SPINEL_IME_TEST_GTK4 ON CACHE BOOL "Build GTK4 input integration tests")
 add_subdirectory(../input-method "${CMAKE_CURRENT_BINARY_DIR}/input-method")
 
+find_package(Python3 COMPONENTS Interpreter QUIET)
+find_program(SPINEL_UNSHARE unshare)
+if(Python3_Interpreter_FOUND AND SPINEL_UNSHARE)
+    add_test(NAME spinel_proxy_route_integration
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_proxy_route.py"
+                --binary $<TARGET_FILE:spinel-proxy-route> --unshare "${SPINEL_UNSHARE}")
+    set_tests_properties(spinel_proxy_route_integration PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+endif()
+
 configure_file(../archiso/airootfs/usr/local/bin/spinel-wine spinel-wine COPYONLY)
 configure_file(../archiso/airootfs/usr/local/bin/spinel-pkg spinel-pkg COPYONLY)
 
@@ -440,3 +454,13 @@ install(FILES
     DESTINATION share/applications)
 install(FILES ../archiso/airootfs/usr/share/icons/hicolor/scalable/apps/org.spinelos.WindowsApps.svg
     DESTINATION share/icons/hicolor/scalable/apps)
+
+install(TARGETS spinel-proxy-route DESTINATION bin COMPONENT proxy-network)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/spinel-proxy-route.service" DESTINATION lib/systemd/system COMPONENT proxy-network)
+install(CODE [[
+    if("$ENV{DESTDIR}" STREQUAL "" AND CMAKE_INSTALL_PREFIX STREQUAL "/usr/local" AND EXISTS "/run/systemd/system")
+        execute_process(COMMAND systemctl daemon-reload COMMAND_ERROR_IS_FATAL ANY)
+        execute_process(COMMAND systemctl enable spinel-proxy-route.service COMMAND_ERROR_IS_FATAL ANY)
+        execute_process(COMMAND systemctl restart spinel-proxy-route.service COMMAND_ERROR_IS_FATAL ANY)
+    endif()
+]] COMPONENT proxy-network)

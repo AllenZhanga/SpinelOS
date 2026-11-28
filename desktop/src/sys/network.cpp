@@ -4,6 +4,7 @@
 #include "common.hpp"
 #include "native_shell.hpp"
 #include "steam_library.hpp"
+#include "wine_launcher.hpp"
 
 #include <arpa/inet.h>
 
@@ -424,6 +425,7 @@ void sync_process_proxy_env() {
         for (const char *v : vars) unsetenv(v);
         if (sig != last_synced_sig) {
             last_synced_sig = sig;
+            sync_wine_proxy_settings();
             if (has_executable("systemctl")) {
                 spawn_argv_detached({"systemctl", "--user", "unset-environment",
                                      "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",
@@ -438,6 +440,7 @@ void sync_process_proxy_env() {
     }
     if (sig != last_synced_sig) {
         last_synced_sig = sig;
+        sync_wine_proxy_settings();
         if (has_executable("systemctl")) {
             spawn_argv_detached({"systemctl", "--user", "import-environment",
                                  "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",

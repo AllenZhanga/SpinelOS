@@ -311,6 +311,10 @@ if [[ -f "$SFS_PATH" ]]; then
   [[ -x /usr/local/bin/spinel-sandbox ]] && cp -f /usr/local/bin/spinel-sandbox /mnt/usr/local/bin/spinel-sandbox
   [[ -x /usr/local/bin/spinel-agent-ctl ]] && cp -f /usr/local/bin/spinel-agent-ctl /mnt/usr/local/bin/spinel-agent-ctl
   [[ -x /usr/local/bin/spinel-os-mcp ]] && cp -f /usr/local/bin/spinel-os-mcp /mnt/usr/local/bin/spinel-os-mcp
+  [[ -x /usr/local/bin/spinel-proxy-route ]] && cp -f /usr/local/bin/spinel-proxy-route /mnt/usr/local/bin/spinel-proxy-route
+  if [[ -f /usr/local/lib/systemd/system/spinel-proxy-route.service ]]; then
+    install -Dm644 /usr/local/lib/systemd/system/spinel-proxy-route.service /mnt/usr/local/lib/systemd/system/spinel-proxy-route.service
+  fi
   [[ -x /usr/local/bin/spinel-wine ]] && cp -f /usr/local/bin/spinel-wine /mnt/usr/local/bin/spinel-wine
   [[ -x /usr/local/bin/spinel-pkg ]] && cp -f /usr/local/bin/spinel-pkg /mnt/usr/local/bin/spinel-pkg
   [[ -x /usr/local/bin/spinel-update ]] && cp -f /usr/local/bin/spinel-update /mnt/usr/local/bin/spinel-update
@@ -434,6 +438,9 @@ for subf in /etc/subuid /etc/subgid; do
   fi
 done
 systemctl enable cups.service >/dev/null 2>&1 || true
+if [[ -x /usr/local/bin/spinel-proxy-route ]]; then
+  systemctl enable spinel-proxy-route.service >/dev/null
+fi
 EOF
 
 printf "root:%s\n%s:%s\n" "$TARGET_PASSWORD" "$USERNAME" "$TARGET_PASSWORD" | arch-chroot /mnt chpasswd

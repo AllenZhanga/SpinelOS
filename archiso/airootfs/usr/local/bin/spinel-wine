@@ -7,6 +7,59 @@ prefix="${WINEPREFIX:?缺少 SpinelOS Wine 环境路径}"
 marker="$prefix/.spinelos-cjk-fonts-v1"
 family='Noto Sans CJK SC'
 
+# Proxy snapshots are supplied by the native launcher, including explicit off
+# snapshots so an older file manager cannot retain obsolete inherited settings.
+configure_proxy() (
+  [[ -n "${SPINEL_WINE_PROXY_ENABLED+x}" ]] || exit 0
+  flock -x 8 || exit 1
+  mkdir -p -- "$prefix" || exit 1
+  local enabled="${SPINEL_WINE_PROXY_ENABLED}" server="${SPINEL_WINE_PROXY_SERVER:-}"
+  local bypass="${SPINEL_WINE_PROXY_BYPASS:-}" boot="${SPINEL_WINE_PROXY_BOOT:-}"
+  local generation="${SPINEL_WINE_PROXY_GENERATION:-0}" state="$prefix/.spinelos-proxy-state"
+  local signature cached_boot="" cached_generation="0" cached_signature="" temporary
+  [[ "$enabled" == 0 || "$enabled" == 1 ]] || exit 1
+  [[ "$generation" =~ ^[0-9]{1,18}$ ]] || exit 1
+  [[ "${SPINEL_WINE_PROXY_WININET:-}" =~ ^[0-9a-f]+$ ]] || exit 1
+  [[ "${SPINEL_WINE_PROXY_WINHTTP:-}" =~ ^[0-9a-f]+$ ]] || exit 1
+  signature="$(printf '%s\n' "$enabled" "$server" "$bypass" "$SPINEL_WINE_PROXY_WININET" "$SPINEL_WINE_PROXY_WINHTTP")"
+  if [[ -f "$state" ]]; then
+    { IFS= read -r cached_boot; IFS= read -r cached_generation; cached_signature="$(cat)"; } < "$state"
+  fi
+  if [[ "$boot" == "$cached_boot" && "$cached_generation" =~ ^[0-9]{1,18}$ ]] &&
+     (( generation < cached_generation )); then
+    exit 0
+  fi
+  if [[ "$signature" != "$cached_signature" ]]; then
+    local reg='C:\windows\system32\reg.exe'
+    local key='HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+    export WINEDEBUG=-all
+    "$wine" "$reg" add "$key" /v ProxyEnable /t REG_DWORD /d "$enabled" /f 8>&- >/dev/null || exit 1
+    "$wine" "$reg" add "$key" /v ProxyServer /t REG_SZ /d "$server" /f 8>&- >/dev/null || exit 1
+    "$wine" "$reg" add "$key" /v ProxyOverride /t REG_SZ /d "$bypass" /f 8>&- >/dev/null || exit 1
+    "$wine" "$reg" delete "$key" /v AutoConfigURL /f 8>&- >/dev/null 2>&1 || true
+    "$wine" "$reg" add "$key\Connections" /v DefaultConnectionSettings /t REG_BINARY \
+      /d "$SPINEL_WINE_PROXY_WININET" /f 8>&- >/dev/null || exit 1
+    for view in 32 64; do
+      "$wine" "$reg" add 'HKLM\Software\Microsoft\Windows\CurrentVersion\Internet Settings\Connections' \
+        /v WinHttpSettings /t REG_BINARY /d "$SPINEL_WINE_PROXY_WINHTTP" /f "/reg:$view" 8>&- >/dev/null || exit 1
+    done
+  fi
+  umask 077
+  temporary="$(mktemp "$prefix/.spinelos-proxy-state.XXXXXX")" || exit 1
+  trap 'rm -f -- "$temporary"' EXIT
+  printf '%s\n%s\n%s\n' "$boot" "$generation" "$signature" > "$temporary" || exit 1
+  mv -f -- "$temporary" "$state"
+) 8>"$prefix.spinel-proxy.lock"
+
+proxy_result=0
+configure_proxy || proxy_result=$?
+if [[ "$proxy_result" != 0 ]]; then
+  printf '%s\n' '无法同步 SpinelOS 的 Wine 代理设置；下次启动时会重试。' >&2
+fi
+if [[ "${1:-}" == --spinel-sync-proxy ]]; then
+  exit "$proxy_result"
+fi
+
 configure_fonts() (
   flock -x 9 || exit 1
   [[ ! -f "$marker" ]] || exit 0

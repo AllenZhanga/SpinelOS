@@ -200,15 +200,22 @@ apply_stage_and_restart() {
   local manifest_path="${3:-}"
 
   if [[ "${MODE}" != "ui" ]]; then
-    if ! pacman -Qq vte4 >/dev/null 2>&1; then
-      echo "==> Installing vte4 runtime for Spinel Terminal..."
-      pacman -Sy --noconfirm --needed vte4
-    fi
-    for bin in spinel-wine spinel-pkg spinel-shell spinel-webui spinel-terminal spinel-files spinel-sandbox spinel-agent-ctl spinel-os-mcp spinel-update; do
+    for dependency in vte4 iproute2; do
+      if ! pacman -Qq "$dependency" >/dev/null 2>&1; then
+        pacman -S --noconfirm --needed "$dependency"
+      fi
+    done
+    for bin in spinel-proxy-route spinel-wine spinel-pkg spinel-shell spinel-webui spinel-terminal spinel-files spinel-sandbox spinel-agent-ctl spinel-os-mcp spinel-update; do
       if [[ -f "${stage_dir}/bin/${bin}" ]]; then
         install -Dm755 "${stage_dir}/bin/${bin}" "/usr/local/bin/${bin}"
       fi
     done
+    if [[ -f "${stage_dir}/assets/spinel-proxy-route.service" ]]; then
+      install -Dm644 "${stage_dir}/assets/spinel-proxy-route.service" /usr/local/lib/systemd/system/spinel-proxy-route.service
+      systemctl daemon-reload
+      systemctl enable spinel-proxy-route.service
+      systemctl restart spinel-proxy-route.service
+    fi
     for icon_svg in spinel-files.svg org.spinelos.Store.svg org.spinelos.Games.svg org.spinelos.WindowsApps.svg; do
       if [[ -f "${stage_dir}/assets/${icon_svg}" ]]; then
         install -Dm644 "${stage_dir}/assets/${icon_svg}" "/usr/share/icons/hicolor/scalable/apps/${icon_svg}"

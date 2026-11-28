@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <sstream>
+#include <arpa/inet.h>
 
 namespace fs = std::filesystem;
 
@@ -48,6 +49,16 @@ GSubprocess *spawn_wine(const std::vector<std::string> &args, const fs::path &wo
     }
     if (!working_dir.empty()) g_subprocess_launcher_set_cwd(launcher, working_dir.c_str());
     g_subprocess_launcher_setenv(launcher, "WINEPREFIX", prefix.c_str(), TRUE);
+
+    // Refresh at each entry point, including applications launched by an older
+    // file-manager process whose inherited environment may no longer be current.
+    for (const char *key : {"http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",
+                            "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"}) {
+        g_subprocess_launcher_unsetenv(launcher, key);
+    }
+    for (const auto &[key, value] : wine_proxy_environment(collect_active_proxy_envs())) {
+        g_subprocess_launcher_setenv(launcher, key.c_str(), value.c_str(), TRUE);
+    }
 
     std::vector<const char *> argv{spinel_wine, runner};
     for (const auto &arg : args) argv.push_back(arg.c_str());
@@ -138,6 +149,93 @@ bool is_windows_executable(const fs::path &path) {
     std::error_code ec;
     return g_ascii_strcasecmp(path.extension().c_str(), ".exe") == 0 &&
            fs::is_regular_file(path, ec);
+}
+
+std::vector<std::pair<std::string, std::string>> wine_proxy_environment(
+    const std::vector<std::pair<std::string, std::string>> &proxy_env) {
+    auto value = [&](const char *key) {
+        for (const auto &entry : proxy_env) if (entry.first == key) return entry.second;
+        return std::string{};
+    };
+    auto endpoint = [](const std::string &url, bool socks) -> std::string {
+        g_autoptr(GUri) uri = g_uri_parse(url.c_str(), G_URI_FLAGS_NONE, nullptr);
+        if (!uri || !g_uri_get_host(uri) || g_uri_get_userinfo(uri)) return {};
+        std::string scheme = g_uri_get_scheme(uri) ? g_uri_get_scheme(uri) : "";
+        if (socks ? (scheme != "socks5" && scheme != "socks5h" && scheme != "socks4")
+                  : (scheme != "http")) return {};
+        int port = g_uri_get_port(uri);
+        if (port < 0) port = socks ? 1080 : 80;
+        if (port <= 0 || port > 65535) return {};
+        std::string host = g_uri_get_host(uri);
+        if (host.find(':') != std::string::npos) host = "[" + host + "]";
+        return host + ":" + std::to_string(port);
+    };
+    std::string http = endpoint(value("http_proxy"), false);
+    std::string socks = endpoint(value("all_proxy"), true);
+    std::string server;
+    if (!http.empty()) server = "http=" + http + ";https=" + http;
+    if (!socks.empty()) server += (server.empty() ? "" : ";") + std::string("socks=") + socks;
+    std::string bypass;
+    std::istringstream input(value("no_proxy"));
+    for (std::string item; std::getline(input, item, ',');) {
+        item = trim_copy(item);
+        auto slash = item.find('/');
+        if (slash != std::string::npos) {
+            in_addr address{};
+            std::string bits = item.substr(slash + 1);
+            if (inet_pton(AF_INET, item.substr(0, slash).c_str(), &address) != 1 ||
+                (bits != "8" && bits != "16" && bits != "24" && bits != "32")) continue;
+            int keep = std::stoi(bits) / 8;
+            uint32_t ip = ntohl(address.s_addr);
+            item.clear();
+            for (int i = 0; i < 4; ++i) {
+                if (i) item += '.';
+                item += i < keep ? std::to_string((ip >> (24 - 8 * i)) & 255) : "*";
+            }
+        } else if (!item.empty() && item.front() == '.') {
+            item = "*" + item;
+        }
+        if (item.empty()) continue;
+        if (!bypass.empty()) bypass += ';';
+        bypass += item;
+    }
+    auto blob = [](uint32_t magic, const std::string &proxy, const std::string &bypass, bool wininet) {
+        std::string bytes;
+        auto word = [&](uint32_t n) {
+            for (int i = 0; i < 4; ++i) bytes += static_cast<char>((n >> (8 * i)) & 255);
+        };
+        word(magic);
+        word(0);
+        word(proxy.empty() ? 1 : (wininet ? 3 : 2));
+        word(static_cast<uint32_t>(proxy.size()));
+        bytes += proxy;
+        word(static_cast<uint32_t>(bypass.size()));
+        bytes += bypass;
+        if (wininet) { word(0); bytes.append(32, '\0'); }
+        static const char *hex = "0123456789abcdef";
+        std::string encoded;
+        for (unsigned char byte : bytes) {
+            encoded += hex[byte >> 4];
+            encoded += hex[byte & 15];
+        }
+        return encoded;
+    };
+    auto result = proxy_env;
+    result.emplace_back("SPINEL_WINE_PROXY_ENABLED", server.empty() ? "0" : "1");
+    result.emplace_back("SPINEL_WINE_PROXY_SERVER", server);
+    result.emplace_back("SPINEL_WINE_PROXY_BYPASS", server.empty() ? "" : bypass);
+    result.emplace_back("SPINEL_WINE_PROXY_WININET", blob(0x46, server, server.empty() ? "" : bypass, true));
+    result.emplace_back("SPINEL_WINE_PROXY_WINHTTP", blob(0x18, http, http.empty() ? "" : bypass, false));
+    result.emplace_back("SPINEL_WINE_PROXY_BOOT", trim_copy(read_first_line("/proc/sys/kernel/random/boot_id", "")));
+    result.emplace_back("SPINEL_WINE_PROXY_GENERATION", std::to_string(g_get_monotonic_time()));
+    return result;
+}
+
+void sync_wine_proxy_settings() {
+    if (!fs::exists(spinel_wine_prefix() / "user.reg")) return;
+    g_autoptr(GError) error = nullptr;
+    g_autoptr(GSubprocess) process = spawn_wine({"--spinel-sync-proxy"}, {}, true, &error);
+    if (!process && error) append_app_log(std::string("[Wine] 代理同步失败: ") + error->message);
 }
 
 bool wine_is_available() {

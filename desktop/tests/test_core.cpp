@@ -1,4 +1,5 @@
 #include "test_harness.hpp"
+#include "proxy_routes.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -84,13 +85,15 @@ void test_wine_launch() {
                            "#!/bin/sh\n"
                            "test -d \"$(dirname -- \"$WINEPREFIX\")\" || exit 1\n"
                            "if [ \"$1\" = 'C:\\windows\\system32\\reg.exe' ]; then\n"
+                           "  test ! -f \"$WINEPREFIX/fail-proxy\" || exit 1\n"
                            "  value=\"$WINEPREFIX/mock-registry/$5\"\n"
                            "  case \"$2\" in\n"
                            "    query) test -f \"$value\";;\n"
-                           "    add) printf '%s\\n' \"$9\" > \"$value\";;\n"
+                           "    add) printf '%s\\n' \"$9\" > \"$value\"; printf '%s\\n' \"$5\" >> \"$WINEPREFIX/proxy.calls\";;\n"
                            "  esac\n"
                            "  exit $?\n"
                            "fi\n"
+                           "printf '%s\\n' \"${http_proxy-}\" \"${SPINEL_WINE_PROXY_ENABLED-}\" > \"$WINEPREFIX/launch.proxy\"\n"
                            "printf '%s\\n' \"$#\" \"$1\" \"$PWD\" \"$WINEPREFIX\" > launch.args\n"));
     fs::permissions(runner, fs::perms::owner_exec, fs::perm_options::add);
     fs::permissions(font_matcher, fs::perms::owner_exec, fs::perm_options::add);
@@ -125,6 +128,102 @@ void test_wine_launch() {
     EXPECT(read_first_line((registry / "NSimSun").string(), "") == "Noto Sans CJK SC");
     EXPECT(read_first_line((registry / "Microsoft YaHei UI").string(), "") == "Noto Sans CJK SC");
     EXPECT(fs::is_regular_file(prefix / ".spinelos-cjk-fonts-v1"));
+    EXPECT(read_first_line((registry / "ProxyEnable").string()) == "0");
+
+    fs::path proxy_config = fs::path(home_dir()) / ".config/spinelos/proxy.conf";
+    EXPECT(write_text_file(proxy_config.string(), "enabled=true\nhttp_proxy=http://127.0.0.1:17897\nno_proxy=localhost,192.168.0.0/16\n"));
+    setenv("PATH", (runner.parent_path().string() + ":" SPINEL_TEST_WINE_HELPER_DIR ":/usr/bin").c_str(), 1);
+    auto launch_and_wait = [&]() {
+        g_autoptr(GSubprocess) child = launch_windows_executable(program, nullptr);
+        EXPECT(child != nullptr);
+        if (child) EXPECT(g_subprocess_wait_check(child, nullptr, nullptr));
+    };
+    launch_and_wait();
+    EXPECT(read_first_line((registry / "ProxyEnable").string()) == "1");
+    EXPECT(read_first_line((registry / "ProxyServer").string()) == "http=127.0.0.1:17897;https=127.0.0.1:17897");
+    EXPECT(read_first_line((registry / "ProxyOverride").string()) == "localhost;192.168.*.*");
+    EXPECT(read_first_line((prefix / "launch.proxy").string()) == "http://127.0.0.1:17897");
+    auto calls = fs::file_size(prefix / "proxy.calls");
+    launch_and_wait();
+    EXPECT(fs::file_size(prefix / "proxy.calls") == calls);
+    EXPECT(write_text_file(proxy_config.string(), "enabled=true\nhttp_proxy=http://127.0.0.1:17898\n"));
+    launch_and_wait();
+    EXPECT(read_first_line((registry / "ProxyServer").string()).find(":17898") != std::string::npos);
+    EXPECT(write_text_file(proxy_config.string(), "enabled=false\n"));
+    launch_and_wait();
+    EXPECT(read_first_line((registry / "ProxyEnable").string()) == "0");
+    EXPECT(read_first_line((registry / "ProxyServer").string()).empty());
+    EXPECT(read_first_line((registry / "WinHttpSettings").string()) == "1800000000000000010000000000000000000000");
+    EXPECT(read_first_line((prefix / "launch.proxy").string()).empty());
+
+    // A late background refresh cannot overwrite a newer snapshot; registry
+    // failures must leave the cache untouched so the next launch retries.
+    auto snapshot = wine_proxy_environment({{"http_proxy", "http://127.0.0.1:17899"}});
+    auto sync_snapshot = [&](const std::string &generation) {
+        g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(
+            static_cast<GSubprocessFlags>(G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE));
+        g_subprocess_launcher_setenv(launcher, "WINEPREFIX", prefix.c_str(), TRUE);
+        for (const auto &[key, value] : snapshot) g_subprocess_launcher_setenv(launcher, key.c_str(), value.c_str(), TRUE);
+        g_subprocess_launcher_setenv(launcher, "SPINEL_WINE_PROXY_BOOT", "unit-test-boot", TRUE);
+        g_subprocess_launcher_setenv(launcher, "SPINEL_WINE_PROXY_GENERATION", generation.c_str(), TRUE);
+        const char *argv[] = {SPINEL_TEST_WINE_HELPER_DIR "/spinel-wine", runner.c_str(), "--spinel-sync-proxy", nullptr};
+        g_autoptr(GSubprocess) child = g_subprocess_launcher_spawnv(launcher, argv, nullptr);
+        EXPECT(child != nullptr);
+        return child && g_subprocess_wait_check(child, nullptr, nullptr);
+    };
+    EXPECT(write_text_file((prefix / "fail-proxy").string(), "fail"));
+    EXPECT(!sync_snapshot("2"));
+    fs::remove(prefix / "fail-proxy");
+    EXPECT(sync_snapshot("2"));
+    EXPECT(read_first_line((registry / "ProxyServer").string()).find(":17899") != std::string::npos);
+    calls = fs::file_size(prefix / "proxy.calls");
+    snapshot = wine_proxy_environment({});
+    EXPECT(sync_snapshot("1"));
+    EXPECT(fs::file_size(prefix / "proxy.calls") == calls);
+    EXPECT(read_first_line((registry / "ProxyEnable").string()) == "1");
+    EXPECT(sync_snapshot("3"));
+    EXPECT(read_first_line((registry / "ProxyEnable").string()) == "0");
+    fs::remove(proxy_config);
+    if (had_path) setenv("PATH", original_path.c_str(), 1);
+    else unsetenv("PATH");
+}
+
+void test_wine_proxy_fields() {
+    auto field = [](const auto &values, const std::string &key) {
+        for (const auto &item : values) if (item.first == key) return item.second;
+        return std::string{};
+    };
+    auto values = wine_proxy_environment({{"http_proxy", "http://[::1]:7897"},
+        {"all_proxy", "socks5h://127.0.0.1:1080"}, {"no_proxy", "localhost,192.168.0.0/16,10.0.0.0/8,.local,192.0.2.0/25"}});
+    EXPECT(field(values, "SPINEL_WINE_PROXY_SERVER") == "http=[::1]:7897;https=[::1]:7897;socks=127.0.0.1:1080");
+    EXPECT(field(values, "SPINEL_WINE_PROXY_BYPASS") == "localhost;192.168.*.*;10.*.*.*;*.local");
+    EXPECT(field(values, "SPINEL_WINE_PROXY_WININET").rfind("460000000000000003000000", 0) == 0);
+    EXPECT(field(values, "SPINEL_WINE_PROXY_WINHTTP").rfind("180000000000000002000000", 0) == 0);
+    values = wine_proxy_environment({});
+    EXPECT(field(values, "SPINEL_WINE_PROXY_ENABLED") == "0");
+    EXPECT(field(values, "SPINEL_WINE_PROXY_WINHTTP") == "1800000000000000010000000000000000000000");
+    values = wine_proxy_environment({{"http_proxy", "http://user:password@proxy.example:80"}});
+    EXPECT(field(values, "SPINEL_WINE_PROXY_ENABLED") == "0");
+}
+
+void test_proxy_routes() {
+    using namespace spinel::network;
+    EXPECT(fake_ip_prefix("198.18.0.154") == "198.18.0.0/16");
+    EXPECT(fake_ip_prefix("198.19.255.254") == "198.19.0.0/16");
+    EXPECT(fake_ip_prefix("198.20.0.1").empty());
+    EXPECT(!valid_proxy_interface("Meta;touch bad"));
+    const std::vector<ProxyTunnel> tunnels{{"Meta", "198.18.0.1"}};
+    auto plan = plan_fake_ip_routes(tunnels, {});
+    EXPECT(plan.size() == 1 && plan[0][1] == "add" && plan[0][2] == "198.18.0.0/16");
+    const ProxyRoute owned{"198.18.0.0/16", "Meta", "242", fake_ip_route_metric};
+    EXPECT(plan_fake_ip_routes(tunnels, {owned}).empty());
+    plan = plan_fake_ip_routes({}, {owned, {"0.0.0.0/0", "eno1", "static", 100}});
+    EXPECT(plan.size() == 1 && plan[0][1] == "del");
+    EXPECT(plan_fake_ip_routes({{"vpn0", "10.0.0.1"}}, {}).empty());
+    EXPECT(plan_fake_ip_routes({{"Meta", "198.18.0.1"}, {"Other", "198.18.0.5"}}, {}).empty());
+    EXPECT(plan_fake_ip_routes(tunnels, {{"198.18.0.0/16", "Meta", "static", 42}}).empty());
+    plan = plan_fake_ip_routes({{"NewTun", "198.18.0.1"}}, {owned});
+    EXPECT(plan.size() == 2 && plan[0][1] == "del" && plan[1][1] == "add");
 }
 
 void test_fcitx_notification_defaults() {
@@ -792,6 +891,8 @@ void test_async_tasks_and_files_ops() {
 void run_core_tests() {
     test_common_utils();
     test_wine_launch();
+    test_wine_proxy_fields();
+    test_proxy_routes();
     test_fcitx_notification_defaults();
     test_file_associations();
     test_trash_restore();

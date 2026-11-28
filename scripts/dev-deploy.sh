@@ -70,10 +70,16 @@ MODE="$1"
 sudo -v
 
 if [ "$MODE" != "ui" ]; then
-  if ! pacman -Qq vte4 >/dev/null 2>&1; then
-    echo "==> Installing vte4 runtime for Spinel Terminal..."
-    sudo pacman -Sy --noconfirm --needed vte4
-  fi
+  for dependency in vte4 iproute2; do
+    if ! pacman -Qq "$dependency" >/dev/null 2>&1; then
+      sudo pacman -S --noconfirm --needed "$dependency"
+    fi
+  done
+  sudo install -Dm755 /tmp/spinel-dev/spinel-proxy-route /usr/local/bin/spinel-proxy-route
+  sudo install -Dm644 /tmp/spinel-dev/spinel-proxy-route.service /usr/local/lib/systemd/system/spinel-proxy-route.service
+  sudo systemctl daemon-reload
+  sudo systemctl enable spinel-proxy-route.service
+  sudo systemctl restart spinel-proxy-route.service
   sudo install -Dm755 /tmp/spinel-dev/spinel-wine /usr/local/bin/spinel-wine
   if [ -f /tmp/spinel-dev/spinel-pkg ]; then
     sudo install -Dm755 /tmp/spinel-dev/spinel-pkg /usr/local/bin/spinel-pkg
@@ -370,7 +376,7 @@ SSH_OPTS=(-p "${DEV_PORT}" -o "ControlMaster=auto" -o "ControlPath=${CTL_SOCK}" 
 SSH_CMD="ssh -p ${DEV_PORT} -o ControlMaster=auto -o ControlPath=${CTL_SOCK} -o ControlPersist=120 -o StrictHostKeyChecking=accept-new"
 ssh "${SSH_OPTS[@]}" "${DEV_HOST}" "rm -rf /tmp/spinel-dev && mkdir -p /tmp/spinel-dev/ui"
 if [[ "${MODE}" != "ui" ]]; then
-  RSYNC_ITEMS=()
+  RSYNC_ITEMS=("${ROOT_DIR}/build/linux-amd64/spinel-proxy-route.service")
   for bin in "${SPINEL_NATIVE_BINS[@]}"; do
     RSYNC_ITEMS+=("${ROOT_DIR}/build/linux-amd64/${bin}")
   done

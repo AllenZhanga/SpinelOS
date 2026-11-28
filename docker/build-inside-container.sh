@@ -77,6 +77,13 @@ if [ -f /usr/share/fontconfig/conf.avail/70-no-bitmaps-except-emoji.conf ]; then
     "${PROFILE_DIR}/airootfs/etc/fonts/conf.d/70-no-bitmaps-except-emoji.conf"
 fi
 
+# The proxy guard restores Fake-IP routes when a proxy TUN exists without policy rules.
+install -Dm755 "${BUILD_DIR}/spinel-proxy-route" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-proxy-route"
+install -Dm644 "${BUILD_DIR}/spinel-proxy-route.service" "${PROFILE_DIR}/airootfs/usr/local/lib/systemd/system/spinel-proxy-route.service"
+mkdir -p "${PROFILE_DIR}/airootfs/etc/systemd/system/multi-user.target.wants"
+ln -sf /usr/local/lib/systemd/system/spinel-proxy-route.service \
+  "${PROFILE_DIR}/airootfs/etc/systemd/system/multi-user.target.wants/spinel-proxy-route.service"
+
 # Install compiled desktop shell, on-demand webui, first-party terminal & HTML/CSS/JS UI assets
 install -Dm755 "${BUILD_DIR}/spinel-shell" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-shell"
 install -Dm755 "${BUILD_DIR}/spinel-webui" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-webui"
@@ -221,6 +228,7 @@ file_permissions["/usr/local/bin/spinel-webui"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-terminal"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-files"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-sandbox"]="0:0:0755"
+file_permissions["/usr/local/bin/spinel-proxy-route"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-wine"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-pkg"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-install"]="0:0:0755"
