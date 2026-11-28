@@ -25,6 +25,8 @@ def main():
         runtime.mkdir(mode=0o700)
         config = root / "config"
         config.mkdir()
+        home = root / "home"
+        home.mkdir()
         (config / "rc.xml").write_text("<?xml version='1.0'?><labwc_config><keyboard><default/></keyboard></labwc_config>\n")
         (config / "autostart").touch()
         (config / "environment").touch()
@@ -52,7 +54,7 @@ def main():
         (services / "org.spinelos.InputMethod1.service").write_text(
             "[D-BUS Service]\nName=org.spinelos.InputMethod1\nExec=" + shlex.join(["/bin/sh", str(trap)]) + "\n")
         environment = os.environ.copy()
-        environment.update({"XDG_RUNTIME_DIR": str(runtime), "XDG_CONFIG_HOME": str(config),
+        environment.update({"HOME": str(home), "XDG_RUNTIME_DIR": str(runtime), "XDG_CONFIG_HOME": str(config),
                             "XDG_DATA_HOME": str(data), "SPINEL_IME_AUTOSTART_MARKER": str(marker),
                             "XDG_CONFIG_DIRS": str(config), "XDG_CACHE_HOME": str(root / "cache"),
                             "WLR_BACKENDS": "headless", "WLR_RENDERER": "pixman", "GSETTINGS_BACKEND": "memory",

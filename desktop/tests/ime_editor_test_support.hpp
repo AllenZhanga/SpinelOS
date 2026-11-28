@@ -40,8 +40,9 @@ inline std::string request(const std::string &path, std::string_view command) {
     return response;
 }
 
-inline void expect(Injector &injector, const std::string &path, const char *command, const std::string &value, const char *message) {
-    const auto deadline = Clock::now() + std::chrono::seconds(4);
+inline void expect(Injector &injector, const std::string &path, const char *command, const std::string &value, const char *message,
+                   std::chrono::milliseconds timeout = std::chrono::seconds(4)) {
+    const auto deadline = Clock::now() + timeout;
     std::string actual;
     while (Clock::now() < deadline) {
         pump(injector, 10);

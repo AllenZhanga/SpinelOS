@@ -95,6 +95,11 @@ struct Seat {
         std::uint32_t serial = 0;
         std::vector<KeyResult> records;
     };
+    struct Input {
+        enum class Kind { Keymap, Modifiers, Key, Repeat } kind;
+        std::uint32_t a = 0, b = 0, c = 0, d = 0;
+        std::shared_ptr<KeymapFile> file;
+    };
     Frontend &owner;
     wl_seat *seat = nullptr;
     wl_pointer *pointer = nullptr;
@@ -111,6 +116,8 @@ struct Seat {
     std::unordered_map<std::uint32_t, bool> down;
     std::set<std::uint32_t> emulated_down;
     std::deque<Packet> outgoing;
+    std::deque<Input> incoming;
+    guint keys_source = 0;
     std::unique_ptr<Frame> frame;
     wl_callback *ack = nullptr;
     guint flush_source = 0;
@@ -152,6 +159,7 @@ struct Seat {
     void stop_repeat();
     void start_repeat(std::uint32_t code);
     void set_keymap(std::uint32_t format, int fd, std::uint32_t size);
+    void queue_input(Input input);
     void key(std::uint32_t time, std::uint32_t code, std::uint32_t pressed);
     bool process_symbol(std::uint32_t code);
     void publish(const KeyResult &result);
@@ -435,6 +443,7 @@ void Seat::cancel_text() {
 void Seat::release_grab() {
     owner.trace(*this, "release_context");
     stop_repeat();
+    Frontend::remove_source(keys_source); keys_source = 0; incoming.clear();
     clear_state_wait();
     Frontend::remove_source(focus_source); focus_source = 0;
     Frontend::remove_source(flush_source); flush_source = 0;
@@ -475,9 +484,43 @@ void Seat::set_keymap(std::uint32_t format, int fd, std::uint32_t size) {
     Packet packet{Packet::Kind::Keymap};
     packet.a = format; packet.b = size; packet.file = std::move(file);
     enqueue(std::move(packet));
-    modifiers_known = false;
     close(fd);
     owner.flush();
+}
+
+void Seat::queue_input(Input input) {
+    if (incoming.size() >= 32768) { owner.stop(1, "Input key queue is full"); return; }
+    incoming.push_back(std::move(input));
+    if (keys_source) return;
+    keys_source = g_idle_add(+[](gpointer data) -> gboolean {
+        auto &self = *static_cast<Seat *>(data);
+        const auto until = g_get_monotonic_time() + 4000;
+        try {
+            // Yield between bounded batches so text acknowledgments, output,
+            // focus changes and control requests do not wait for a whole burst.
+            for (int count = 0; count < 32 && !self.incoming.empty(); ++count) {
+                auto input = std::move(self.incoming.front()); self.incoming.pop_front();
+                switch (input.kind) {
+                    case Input::Kind::Keymap: self.set_keymap(input.a, std::exchange(input.file->fd, -1), input.b); break;
+                    case Input::Kind::Key: self.key(input.a, input.b, input.c); break;
+                    case Input::Kind::Modifiers: {
+                        if (self.state) xkb_state_update_mask(self.state, input.a, input.b, input.c, 0, 0, input.d);
+                        Packet packet{Packet::Kind::Modifiers};
+                        packet.a = input.a; packet.b = input.b; packet.c = input.c; packet.d = input.d;
+                        self.enqueue(std::move(packet)); break;
+                    }
+                    case Input::Kind::Repeat:
+                        self.repeat_rate = std::clamp(static_cast<std::int32_t>(input.a), 0, 200);
+                        self.repeat_delay = std::clamp(static_cast<std::int32_t>(input.b), 1, 5000);
+                        if (!self.repeat_rate) self.stop_repeat();
+                        break;
+                }
+                if (g_get_monotonic_time() >= until) break;
+            }
+        } catch (const std::exception &) { self.owner.stop(1, "Cannot process keyboard event"); }
+        if (!self.incoming.empty() && !self.owner.exit_code) return G_SOURCE_CONTINUE;
+        self.keys_source = 0; return G_SOURCE_REMOVE;
+    }, this);
 }
 
 void Seat::initialize() {
@@ -581,28 +624,29 @@ void Seat::done() {
     if (!grab) {
         grab = zwp_input_method_v2_grab_keyboard(method);
         static const zwp_input_method_keyboard_grab_v2_listener listener = {
-            .keymap = +[](void *data, zwp_input_method_keyboard_grab_v2 *, std::uint32_t format, int fd, std::uint32_t size) {
-                static_cast<Seat *>(data)->set_keymap(format, fd, size);
-            },
-            .key = +[](void *data, zwp_input_method_keyboard_grab_v2 *, std::uint32_t, std::uint32_t time, std::uint32_t code, std::uint32_t pressed) {
+            .keymap = +[](void *data, zwp_input_method_keyboard_grab_v2 *grab, std::uint32_t format, int fd, std::uint32_t size) {
                 auto &self = *static_cast<Seat *>(data);
-                try { self.key(time, code, pressed); } catch (const std::exception &) { self.owner.stop(1, "Cannot process keyboard event"); }
+                if (self.grab != grab) { close(fd); return; }
+                auto file = std::make_shared<KeymapFile>(); file->fd = fd;
+                self.modifiers_known = false;
+                self.queue_input({Input::Kind::Keymap, format, size, 0, 0, std::move(file)});
             },
-            .modifiers = +[](void *data, zwp_input_method_keyboard_grab_v2 *, std::uint32_t, std::uint32_t depressed,
+            .key = +[](void *data, zwp_input_method_keyboard_grab_v2 *grab, std::uint32_t, std::uint32_t time, std::uint32_t code, std::uint32_t pressed) {
+                auto &self = *static_cast<Seat *>(data);
+                if (self.grab == grab) self.queue_input({Input::Kind::Key, time, code, pressed, 0, {}});
+            },
+            .modifiers = +[](void *data, zwp_input_method_keyboard_grab_v2 *grab, std::uint32_t, std::uint32_t depressed,
                             std::uint32_t latched, std::uint32_t locked, std::uint32_t group) {
                 auto &self = *static_cast<Seat *>(data);
-                if (self.state) xkb_state_update_mask(self.state, depressed, latched, locked, 0, 0, group);
+                if (self.grab != grab) return;
                 const std::array<std::uint32_t, 4> modifiers = {depressed, latched, locked, group};
                 if (self.modifiers_known && self.last_modifiers == modifiers) return;
                 self.last_modifiers = modifiers; self.modifiers_known = true;
-                Packet packet{Packet::Kind::Modifiers};
-                packet.a = depressed; packet.b = latched; packet.c = locked; packet.d = group;
-                self.enqueue(std::move(packet));
+                self.queue_input({Input::Kind::Modifiers, depressed, latched, locked, group, {}});
             },
-            .repeat_info = +[](void *data, zwp_input_method_keyboard_grab_v2 *, std::int32_t rate, std::int32_t delay) {
+            .repeat_info = +[](void *data, zwp_input_method_keyboard_grab_v2 *grab, std::int32_t rate, std::int32_t delay) {
                 auto &self = *static_cast<Seat *>(data);
-                self.repeat_rate = std::clamp(rate, 0, 200); self.repeat_delay = std::clamp(delay, 1, 5000);
-                if (!self.repeat_rate) self.stop_repeat();
+                if (self.grab == grab) self.queue_input({Input::Kind::Repeat, static_cast<std::uint32_t>(rate), static_cast<std::uint32_t>(delay), 0, 0, {}});
             }
         };
         zwp_input_method_keyboard_grab_v2_add_listener(grab, &listener, this);

@@ -442,8 +442,41 @@ target_compile_options(spinel-ime-control-tests PRIVATE $<$<COMPILE_LANGUAGE:CXX
 
 add_executable(spinel-ime-electron-tests tests/test_ime_electron.cpp "${VKEYBOARD_HDR}" "${VKEYBOARD_SRC}" "${VPOINTER_HDR}" "${VPOINTER_SRC}")
 target_include_directories(spinel-ime-electron-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(spinel-ime-electron-tests PRIVATE spinel-ime-core PkgConfig::WAYLAND_CLIENT PkgConfig::XKBCOMMON)
+target_link_libraries(spinel-ime-electron-tests PRIVATE spinel-ime-core spinel-ime-control-client PkgConfig::WAYLAND_CLIENT PkgConfig::XKBCOMMON)
 target_compile_options(spinel-ime-electron-tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
+
+add_executable(spinel-ime-terminal-tests tests/test_ime_terminal.cpp "${VKEYBOARD_HDR}" "${VKEYBOARD_SRC}" "${VPOINTER_HDR}" "${VPOINTER_SRC}")
+target_include_directories(spinel-ime-terminal-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_compile_definitions(spinel-ime-terminal-tests PRIVATE SPINEL_IME_TERMINAL_CHILD="${CMAKE_CURRENT_SOURCE_DIR}/tests/ime_terminal_probe.py")
+target_link_libraries(spinel-ime-terminal-tests PRIVATE spinel-ime-core spinel-ime-control-client PkgConfig::WAYLAND_CLIENT PkgConfig::XKBCOMMON)
+target_compile_options(spinel-ime-terminal-tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
+
+option(SPINEL_IME_TEST_QT6 "Build the optional Qt6 native Wayland editor probe" OFF)
+if(SPINEL_IME_TEST_QT6)
+    find_package(Qt6 REQUIRED COMPONENTS Widgets Network GuiPrivate)
+    add_library(spinel-ime-qt6 MODULE src/ime/qt6_input_context.cpp src/ime/qt6_input_context.json "${TEXT_INPUT_HDR}" "${TEXT_INPUT_SRC}")
+    set_target_properties(spinel-ime-qt6 PROPERTIES AUTOMOC ON LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ime-qt6/platforminputcontexts")
+    target_include_directories(spinel-ime-qt6 PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_link_libraries(spinel-ime-qt6 PRIVATE Qt6::GuiPrivate PkgConfig::WAYLAND_CLIENT)
+    target_compile_options(spinel-ime-qt6 PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
+    add_executable(spinel-ime-qt-probe tests/ime_qt_probe.cpp)
+    target_compile_definitions(spinel-ime-qt-probe PRIVATE SPINEL_IME_QT_PLUGIN_PATH="${CMAKE_CURRENT_BINARY_DIR}/ime-qt6")
+    add_dependencies(spinel-ime-qt-probe spinel-ime-qt6)
+    target_link_libraries(spinel-ime-qt-probe PRIVATE Qt6::Widgets Qt6::Network)
+    target_compile_options(spinel-ime-qt-probe PRIVATE -Wall -Wextra)
+    add_executable(spinel-ime-qt-context-tests tests/test_ime_qt_context.cpp)
+    target_include_directories(spinel-ime-qt-context-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(spinel-ime-qt-context-tests PRIVATE Qt6::Core)
+    target_compile_options(spinel-ime-qt-context-tests PRIVATE -Wall -Wextra)
+endif()
+
+option(SPINEL_IME_TEST_GTK3 "Build the optional GTK3 native Wayland editor probe" OFF)
+if(SPINEL_IME_TEST_GTK3)
+    pkg_check_modules(GTK3 REQUIRED IMPORTED_TARGET gtk+-3.0)
+    add_executable(spinel-ime-gtk3-probe tests/ime_gtk_probe.cpp)
+    target_link_libraries(spinel-ime-gtk3-probe PRIVATE PkgConfig::GTK3)
+    target_compile_options(spinel-ime-gtk3-probe PRIVATE -Wall -Wextra)
+endif()
 set(SPINEL_IME_ELECTRON_PROBE "" CACHE FILEPATH "Launcher produced by tests/prepare_ime_electron.py")
 set(SPINEL_IME_TEST_DICTIONARY "" CACHE FILEPATH "Optional full compiled dictionary for input integration regression")
 
@@ -458,6 +491,9 @@ target_compile_options(spinel-ime-render-tests PRIVATE -Wall -Wextra)
 enable_testing()
 add_test(NAME spinel_unit_tests_ime COMMAND spinel-ime-tests)
 add_test(NAME spinel_ime_render COMMAND spinel-ime-render-tests)
+if(SPINEL_IME_TEST_QT6)
+    add_test(NAME spinel_ime_qt_context COMMAND spinel-ime-qt-context-tests)
+endif()
 find_program(LABWC_EXECUTABLE labwc)
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(LABWC_EXECUTABLE AND Python3_Interpreter_FOUND)
@@ -481,6 +517,28 @@ if(LABWC_EXECUTABLE AND Python3_Interpreter_FOUND)
         --system-probe "$<TARGET_FILE:spinel-tests>"
         --compiler "$<TARGET_FILE:spinel-ime-query>" --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/ime_wayland_fixture.tsv")
     set_tests_properties(spinel_ime_control PROPERTIES TIMEOUT 40)
+    add_test(NAME spinel_ime_terminal COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_ime_wayland.py"
+        --labwc "${LABWC_EXECUTABLE}" --service "$<TARGET_FILE:spinel-ime>"
+        --client "$<TARGET_FILE:spinel-ime-terminal-tests>" --probe "$<TARGET_FILE:spinel-terminal>"
+        --compiler "$<TARGET_FILE:spinel-ime-query>" --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/ime_wayland_fixture.tsv")
+    set_tests_properties(spinel_ime_terminal PROPERTIES TIMEOUT 40)
+    if(SPINEL_IME_TEST_QT6)
+        add_test(NAME spinel_ime_qt6 COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_ime_wayland.py"
+            --labwc "${LABWC_EXECUTABLE}" --service "$<TARGET_FILE:spinel-ime>"
+            --client "$<TARGET_FILE:spinel-ime-gtk-tests>" --probe "$<TARGET_FILE:spinel-ime-qt-probe>"
+            --compiler "$<TARGET_FILE:spinel-ime-query>" --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/ime_wayland_fixture.tsv")
+        set_tests_properties(spinel_ime_qt6 PROPERTIES TIMEOUT 40)
+    endif()
+    if(SPINEL_IME_TEST_GTK3)
+        add_test(NAME spinel_ime_gtk3 COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_ime_wayland.py"
+            --labwc "${LABWC_EXECUTABLE}" --service "$<TARGET_FILE:spinel-ime>"
+            --client "$<TARGET_FILE:spinel-ime-gtk-tests>" --probe "$<TARGET_FILE:spinel-ime-gtk3-probe>"
+            --compiler "$<TARGET_FILE:spinel-ime-query>" --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/ime_wayland_fixture.tsv")
+        set_tests_properties(spinel_ime_gtk3 PROPERTIES TIMEOUT 40)
+    endif()
     if(SPINEL_IME_ELECTRON_PROBE)
         add_test(NAME spinel_ime_electron COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_ime_wayland.py"

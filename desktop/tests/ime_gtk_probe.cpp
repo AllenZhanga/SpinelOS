@@ -15,26 +15,48 @@ struct Probe {
     std::size_t active = 0;
     std::string socket;
 
+    static const char *text(GtkWidget *entry) {
+#if GTK_MAJOR_VERSION >= 4
+        return gtk_editable_get_text(GTK_EDITABLE(entry));
+#else
+        return gtk_entry_get_text(GTK_ENTRY(entry));
+#endif
+    }
+    static void clear(GtkWidget *entry) {
+#if GTK_MAJOR_VERSION >= 4
+        gtk_editable_set_text(GTK_EDITABLE(entry), "");
+#else
+        gtk_entry_set_text(GTK_ENTRY(entry), "");
+#endif
+    }
+
     ~Probe() {
         if (service) { g_socket_service_stop(service); g_object_unref(service); }
-        if (window) gtk_window_destroy(GTK_WINDOW(window));
+        if (window) {
+#if GTK_MAJOR_VERSION >= 4
+            gtk_window_destroy(GTK_WINDOW(window));
+#else
+            gtk_widget_destroy(window);
+#endif
+        }
         if (application) g_object_unref(application);
     }
     std::string command(const std::string &name) {
         auto *entry = fields[active].entry;
-        if (name == "ready") return window && gtk_window_is_active(GTK_WINDOW(window)) && gtk_root_get_focus(GTK_ROOT(window)) ? "1" : "0";
-        if (name == "text") return gtk_editable_get_text(GTK_EDITABLE(entry));
-        if (name == "text1") return gtk_editable_get_text(GTK_EDITABLE(fields[0].entry));
-        if (name == "text2") return gtk_editable_get_text(GTK_EDITABLE(fields[1].entry));
+        if (name == "ready") return window && gtk_window_is_active(GTK_WINDOW(window)) && gtk_window_get_focus(GTK_WINDOW(window)) ? "1" : "0";
+        if (name == "toolkit") return GTK_MAJOR_VERSION >= 4 ? "GTK4" : "GTK3";
+        if (name == "text") return text(entry);
+        if (name == "text1") return text(fields[0].entry);
+        if (name == "text2") return text(fields[1].entry);
         if (name == "preedit") return fields[active].preedit;
         if (name == "focus1" || name == "focus2") {
             active = name == "focus1" ? 0 : 1;
             gtk_widget_grab_focus(fields[active].entry);
-        } else if (name == "clear") gtk_editable_set_text(GTK_EDITABLE(entry), "");
+        } else if (name == "clear") clear(entry);
         else if (name == "password" || name == "normal") {
             gtk_entry_set_visibility(GTK_ENTRY(entry), name != "password");
             gtk_entry_set_input_purpose(GTK_ENTRY(entry), name == "password" ? GTK_INPUT_PURPOSE_PASSWORD : GTK_INPUT_PURPOSE_FREE_FORM);
-            gtk_editable_set_text(GTK_EDITABLE(entry), "");
+            clear(entry);
             gtk_widget_grab_focus(entry);
         } else if (name == "quit") g_application_quit(G_APPLICATION(application));
         else return "ERROR";
@@ -42,23 +64,38 @@ struct Probe {
     }
     void activate() {
         window = gtk_application_window_new(application);
-        gtk_window_set_title(GTK_WINDOW(window), "Spinel 输入法 · GTK4 集成测试");
+        gtk_window_set_title(GTK_WINDOW(window), GTK_MAJOR_VERSION >= 4 ? "Spinel 输入法 · GTK4 集成测试" : "Spinel 输入法 · GTK3 集成测试");
         gtk_window_set_default_size(GTK_WINDOW(window), 620, 260);
         auto *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
         gtk_widget_set_margin_top(box, 24); gtk_widget_set_margin_bottom(box, 24);
         gtk_widget_set_margin_start(box, 24); gtk_widget_set_margin_end(box, 24);
+#if GTK_MAJOR_VERSION >= 4
         gtk_window_set_child(GTK_WINDOW(window), box);
+#else
+        gtk_container_add(GTK_CONTAINER(window), box);
+#endif
         auto *heading = gtk_label_new("原生文本输入与焦点切换");
         gtk_label_set_xalign(GTK_LABEL(heading), 0);
+#if GTK_MAJOR_VERSION >= 4
         gtk_box_append(GTK_BOX(box), heading);
+#else
+        gtk_box_pack_start(GTK_BOX(box), heading, FALSE, FALSE, 0);
+#endif
         for (std::size_t i = 0; i < fields.size(); ++i) {
             fields[i].entry = gtk_entry_new();
             gtk_entry_set_placeholder_text(GTK_ENTRY(fields[i].entry), i == 0 ? "输入区一" : "输入区二");
+#if GTK_MAJOR_VERSION >= 4
             gtk_box_append(GTK_BOX(box), fields[i].entry);
             auto *delegate = gtk_editable_get_delegate(GTK_EDITABLE(fields[i].entry));
             g_signal_connect(delegate, "preedit-changed", G_CALLBACK(+[](GtkText *, const char *text, gpointer data) {
                 static_cast<Field *>(data)->preedit = text ? text : "";
             }), &fields[i]);
+#else
+            gtk_box_pack_start(GTK_BOX(box), fields[i].entry, FALSE, FALSE, 0);
+            g_signal_connect(fields[i].entry, "preedit-changed", G_CALLBACK(+[](GtkEntry *, const char *text, gpointer data) {
+                static_cast<Field *>(data)->preedit = text ? text : "";
+            }), &fields[i]);
+#endif
         }
         service = g_socket_service_new();
         auto *address = g_unix_socket_address_new(socket.c_str());
@@ -84,6 +121,9 @@ struct Probe {
             return TRUE;
         }), this);
         g_socket_service_start(service);
+#if GTK_MAJOR_VERSION < 4
+        gtk_widget_show_all(window);
+#endif
         gtk_window_present(GTK_WINDOW(window));
         gtk_widget_grab_focus(fields[0].entry);
     }

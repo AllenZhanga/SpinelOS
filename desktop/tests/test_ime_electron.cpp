@@ -1,4 +1,5 @@
 #include "ime_editor_test_support.hpp"
+#include "ime/control.hpp"
 #include "ime/user_dictionary.hpp"
 
 namespace {
@@ -45,8 +46,9 @@ void verify_editor(Injector &injector, const std::string &socket, const std::str
         std::string large;
         for (int i = 0; i < 600; ++i) { injector.type("shurufa"); injector.tap(KEY_SPACE); large += "输入法"; }
         injector.tap(KEY_BACKSPACE); injector.type("shurufa"); injector.tap(KEY_SPACE);
+        require(spinel::ime::query_native_input().running, "input service stopped answering control requests during the 600-word burst");
         large.resize(large.size() - std::string("法").size()); large += "输入法";
-        expect(injector, socket, "text", large, "Electron multi-frame burst or subsequent editing lost text");
+        expect(injector, socket, "text", large, "Electron multi-frame burst or subsequent editing lost text", std::chrono::seconds(10));
         std::cout << "PASS Electron burst beyond the protocol context limit and immediate editing\n";
     }
 
