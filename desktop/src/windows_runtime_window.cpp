@@ -81,7 +81,7 @@ struct DialogRef {
     ~DialogRef() { g_weak_ref_clear(&window); }
 };
 
-constexpr const char *engines[] = {"umu", "ge", "dw"};
+constexpr const char *engines[] = {"umu", "ge", "dw", "we"};
 
 void stream_line(GDataInputStream *stream, RuntimeDialog &state) {
     g_data_input_stream_read_line_async(stream, G_PRIORITY_DEFAULT, state.cancel,
@@ -233,7 +233,7 @@ void show_windows_runtime_dialog(GtkWindow *parent, const std::filesystem::path 
     gtk_label_set_xalign(GTK_LABEL(description), 0);
     gtk_widget_add_css_class(description, "sf-muted");
     gtk_box_append(GTK_BOX(content), description);
-    const char *choices[] = {"UMU-Proton（系统默认）", "GE-Proton", "DW-Proton", nullptr};
+    const char *choices[] = {"UMU-Proton（系统默认）", "GE-Proton", "DW-Proton", "WE-Proton", nullptr};
     auto *engine = GTK_DROP_DOWN(gtk_drop_down_new_from_strings(choices));
     gtk_widget_set_tooltip_text(GTK_WIDGET(engine), "选择此应用使用的兼容引擎；未安装的组件将在准备时下载");
     gtk_accessible_update_property(GTK_ACCESSIBLE(engine), GTK_ACCESSIBLE_PROPERTY_LABEL, "兼容引擎", -1);

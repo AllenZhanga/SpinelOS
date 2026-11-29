@@ -9,8 +9,8 @@ SpinelOS 默认使用 **UMU-Proton + UMU Launcher + 配套 Linux Runtime**。打
 - 双击 EXE、BAT/CMD 批处理、MSI 安装包或 LNK 快捷方式，或在文件管理器中选择「运行 Windows 程序」。环境尚未准备时显示原生「Windows 兼容设置」窗口。
 - 批处理、安装包和快捷方式通过所选 Proton 内部的 Windows 文件关联启动，保持目标目录为工作目录；批处理启动的子程序继承同一应用环境，不调用宿主系统 Wine 或创建 `~/.wine`。文件类型定义和默认入口随 ISO、OTA、本机升级及热部署同步，保留用户自行选择的默认应用。
 - 系统默认选中 UMU-Proton。点击「准备并运行」后安装缺少的运行器和 Runtime、创建应用环境，再启动程序。准备过程提供进度日志，失败后可以重试。
-- 在 EXE 的右键菜单选择「兼容设置…」，或在「Windows 应用」对应行点击设置图标，可为该应用改用 GE-Proton 或 DW-Proton。
-- 可选引擎只在用户准备该引擎时安装，不会同时下载三套。安装完成后，其他选择同一版本的应用共享运行器文件。
+- 在 EXE 的右键菜单选择「兼容设置…」，或在「Windows 应用」对应行点击设置图标，可为该应用改用 GE-Proton、DW-Proton 或 WE-Proton。
+- 可选引擎只在用户准备该引擎时安装，不会同时下载全部引擎。安装完成后，其他选择同一版本的应用共享运行器文件。
 - 安装器写入自己环境内的程序和 `.lnk` 快捷方式继承安装器配置。无需逐个识别子 EXE 是游戏还是普通软件。
 
 普通 Windows 软件是否可用仍取决于其 API、组件与驱动需求；运行器入口测试通过不代表所有软件兼容。没有明确游戏标识时使用 UMU 的通用配置，不通过文件名猜测并套用某款游戏的修复。
@@ -55,10 +55,11 @@ Proton／UMU 的 `steam_app_default`、`steam_app_0` 是通用窗口标识，不
 - UMU-Proton：`Open-Wine-Components/umu-proton`
 - GE-Proton：`GloriousEggroll/proton-ge-custom`
 - DW-Proton：`dawn-winery/dwproton-mirror`
+- WE-Proton：`SHORiN-KiWATA/we-proton`，继续通过 UMU 启动，运行器存放在 `runners/we/<version>/`。切换复用所属应用的 C 盘，不自动改变其他环境或 Steam 的选择。
 
 `spinel-windows` 仅访问白名单上游的正式 Release，选择 x86_64 包，通过 HTTPS 下载，并按发布资产 SHA-256 或匹配文件名的 SHA-256/SHA-512 校验文件验证。下载中断、长度不符或校验失败时不会发布安装记录。解包限制路径、特殊文件和逃逸链接，在临时目录完成后原子发布；并发请求共享安装锁。
 
-同一构建同时提供 `.tar.gz`／`.tar.xz` 时，先按校验信息选择，同等条件优先 `.tar.xz`；多个不同构建仍拒绝歧义，不任取第一个。额度耗尽、上游服务异常和连接失败分别显示可操作的提示，避免把所有失败都显示成 Python 网络异常。
+下载筛选排除源码包（文件名中的独立 `source`／`sources`／`src` 段），避免将 WE-Proton 同时发布的运行包和源码包判为多个构建。同一构建同时提供 `.tar.gz`／`.tar.xz` 时，先按校验信息选择，同等条件优先 `.tar.xz`；多个不同运行构建仍拒绝歧义，不任取第一个。额度耗尽、上游服务异常和连接失败分别显示可操作的提示，避免把所有失败都显示成 Python 网络异常。
 
 代理和中文字体继续由 `spinel-wine` 在对应环境统一设置；后台代理刷新仅处理已就绪的环境，不触发组件安装。图形 DLL 由 Proton 管理，避免叠加备用 Wine 的 DXVK/vkd3d。
 
@@ -82,4 +83,4 @@ spinel-windows run --target /path/to/program.exe -- /path/to/program.exe
 spinel-files --windows-runtime /path/to/program.exe
 ```
 
-CTest 覆盖无 Steam 的默认选择、三个引擎的安装与校验、失败重试、并发安装、应用独立环境、安装后程序继承、版本固定、旧数据保留和 Steam 配置不变；核心测试继续覆盖真实 C++ 启动入口的参数转发、代理和字体同步。
+CTest 覆盖无 Steam 的默认选择、四个引擎的安装与校验、源码包筛选、失败重试、并发安装、应用独立环境、安装后程序继承、版本固定、旧数据保留和 Steam 配置不变；核心测试继续覆盖真实 C++ 启动入口的参数转发、代理和字体同步。

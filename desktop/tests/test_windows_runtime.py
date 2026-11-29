@@ -22,9 +22,9 @@ sys.dont_write_bytecode = True
 HELPER = Path(__file__).resolve().parents[2] / "archiso/airootfs/usr/local/bin/spinel-windows"
 
 
-def archive_bytes(name="release", extra=None):
+def archive_bytes(name="release", extra=None, compression="gz"):
     output = io.BytesIO()
-    with tarfile.open(fileobj=output, mode="w:gz") as archive:
+    with tarfile.open(fileobj=output, mode="w:" + compression) as archive:
         for filename, data in {
             name + "/proton": b"#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$WINEPREFIX/actual.args\"\n",
             name + "/toolmanifest.vdf": b'"require_tool_appid" "4183110"\n',
@@ -176,6 +176,60 @@ class RuntimeTests(unittest.TestCase):
                 open_url('https://api.github.com/test')
         with patch.object(self.module, 'urlopen', side_effect=URLError('offline')), self.assertRaisesRegex(RuntimeError, '网络和代理'):
             open_url('https://api.github.com/test')
+
+    def test_we_release_installs_binary_with_sidecar_and_preserves_application_data(self):
+        self.module.prepare(str(self.target), "dw")
+        original = self.module.profile_for(str(self.target))
+        prefix = Path(original["prefix"])
+        game = prefix / "drive_c/Games/installed.exe"
+        game.parent.mkdir(parents=True)
+        game.write_bytes(b"existing installed game and saves")
+        inode = game.stat().st_ino
+        (prefix / "user.reg").write_text("existing application settings")
+        other = self.home / "other.exe"
+        other.touch()
+        self.module.prepare(str(other), "dw")
+        unrelated = self.module.profile_for(str(other))
+        unrelated_config = self.module.CONFIG / (unrelated["id"] + ".json")
+        unrelated_before = unrelated_config.read_bytes()
+
+        # Match WE's release layout, including its separate patched-source tarball.
+        tag = "we-proton-ge11-14-33"
+        repo = self.module.ENGINES["we"][1]
+        base = "https://github.com/" + repo + "/releases/download/" + tag + "/"
+        name = tag + ".tar.xz"
+        binary = archive_bytes(tag, compression="xz")
+        source = {"name": tag + "-source.tar.xz", "size": 100,
+                  "digest": "sha256:" + "a" * 64, "browser_download_url": base + tag + "-source.tar.xz"}
+        checksum_name = tag + ".sha512sum"
+        release = {"tag_name": tag, "assets": [source,
+            {"name": checksum_name, "browser_download_url": base + checksum_name},
+            {"name": name, "size": len(binary), "browser_download_url": base + name}]}
+        self.payloads["https://api.github.com/repos/" + repo + "/releases/latest"] = json.dumps(release).encode()
+        self.payloads[base + name] = binary
+        self.payloads[base + checksum_name] = (hashlib.sha512(binary).hexdigest() + "  " + name + "\n").encode()
+
+        self.module.prepare(str(game), "we")
+        selected = self.module.describe(self.module.profile_for(str(self.target)))
+        self.assertEqual((selected["id"], selected["prefix"]), (original["id"], original["prefix"]))
+        self.assertEqual((selected["engine"], selected["version"], selected["ready"]), ("we", tag, True))
+        runner = self.module.ROOT / "runners/we" / tag
+        self.assertEqual(json.loads((prefix / "umu.json").read_text())["proton"], str(runner))
+        self.assertEqual(json.loads((runner / ".spinel-install.json").read_text())["algorithm"], "sha512")
+        self.assertNotIn(source["browser_download_url"], self.calls)
+        self.assertEqual((game.stat().st_ino, game.read_bytes()), (inode, b"existing installed game and saves"))
+        self.assertEqual((prefix / "user.reg").read_text(), "existing application settings")
+        self.assertEqual((prefix / ".spinel-before-umu/user.reg").read_text(), "existing application settings")
+        self.assertEqual(unrelated_config.read_bytes(), unrelated_before)
+        self.assertTrue(self.module.describe(unrelated)["ready"])
+        self.assertFalse((self.module.ROOT / "runners/umu").exists())
+
+    def test_source_only_release_is_not_a_runnable_engine(self):
+        for suffix in ["-source", "_sources", ".src"]:
+            with self.subTest(suffix=suffix):
+                release = {"tag_name": "test-1", "assets": [{"name": "test-1" + suffix + ".tar.xz"}]}
+                with self.assertRaisesRegex(RuntimeError, "唯一确定"):
+                    self.module.release_asset("we", release)
 
     def test_prepare_without_steam_and_share_engine(self):
         self.module.prepare(str(self.target), "umu")

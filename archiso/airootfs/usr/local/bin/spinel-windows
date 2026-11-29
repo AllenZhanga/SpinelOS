@@ -22,6 +22,7 @@ ENGINES = {
     "umu": ("UMU-Proton", "Open-Wine-Components/umu-proton"),
     "ge": ("GE-Proton", "GloriousEggroll/proton-ge-custom"),
     "dw": ("DW-Proton", "dawn-winery/dwproton-mirror"),
+    "we": ("WE-Proton", "SHORiN-KiWATA/we-proton"),
 }
 DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "spinelos"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "spinelos/windows-apps"
@@ -229,6 +230,9 @@ def release_asset(engine, release):
         if not re.fullmatch(r"[A-Za-z0-9._+-]+", name) or not name.endswith((".tar.gz", ".tar.xz")):
             continue
         if any(arch in name.lower() for arch in ["aarch64", "arm64", "i686", "debug"]):
+            continue
+        # Some upstreams publish patched sources beside the runnable build.
+        if re.search(r"(?:^|[-_.])(?:source|sources|src)(?:[-_.]|$)", name, re.IGNORECASE):
             continue
         archives.append(asset)
     stems = {re.sub(r"\.tar\.(gz|xz)$", "", item["name"]) for item in archives}

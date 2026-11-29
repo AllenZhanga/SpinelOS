@@ -239,7 +239,7 @@ void populate_rows(WindowState &state, const std::vector<WineInstalledApp> &apps
 
         GtkWidget *runtime = gtk_button_new_from_icon_name("preferences-system-symbolic");
         gtk_widget_add_css_class(runtime, "sf-tool-btn");
-        gtk_widget_set_tooltip_text(runtime, "兼容设置：为此应用选择 UMU、GE 或 DW-Proton");
+        gtk_widget_set_tooltip_text(runtime, "兼容设置：为此应用选择 UMU、GE、DW 或 WE-Proton");
         gtk_accessible_update_property(GTK_ACCESSIBLE(runtime), GTK_ACCESSIBLE_PROPERTY_LABEL, "兼容设置", -1);
         gtk_widget_set_valign(runtime, GTK_ALIGN_CENTER);
         g_signal_connect(runtime, "clicked", G_CALLBACK(+[](GtkButton *, gpointer p) {
