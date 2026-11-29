@@ -1,7 +1,6 @@
 #include "default_apps.hpp"
 #include "desktop_apps.hpp"
 #include "common.hpp"
-#include "app_launch_outcome.hpp"
 #include "native_shell.hpp"
 #include "sandbox_manager.hpp"
 #include "system_control.hpp"
@@ -812,8 +811,10 @@ void launch_desktop_entry(const DesktopApp &app) {
     }
     auto envs = build_effective_proxy_envs();
     envs.emplace_back("XDG_CURRENT_DESKTOP", "SpinelOS:GNOME");
-    spawn_argv_logged(args, tag, envs, app.working_dir,
-                      app.terminal ? SpawnExitCheck{} : capture_app_handoff(args, program_index));
+    // Optional standalone adapters own application-specific launch semantics.
+    g_autofree char *adapter = g_find_program_in_path("spinel-app-launch");
+    if (adapter) args.insert(args.begin(), {adapter, "--auto", "--"});
+    spawn_argv_logged(args, tag, envs, app.working_dir);
 }
 
 } // namespace

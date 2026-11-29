@@ -308,6 +308,12 @@ if [[ -f "$SFS_PATH" ]]; then
   [[ -x /usr/local/bin/spinel-webui ]] && cp -f /usr/local/bin/spinel-webui /mnt/usr/local/bin/spinel-webui
   [[ -x /usr/local/bin/spinel-terminal ]] && cp -f /usr/local/bin/spinel-terminal /mnt/usr/local/bin/spinel-terminal
   [[ -x /usr/local/bin/spinel-files ]] && cp -f /usr/local/bin/spinel-files /mnt/usr/local/bin/spinel-files
+  if [[ -x /usr/local/bin/spinel-app-launch ]]; then
+    install -Dm755 /usr/local/bin/spinel-app-launch /mnt/usr/local/bin/spinel-app-launch
+    for adapter_data in /usr/local/share/spinel-app-launch /usr/local/share/doc/spinel-app-launch /usr/local/share/licenses/spinel-app-launch; do
+      if [[ -d $adapter_data ]]; then mkdir -p "/mnt$adapter_data"; cp -a "$adapter_data/." "/mnt$adapter_data/"; fi
+    done
+  fi
   for ime_bin in spinel-ime spinel-ime-query spinel-ime-ctl spinel-ime-try spinel-ime-session spinel-ime-install; do
     [[ ! -x /usr/local/bin/$ime_bin ]] || install -Dm755 "/usr/local/bin/$ime_bin" "/mnt/usr/local/bin/$ime_bin"
   done

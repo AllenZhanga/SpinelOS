@@ -467,8 +467,7 @@ std::string extract_crash_log_tail(const std::string &chunk, size_t max_chars) {
 void spawn_argv_logged(const std::vector<std::string> &args,
                        const std::string &tag,
                        const std::vector<std::pair<std::string, std::string>> &env_overrides,
-                       const std::string &working_dir,
-                       SpawnExitCheck confirmed_handoff) {
+                       const std::string &working_dir) {
     if (args.empty()) return;
     ensure_display_env();
 
@@ -492,7 +491,7 @@ void spawn_argv_logged(const std::vector<std::string> &args,
             waitpid(pid, nullptr, 0);
             return;
         }
-        std::thread([pid, tag, log_path, pre_off, t0, confirmed_handoff = std::move(confirmed_handoff)]() {
+        std::thread([pid, tag, log_path, pre_off, t0]() {
             int status = 0;
             pid_t r = 0;
             while ((r = waitpid(pid, &status, 0)) < 0 && errno == EINTR) {}
@@ -512,10 +511,6 @@ void spawn_argv_logged(const std::vector<std::string> &args,
             const bool should_report = crash_sig ||
                 (elapsed_ms <= 12000 && !benign_sig && ((exit_code > 0) || term_sig != 0));
             if (!should_report) return;
-            if (!term_sig && confirmed_handoff && confirmed_handoff(exit_code, term_sig)) {
-                append_app_log("[" + tag + "] launch handed off to the existing instance (exit " + std::to_string(exit_code) + ")");
-                return;
-            }
 
             std::string tail;
             if (int fd = open(log_path.c_str(), O_RDONLY); fd >= 0) {

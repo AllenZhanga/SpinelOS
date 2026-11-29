@@ -137,7 +137,6 @@ add_executable(spinel-shell
     src/steam_library.cpp
     ${SPINEL_SYS_SOURCES}
     src/desktop_apps.cpp
-    src/app_launch_outcome.cpp
     src/wine_launcher.cpp
     src/windows_runtime.cpp
     src/temp_memory.cpp
@@ -211,7 +210,6 @@ add_executable(spinel-webui
     ${SPINEL_SYS_SOURCES}
     src/installer.cpp
     src/desktop_apps.cpp
-    src/app_launch_outcome.cpp
     src/wine_launcher.cpp
     src/windows_runtime.cpp
     src/temp_memory.cpp
@@ -416,6 +414,7 @@ set(SPINEL_IME_TEST_GTK4 ON CACHE BOOL "Build GTK4 input integration tests")
 set(SPINEL_IME_INSTALL ON)
 set(SPINEL_IME_DEFAULT_DICTIONARY ON)
 add_subdirectory(../input-method "${CMAKE_CURRENT_BINARY_DIR}/input-method")
+add_subdirectory(../app-launch "${CMAKE_CURRENT_BINARY_DIR}/app-launch")
 
 add_executable(spinel-default-apps-probe tests/default_apps_probe.cpp src/default_apps.cpp)
 target_include_directories(spinel-default-apps-probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -478,7 +477,6 @@ add_executable(spinel-tests
     src/temp_memory.cpp
     src/theme_manager.cpp
     src/desktop_apps.cpp
-    src/app_launch_outcome.cpp
     src/steam_library.cpp
     src/spinel_dialog.cpp
     src/shell/sni_tray.cpp
@@ -516,7 +514,7 @@ target_compile_options(spinel-tests PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -O2>
 )
 
-add_executable(spinel-tray-tests tests/tray_recovery_tests.cpp src/shell/sni_tray.cpp src/common.cpp src/app_launch_outcome.cpp)
+add_executable(spinel-tray-tests tests/tray_recovery_tests.cpp src/shell/sni_tray.cpp src/common.cpp)
 target_include_directories(spinel-tray-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_definitions(spinel-tray-tests PRIVATE SPINEL_HAS_WEBKIT=0)
 target_link_libraries(spinel-tray-tests PRIVATE PkgConfig::GTK4)

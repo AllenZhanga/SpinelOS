@@ -1,8 +1,5 @@
 #include "shell/sni_tray.hpp"
-#include "app_launch_outcome.hpp"
-#include <sys/wait.h>
 #include <unistd.h>
-#include <csignal>
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -69,44 +66,12 @@ bool items(std::initializer_list<const char *> expected) {
         if (std::none_of(actual.begin(), actual.end(), [id](const auto &item) { return item.id == id; })) return false;
     return true;
 }
-void test_handoff(const fs::path &root) {
-    const std::vector<std::string> direct{"/usr/bin/bytedance-feishu-stable", "--ozone-platform=wayland"};
-    CHECK(!capture_app_handoff(direct)); // cold launch
-    const auto executable = root / "feishu";
-    fs::copy_file("/bin/sleep", executable); fs::permissions(executable, fs::perms::owner_all);
-    const auto pid = fork();
-    if (!pid) { execl(executable.c_str(), "feishu", "30", nullptr); _exit(127); }
-    CHECK(pid > 0); if (pid <= 0) return;
-    CHECK(until([&] { std::error_code ec; return fs::read_symlink(fs::path("/proc") / std::to_string(pid) / "exe", ec) == executable; }));
-    const auto profile = root / "config/LarkShell"; fs::create_directories(profile);
-    char hostname[256]{}; gethostname(hostname, sizeof(hostname) - 1);
-    fs::create_symlink(std::string(hostname) + "-" + std::to_string(pid), profile / "SingletonLock");
-    fs::create_symlink("cookie-before", profile / "SingletonCookie");
-    const auto proof = capture_app_handoff(direct); CHECK(static_cast<bool>(proof));
-    if (proof) { CHECK(proof(34, 0)); CHECK(!proof(42, 0)); CHECK(!proof(127, 0)); CHECK(!proof(34, SIGSEGV)); }
-    const std::vector<std::string> wrapped{"distrobox-enter", "-n", "fixture", "--", "env", "-u", "XMODIFIERS",
-        "GTK_IM_MODULE=wayland", "/usr/bin/bytedance-feishu-stable", "--enable-wayland-ime"};
-    CHECK(static_cast<bool>(capture_app_handoff(wrapped)));
-    CHECK(!capture_app_handoff({"echo", "feishu"}));
-    CHECK(!capture_app_handoff({"env", "HOME=/elsewhere", "feishu"}));
-    CHECK(!capture_app_handoff({"env", "-u", "HOME", "feishu"}));
-    CHECK(!capture_app_handoff({"distrobox-enter", "--additional-flags", "--env HOME=/elsewhere", "--", "feishu"}));
-    CHECK(!capture_app_handoff({"feishu", "--user-data-dir=/elsewhere"}));
-    CHECK(!capture_app_handoff({"other-app"}));
-    fs::remove(profile / "SingletonCookie"); fs::create_symlink("cookie-after", profile / "SingletonCookie");
-    if (proof) CHECK(!proof(34, 0));
-    const auto fresh = capture_app_handoff(direct);
-    kill(pid, SIGTERM); waitpid(pid, nullptr, 0);
-    if (fresh) CHECK(!fresh(34, 0));
-    CHECK(!capture_app_handoff(direct)); // stale lock
-}
 int main() {
     g_autofree char *temporary = g_dir_make_tmp("spinel-tray-recovery-XXXXXX", nullptr);
     if (!temporary) return 2;
     const fs::path root(temporary); fs::create_directories(root / "config");
     g_setenv("HOME", temporary, TRUE); g_setenv("XDG_CONFIG_HOME", (root / "config").c_str(), TRUE);
     g_setenv("XDG_STATE_HOME", (root / "state").c_str(), TRUE); g_setenv("SPINEL_TEST_ISOLATED", "1", TRUE);
-    test_handoff(root);
     g_autoptr(GTestDBus) private_bus = g_test_dbus_new(G_TEST_DBUS_NONE); g_test_dbus_up(private_bus);
     {
         const char *address = g_test_dbus_get_bus_address(private_bus);
@@ -165,6 +130,6 @@ int main() {
     }
     while (g_main_context_iteration(nullptr, FALSE)) {}
     g_test_dbus_down(private_bus); fs::remove_all(root);
-    if (!failures) std::cout << "PASS tray discovery/restart/deduplication/owner loss and scoped handoff evidence\n";
+    if (!failures) std::cout << "PASS tray discovery/restart/deduplication/owner loss\n";
     return failures ? 1 : 0;
 }

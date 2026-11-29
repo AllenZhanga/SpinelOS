@@ -31,12 +31,10 @@ bool launch_async_task(const std::string &dedup_key, std::function<void()> fn);
 
 /// Wait up to `timeout_ms` for tracked background tasks to drain before tearing down app state.
 void wait_all_async_tasks(int timeout_ms = 2000);
-using SpawnExitCheck = std::function<bool(int exit_code, int term_sig)>;
 void spawn_argv_logged(const std::vector<std::string> &args,
                        const std::string &tag,
                        const std::vector<std::pair<std::string, std::string>> &env_overrides = {},
-                       const std::string &working_dir = {},
-                       SpawnExitCheck confirmed_handoff = {});
+                       const std::string &working_dir = {});
 using SpawnEarlyExitHandler = void (*)(const std::string &tag, int exit_code, int term_sig, const std::string &log_tail);
 void set_spawn_early_exit_handler(SpawnEarlyExitHandler handler);
 std::string extract_crash_log_tail(const std::string &chunk, size_t max_chars = 220);

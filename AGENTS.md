@@ -15,6 +15,7 @@
   - `spinel-tests`：无 WebKit 的 C++ 单元测试目标（CTest `spinel_unit_tests`）。
 - **输入法**：`input-method/` 独立构建自研引擎；SpinelOS 默认通过 `spinel-ime-session` 启动 `spinel-ime --supervise`，分发授权默认词库。禁止重新安装 Fcitx/Rime 后端或引回 yaml-cpp 及旧配置同步分支。ISO、OTA、热部署与本机升级共用 `scripts/stage-ime.sh`，系统迁移使用 `spinel-ime-install`。
 - **模块边界约定**：
+  - **应用启动适配**：具体应用的单实例交接、私有退出码及 profile 规则只放在独立 `app-launch/` 组件与 `adapters/` 配置；禁止编译进 `spinel-shell`／`spinel-webui`。桌面核心只调用通用启动命令并处理标准退出状态，不能因新增应用适配而引入应用专用判断。
   - 全自研优先，不再引回已替换的第三方桌面组件（如 `thunar`、`thunar-archive-plugin`）。
   - **应用商店（[desktop/src/app_store.cpp](desktop/src/app_store.cpp)）全部采用宿主机原生安装**（`pacman` 或 `native` 宿主机解包/官方 `.pacman`/`AppImage --appimage-extract`），不要新增依赖 Flatpak 运行库（如额外 `nvidia-*` 扩展）的目录应用。
   - **监控与诊断独立窗口化**：进程监控与系统日志独立为「系统监视器」（`?mode=monitor`），健康体检独立为「Spinel Doctor」（`?mode=doctor`），不要再塞回系统设置侧边栏（`#app-settings`）。

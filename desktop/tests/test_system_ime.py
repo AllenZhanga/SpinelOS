@@ -78,6 +78,11 @@ with tempfile.TemporaryDirectory(prefix='spinel-system-ime-') as tmp:
     for name in runtime_names:
         assert (prefix / 'bin' / name).read_bytes() == (payload / 'usr/local/bin' / name).read_bytes()
         assert (prefix / 'bin' / name).stat().st_mode & 0o777 == 0o755
+    assert (prefix / 'bin/spinel-app-launch').stat().st_mode & 0o777 == 0o755
+    adapters = prefix / 'share/spinel-app-launch/adapters'
+    assert list(adapters.glob('*.json'))
+    for adapter in adapters.glob('*.json'):
+        assert adapter.read_bytes() == (payload / 'usr/local/share/spinel-app-launch/adapters' / adapter.name).read_bytes()
     assert not (installed / 'etc/systemd/system/multi-user.target.wants/systemd-networkd.service').is_symlink()
     assert not (installed / 'etc/systemd/system/sockets.target.wants/systemd-networkd-varlink.socket').is_symlink()
     assert not (installed / 'etc/systemd/system/multi-user.target.wants/iwd.service').is_symlink()
