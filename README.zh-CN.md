@@ -48,7 +48,7 @@
 - **悬浮 Dock、桌面交互与多主题引擎**：支持 Dock 拖拽排序与右键菜单，遵循统一视觉规范 [docs/UI_SPEC.md](docs/UI_SPEC.md)，内置多套主题（默认 `tahoe-light` 浅色液态玻璃）及自定义本地壁纸图片，搭配原生截图（`spinel-screenshot`）与锁屏（`spinel-lock`）。
 
 ### 2. 全自研日用与生产力组件
-- **原生文件管理器 (`spinel-files`)**：基于 `GtkListView`/`GtkGridView` + `GListStore` 虚拟化视图与异步目录扫描，支持 `FileManager1` 在文件夹中显示，以及右键内置压缩/解压。
+- **原生文件管理器 (`spinel-files`)**：基于 `GtkListView`/`GtkGridView` + `GListStore` 虚拟化视图与异步目录扫描，支持 `FileManager1` 在文件夹中显示、右键内置压缩/解压，以及[文件传输进度与取消](docs/FILE_TRANSFERS.md)。
 - **[截图与标注](docs/SCREENSHOT.md)**：区域/全屏截图后添加箭头、矩形框、中文文字与马赛克，支持撤销/重做，完成后保存并复制标注结果。
 - **多标签终端 (`spinel-terminal`)**：基于 `GTK4 + VTE4`（`Super + Enter` / `Ctrl + T` 继承工作目录 / `Ctrl + Shift + C/V` / `Ctrl + F`），配色与字体随系统主题同步。
 - **独立拆分的功能窗口 (`spinel-webui`)**：

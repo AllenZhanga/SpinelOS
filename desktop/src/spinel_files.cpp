@@ -2,6 +2,7 @@
 #include "file_associations.hpp"
 #include "files_ops.hpp"
 #include "files_theme.hpp"
+#include "files_transfer_window.hpp"
 #include "spinel_dialog.hpp"
 #include "sandbox_manager.hpp"
 #include "wine_launcher.hpp"
@@ -521,48 +522,28 @@ void perform_transfer_to_dir(FilesWin *fw,
                            copy_mode ? "正在复制文件..." : "正在移动文件...");
     }
     auto alive = fw->alive;
-    launch_async_task("files:xfer", [fw, alive, sources = std::move(sources), target_dir = std::move(target_dir),
-                                     copy_mode, from_clipboard_cut]() mutable {
-        std::vector<fs::path> results;
-        std::string err;
-        bool ok = move_or_copy_paths_to_dir(sources, target_dir, copy_mode, results, err);
-        struct XferDone {
-            FilesWin *fw;
-            std::shared_ptr<std::atomic<bool>> alive;
-            fs::path target_dir;
-            bool ok;
-            bool copy_mode;
-            bool from_clipboard_cut;
-            std::vector<fs::path> results;
-            std::string err;
-        };
-        auto *done = new XferDone{fw, alive, std::move(target_dir), ok, copy_mode, from_clipboard_cut,
-                                  std::move(results), std::move(err)};
-        g_idle_add(+[](gpointer d) -> gboolean {
-            std::unique_ptr<XferDone> msg(static_cast<XferDone *>(d));
-            if (!msg->alive->load()) return G_SOURCE_REMOVE;
-            if (!msg->ok) {
-                show_error_alert(msg->fw, msg->copy_mode ? "复制失败" : "移动失败", msg->err);
-                return G_SOURCE_REMOVE;
+    const auto clipboard_sources = from_clipboard_cut ? sources : std::vector<fs::path>{};
+    const bool started = start_files_transfer(fw->app, fw->win, std::move(sources), target_dir, copy_mode,
+        [fw, alive, target_dir, copy_mode, from_clipboard_cut, clipboard_sources](const TransferResult &result) {
+            if (!alive->load()) return;
+            if (from_clipboard_cut && fw->clip_op == ClipOp::Cut && fw->clip_paths == clipboard_sources) {
+                if (result.ok) fw->clip_paths.clear();
+                else std::erase_if(fw->clip_paths, [](const fs::path &path) {
+                    std::error_code ec;
+                    return fs::symlink_status(path, ec).type() == fs::file_type::not_found;
+                });
+                if (fw->clip_paths.empty()) fw->clip_op = ClipOp::None;
             }
-            if (msg->from_clipboard_cut) {
-                msg->fw->clip_op = ClipOp::None;
-                msg->fw->clip_paths.clear();
-            }
-            if (!msg->results.empty() && msg->fw->current_dir == msg->target_dir) {
-                msg->fw->pending_select = msg->results.back();
-            }
-            refresh_current_dir(msg->fw);
-            if (msg->fw->status_label) {
-                std::string label = msg->results.empty()
-                    ? "未变更（源目录与目标目录相同）"
-                    : (std::string(msg->copy_mode ? "已复制 " : "已移动 ") +
-                       std::to_string(msg->results.size()) + " 项到 " + msg->target_dir.filename().string());
-                gtk_label_set_text(GTK_LABEL(msg->fw->status_label), label.c_str());
-            }
-            return G_SOURCE_REMOVE;
-        }, done);
-    });
+            if (!result.results.empty() && fw->current_dir == target_dir) fw->pending_select = result.results.back();
+            refresh_current_dir(fw);
+            std::string label;
+            if (result.cancelled) label = result.results.empty() ? "传输已取消。" : "已取消传输，已完成的 " + std::to_string(result.results.size()) + " 项已保留。";
+            else if (!result.ok) label = "文件传输未完成。";
+            else label = result.results.empty() ? "未变更（源目录与目标目录相同）"
+                : std::string(copy_mode ? "已复制 " : "已移动 ") + std::to_string(result.results.size()) + " 项到 " + target_dir.filename().string();
+            if (fw->status_label) gtk_label_set_text(GTK_LABEL(fw->status_label), label.c_str());
+        });
+    if (!started && fw->status_label) gtk_label_set_text(GTK_LABEL(fw->status_label), "已有文件传输正在进行，请等待完成后重试。");
 }
 
 void do_paste(FilesWin *fw) {

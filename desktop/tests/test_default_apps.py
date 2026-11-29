@@ -27,6 +27,10 @@ with tempfile.TemporaryDirectory(prefix='spinel-default-apps-') as temporary:
     packages = system / 'mime/packages'
     packages.mkdir(parents=True)
     for source in Path('/usr/share/mime/packages').iterdir():
+        # The host may already have Spinel's rules installed. Never copy
+        # through that symlink and try to overwrite the real system file.
+        if source.name == 'spinel-windows.xml':
+            continue
         (packages / source.name).symlink_to(source)
     shutil.copy2(repo / 'archiso/airootfs/usr/share/mime/packages/spinel-windows.xml', packages)
     subprocess.run(['update-mime-database', str(system / 'mime')], check=True, capture_output=True)

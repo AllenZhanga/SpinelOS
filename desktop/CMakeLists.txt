@@ -249,6 +249,12 @@ target_link_libraries(spinel-proxy-route PRIVATE PkgConfig::GIO_UNIX)
 target_compile_options(spinel-proxy-route PRIVATE -Wall -Wextra)
 configure_file(systemd/spinel-proxy-route.service.in spinel-proxy-route.service @ONLY)
 
+add_executable(spinel-file-transfer-tests tests/file_transfer_tests.cpp src/file_transfer.cpp src/files_ops.cpp src/common.cpp)
+target_link_libraries(spinel-file-transfer-tests PRIVATE PkgConfig::GTK4)
+target_include_directories(spinel-file-transfer-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+add_test(NAME spinel_file_transfer COMMAND spinel-file-transfer-tests)
+set_tests_properties(spinel_file_transfer PROPERTIES TIMEOUT 30)
+
 add_executable(spinel-screenshot-editor
     src/spinel_screenshot_editor.cpp src/screenshot/document.cpp src/common.cpp src/spinel_dialog.cpp)
 target_link_libraries(spinel-screenshot-editor PRIVATE PkgConfig::GTK4 PkgConfig::PANGOCAIRO)
@@ -275,8 +281,10 @@ target_compile_options(spinel-terminal PRIVATE
 add_executable(spinel-files
     src/spinel_files.cpp
     src/files_ops.cpp
+    src/file_transfer.cpp
     src/file_associations.cpp
     src/files_theme.cpp
+    src/files_transfer_window.cpp
     src/spinel_dialog.cpp
     src/windows_apps_window.cpp
     src/windows_runtime_window.cpp
@@ -430,6 +438,7 @@ add_executable(spinel-tests
     tests/test_sys.cpp
     tests/test_sandbox_ai.cpp
     src/files_ops.cpp
+    src/file_transfer.cpp
     src/file_associations.cpp
     src/ipc_router.cpp
     src/common.cpp

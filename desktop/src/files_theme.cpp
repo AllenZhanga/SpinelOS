@@ -77,6 +77,7 @@ void update_theme(FilesThemeBinding &binding) {
         << "gridview.sf-gridview > child:selected .sf-grid-card { background: " << sel_bg << "; border-color: " << accent << "; }\n"
         << ".sf-muted { color: " << muted << "; font-size: 12px; }\n"
         << ".sf-status { background: " << bar_bg << "; border-top: 1px solid " << border << "; padding: 5px 14px; font-size: 12px; color: " << muted << "; }\n"
+        << ".sf-transfer-title { font-size: 14px; font-weight: 600; }\n"
         << ".sf-ico-dir { color: #38bdf8; }\n"
         << ".sf-ico-img { color: #f472b6; }\n"
         << ".sf-ico-vid { color: #a78bfa; }\n"
