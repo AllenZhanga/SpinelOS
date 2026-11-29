@@ -111,8 +111,42 @@ void draw(GtkDrawingArea *, cairo_t *cr, int width, int height, gpointer data) {
     }
     cairo_restore(cr);
 }
+GtkWidget *tool_icon(Tool tool) {
+    auto *icon = gtk_drawing_area_new();
+    gtk_widget_set_size_request(icon, 24, 24);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(icon), +[](GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer data) {
+        GdkRGBA color{};
+        gtk_widget_get_color(GTK_WIDGET(area), &color);
+        gdk_cairo_set_source_rgba(cr, &color);
+        cairo_translate(cr, (width - 24.) / 2, (height - 24.) / 2);
+        cairo_set_line_width(cr, 1.8);
+        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+        cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+        switch (static_cast<Tool>(GPOINTER_TO_INT(data))) {
+        case Tool::Arrow:
+            cairo_move_to(cr, 5, 19); cairo_line_to(cr, 19, 5);
+            cairo_move_to(cr, 10, 5); cairo_line_to(cr, 19, 5); cairo_line_to(cr, 19, 14);
+            cairo_stroke(cr); break;
+        case Tool::Rectangle:
+            cairo_rectangle(cr, 3, 5, 18, 14); cairo_stroke(cr); break;
+        case Tool::Text:
+            cairo_move_to(cr, 5, 5); cairo_line_to(cr, 19, 5);
+            cairo_move_to(cr, 12, 5); cairo_line_to(cr, 12, 20);
+            cairo_move_to(cr, 8, 20); cairo_line_to(cr, 16, 20);
+            cairo_stroke(cr); break;
+        case Tool::Mosaic:
+            for (int row = 0; row < 3; ++row) for (int col = 0; col < 3; ++col) {
+                cairo_set_source_rgba(cr, color.red, color.green, color.blue, color.alpha * ((row + col) % 2 ? .4 : 1));
+                cairo_rectangle(cr, 4 + col * 6, 4 + row * 6, 4, 4); cairo_fill(cr);
+            }
+            break;
+        }
+    }, GINT_TO_POINTER(static_cast<int>(tool)), nullptr);
+    return icon;
+}
 GtkWidget *action(const char *label, const char *icon, const char *tip) {
     auto *button = icon ? gtk_button_new_from_icon_name(icon) : gtk_button_new_with_label(label);
+    if (icon) gtk_image_set_pixel_size(GTK_IMAGE(gtk_button_get_child(GTK_BUTTON(button))), 24);
     gtk_widget_set_tooltip_text(button, tip);
     gtk_accessible_update_property(GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_PROPERTY_LABEL, tip, -1);
     return button;
@@ -148,7 +182,10 @@ void activate(GtkApplication *app, gpointer data) {
     GtkToggleButton *first = nullptr;
     const char *names[] = {"箭头", "矩形框", "文字", "马赛克"};
     for (int i = 0; i < 4; ++i) {
-        auto *button = GTK_TOGGLE_BUTTON(gtk_toggle_button_new_with_label(names[i]));
+        auto *button = GTK_TOGGLE_BUTTON(gtk_toggle_button_new());
+        gtk_button_set_child(GTK_BUTTON(button), tool_icon(static_cast<Tool>(i)));
+        gtk_widget_add_css_class(GTK_WIDGET(button), "shot-tool");
+        gtk_accessible_update_property(GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_PROPERTY_LABEL, names[i], -1);
         if (first) gtk_toggle_button_set_group(button, first); else first = button;
         g_object_set_data(G_OBJECT(button), "shot-tool", GINT_TO_POINTER(i));
         g_signal_connect(button, "toggled", G_CALLBACK((+[](GtkToggleButton *b, gpointer d) {
@@ -164,7 +201,7 @@ void activate(GtkApplication *app, gpointer data) {
             status(e, hints[static_cast<int>(e->tool)]);
             gtk_widget_queue_draw(e->canvas);
         })), e);
-        gtk_widget_set_tooltip_text(GTK_WIDGET(button), hints[i]);
+        gtk_widget_set_tooltip_text(GTK_WIDGET(button), (std::string(names[i]) + " · " + hints[i]).c_str());
         gtk_box_append(GTK_BOX(tools), GTK_WIDGET(button));
     }
     const char *colors[] = {"红色", "橙色", "蓝色", "绿色", "黑色", "白色", nullptr};
@@ -259,7 +296,9 @@ void activate(GtkApplication *app, gpointer data) {
     const std::string background = e->light ? "#f5f7fb" : "#111827";
     std::string style = "window.shot-editor, window.shot-editor headerbar { background:" + background + "; color:" + theme.fg + "; }"
         "window.shot-editor .shot-toolbar, window.shot-editor .shot-footer { padding:14px 24px; }"
-        "window.shot-editor .shot-toolbar button, window.shot-editor .shot-footer button { min-height:28px; border-radius:8px; }";
+        "window.shot-editor .shot-toolbar button, window.shot-editor .shot-footer button { min-height:28px; border-radius:8px; }"
+        "window.shot-editor .shot-toolbar button { padding:0 6px; min-height:34px; min-width:34px; }"
+        "window.shot-editor .shot-tool:checked { background-image:none; background-color:" + theme.accent + "; border-color:" + theme.accent + "; color:#ffffff; }";
     gtk_css_provider_load_from_string(css, style.c_str());
     gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     g_object_unref(css);
