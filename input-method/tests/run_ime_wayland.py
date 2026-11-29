@@ -69,9 +69,12 @@ def main():
                             "XDG_DATA_HOME": str(data), "SPINEL_IME_AUTOSTART_MARKER": str(marker),
                             "XDG_CONFIG_DIRS": str(config), "XDG_CACHE_HOME": str(root / "cache"),
                             "WLR_BACKENDS": "headless", "WLR_RENDERER": "pixman", "GSETTINGS_BACKEND": "memory",
-                            "GTK_IM_MODULE": "wayland", "GDK_BACKEND": "wayland", "GSK_RENDERER": "cairo",
+                            "GDK_BACKEND": "wayland", "GSK_RENDERER": "cairo",
                             "NO_AT_BRIDGE": "1", "GTK_A11Y": "test", "GDK_DEBUG": "no-portals"})
         environment["GIO_USE_VFS"] = "local"
+        # Exercise automatic native GTK input selection, as in the desktop
+        # session, rather than masking regressions with a Wayland-only override.
+        environment.pop("GTK_IM_MODULE", None)
         if args.control_tool:
             environment["SPINEL_IME_TEST_CONTROL_TOOL"] = str(Path(args.control_tool).resolve())
         if args.gtk3_module:

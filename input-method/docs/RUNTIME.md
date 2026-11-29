@@ -47,6 +47,8 @@
 
 GTK3/4 原生 Wayland 编辑器已进行隔离回归。应用若被全局 `GTK_IM_MODULE` 强制绑定到另一个输入框架，需要重新启动并选择其原生 Wayland 输入上下文；仅停止旧服务不会替换已经加载进应用的模块。
 
+桌面会话和原生外壳不再全局设置 `GTK_IM_MODULE=wayland`，由 GTK 按实际显示后端自动选择输入上下文。Steam 的 XWayland/GTK3 界面若继承该强制值，会在 `im-wayland.so` 中调用不属于 Wayland 的显示对象并崩溃，表现为界面不断重启。D-Bus 激活环境也清除遗留模块覆盖；仅明确选择原生 Wayland 的应用级启动模式仍可设置该值。原生 GTK 编辑器的隔离回归使用自动选择验证中文输入。
+
 `SPINEL_IME_BUILD_GTK3=ON` 构建可选的 GTK3 适配模块，依赖 GTK3 的公共输入法接口和系统内置的 XIM/Wayland 传输。转换仍由自研服务完成。X11 路径依赖启用 XIM 的服务，并通过应用声明的输入用途处理密码、PIN 等直通字段。未声明字段用途的应用不能获得这一适配保证。
 
 GTK3 模块安装后需使用目标系统的 `gtk-query-immodules-3.0` 更新模块缓存；自定义用户前缀可生成独立缓存并通过 `GTK_IM_MODULE_FILE` 指定。不要将 GTK3 的模块设置直接套到 GTK4。本机 GTK4 4.24.2 没有内置 XIM 模块，GTK4/X11 接入尚未实现。

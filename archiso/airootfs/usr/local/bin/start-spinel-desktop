@@ -7,9 +7,10 @@ export GDK_BACKEND=wayland
 export GTK_THEME=Adwaita
 export QT_QPA_PLATFORM=wayland
 export MOZ_ENABLE_WAYLAND=1
-export GTK_IM_MODULE=wayland
 export XMODIFIERS='' QT_IM_MODULE='' SDL_IM_MODULE=''
-unset GTK_IM_MODULE_FILE SPINEL_IME_GTK3_DIRECT_KEYS
+# Let GTK choose its input context for the actual display backend. Forcing the
+# Wayland module also reaches XWayland clients such as Steam and crashes them.
+unset GTK_IM_MODULE GTK_IM_MODULE_FILE SPINEL_IME_GTK3_DIRECT_KEYS
 export ELECTRON_OZONE_PLATFORM_HINT=wayland
 
 # Ensure runtime dir & session D-Bus exist (even if logind opened tty1 as user-light or dbus.socket is still starting)

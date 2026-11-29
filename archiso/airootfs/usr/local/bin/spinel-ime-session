@@ -34,8 +34,7 @@ for name in org.fcitx.Fcitx5.desktop fcitx5.desktop; do
   if [[ -f $file && ! -f $state/$name.before-spinel ]]; then cp -p "$file" "$state/$name.before-spinel"; fi
   printf '[Desktop Entry]\nType=Application\nName=Previous input backend\nHidden=true\n' > "$file"
 done
-export GTK_IM_MODULE=wayland
 export QT_IM_MODULE='' XMODIFIERS='' SDL_IM_MODULE=''
-unset GTK_IM_MODULE_FILE SPINEL_IME_GTK3_DIRECT_KEYS
+unset GTK_IM_MODULE GTK_IM_MODULE_FILE SPINEL_IME_GTK3_DIRECT_KEYS
 exec "$prefix/bin/spinel-ime" --supervise --dictionary "$prefix/share/spinel-ime/system.spindict" \
   --log-file "$state/session.log" --notify-failure

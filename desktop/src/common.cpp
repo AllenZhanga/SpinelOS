@@ -71,9 +71,10 @@ std::string home_dir() {
 }
 
 void ensure_display_env() {
-    // SpinelOS uses native Wayland text input. Never inherit a removed IM module
-    // from an application container or an older login environment.
-    setenv("GTK_IM_MODULE", "wayland", 1);
+    // GTK selects native Wayland text input when its display is Wayland. Do not
+    // force that module into XWayland children (Steam's GTK3 helper crashes).
+    // Also discard removed modules inherited from older login environments.
+    unsetenv("GTK_IM_MODULE");
     unsetenv("GTK_IM_MODULE_FILE");
     unsetenv("QT_IM_MODULE");
     unsetenv("XMODIFIERS");
