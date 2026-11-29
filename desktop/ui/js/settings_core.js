@@ -20,6 +20,7 @@
       "default-apps": { title: "默认应用", sub: "选择网页链接和常见文件类型的打开应用" },
       appearance: { title: "外观与输入法", sub: "主题风格、桌面壁纸、Dock 栏与中文输入法" },
       updates: { title: "系统更新", sub: "Spinel OS 在线/离线升级与软件包镜像维护" },
+      background: { title: "后台与启动项", sub: "分别管理当前运行、开机与登录自动启动，查看用途和内存占用" },
       perms: { title: "权限与安全", sub: "AI Agent 能力边界、平行沙箱与系统授权保护" },
       snapshots: { title: "系统快照", sub: "通过 Btrfs Snapper 创建与回滚系统还原点" }
     };
@@ -30,6 +31,7 @@
       sendCommand("settings:audio-test-speaker:stop");
     }
     currentSettingsTab = target;
+    UI.hooks.backgroundTabChanged?.(target === "background");
     tabs.forEach((t) => {
       const body = document.getElementById(`tab-${t}`);
       if (body) {
@@ -50,6 +52,7 @@
 
     const tabRefreshCmds = {
       "default-apps": ["settings:default-apps-get"],
+      background: ["settings:background-get"],
       wifi: ["settings:wifi-list"],
       bt: ["settings:bt-status"],
       relay: ["relay:state-get"],

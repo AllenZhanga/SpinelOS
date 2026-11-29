@@ -117,6 +117,8 @@ set_source_files_properties(src/shell/sandbox_pip.cpp src/spinel_sandbox_hostd.c
 
 set(SPINEL_SYS_SOURCES
     src/default_apps.cpp
+    src/background_services.cpp
+    src/sys/background_settings.cpp
     src/sys/default_apps_settings.cpp
     src/sys/network.cpp
     src/sys/display_input.cpp
@@ -466,6 +468,7 @@ add_executable(spinel-tests
     tests/spinel_tests.cpp
     tests/test_core.cpp
     tests/test_steam_compat.cpp
+    tests/test_background_services.cpp
     tests/test_sys.cpp
     tests/test_sandbox_ai.cpp
     src/files_ops.cpp

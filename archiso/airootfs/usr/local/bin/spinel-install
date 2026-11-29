@@ -338,6 +338,7 @@ if [[ -f "$SFS_PATH" ]]; then
     cp -a /etc/spinelos/. /mnt/etc/spinelos/
   fi
   for asset in /etc/xdg/labwc/autostart /etc/xdg/mimeapps.list \
+    /etc/systemd/user/spinel-session.target \
     /usr/share/applications/mimeapps.list \
     /etc/systemd/system-preset/00-spinel-network.preset \
     /etc/containers/registries.conf.d/10-spinel-mirrors.conf \

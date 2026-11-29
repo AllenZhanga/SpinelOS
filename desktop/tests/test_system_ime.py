@@ -70,6 +70,8 @@ with tempfile.TemporaryDirectory(prefix='spinel-system-ime-') as tmp:
     assert words.read_bytes() == b'preserve personal words'
     assert choices.read_bytes() == saved_choices
     assert (installed / 'etc/xdg/mimeapps.list').read_bytes() == (repo / 'archiso/airootfs/etc/xdg/mimeapps.list').read_bytes()
+    assert (installed / 'etc/systemd/user/spinel-session.target').read_bytes() == (repo / 'archiso/airootfs/etc/systemd/user/spinel-session.target').read_bytes()
+    assert (installed / 'etc/systemd/user/spinel-session.target').stat().st_mode & 0o777 == 0o644
     assert (installed / 'usr/share/applications/mimeapps.list').read_bytes() == (repo / 'archiso/airootfs/usr/share/applications/mimeapps.list').read_bytes()
     for asset in ['usr/share/mime/packages/spinel-windows.xml', 'usr/share/applications/org.spinelos.WineOpen.desktop']:
         assert (installed / asset).read_bytes() == (repo / 'archiso/airootfs' / asset).read_bytes()

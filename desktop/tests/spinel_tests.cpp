@@ -203,6 +203,11 @@ int main(int argc, char **argv) {
         defaults_actions.open_settings = +[](AppState *, const std::string &tab) { opened_defaults_tab = tab; };
         EXPECT(dispatch_ipc_command(&defaults_state, "settings:open:default-apps", defaults_actions));
         EXPECT(opened_defaults_tab == "default-apps");
+        EXPECT(dispatch_ipc_command(&defaults_state, "settings:background-get", {}));
+        EXPECT(dispatch_ipc_command(&defaults_state,
+            R"({"method":"settings:background-set","params":{"kind":"service","scope":"system","id":"NetworkManager.service","action":"stop"}})", {}));
+        EXPECT(dispatch_ipc_command(&defaults_state, "settings:open:background", defaults_actions));
+        EXPECT(opened_defaults_tab == "background");
 
         spinel_test::run_core_tests();
         spinel_test::test_builtin_wallpaper_ipc();

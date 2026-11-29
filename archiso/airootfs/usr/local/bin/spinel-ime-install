@@ -74,6 +74,9 @@ while IFS= read -r -d '' file; do
   fi
 done < <(find "$source_prefix" -type f -print0)
 install -Dm644 "$payload/etc/xdg/labwc/autostart" "${root%/}/etc/xdg/labwc/autostart"
+if [[ -f $payload/etc/systemd/user/spinel-session.target ]]; then
+  install -Dm644 "$payload/etc/systemd/user/spinel-session.target" "${root%/}/etc/systemd/user/spinel-session.target"
+fi
 if [[ -f $payload/etc/systemd/system-preset/00-spinel-network.preset ]]; then
   install -Dm644 "$payload/etc/systemd/system-preset/00-spinel-network.preset" "${root%/}/etc/systemd/system-preset/00-spinel-network.preset"
   # Disable next-boot activation without stopping the current network during

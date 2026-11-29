@@ -722,6 +722,12 @@ bool dispatch_ipc_command(AppState *state,
         {"ime:restart", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             restart_input_daemon(s);
         }},
+        {"settings:background-get", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
+            push_background_settings(s);
+        }},
+        {"settings:background-set", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            change_background_setting(s, r.param("kind"), r.param("scope"), r.param("id"), r.param("action"));
+        }},
         {"settings:perms-get", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             push_perms_state(s);
             push_ai_os_state(s);
@@ -911,7 +917,7 @@ bool dispatch_ipc_command(AppState *state,
                 return;
             }
             if (tab == "wifi" || tab == "bt" || tab == "display" || tab == "devices" || tab == "audio" || tab == "shortcuts" ||
-                tab == "perf" || tab == "default-apps" || tab == "appearance" || tab == "perms" || tab == "snapshots" || tab == "updates" || tab == "relay") {
+                tab == "perf" || tab == "default-apps" || tab == "background" || tab == "appearance" || tab == "perms" || tab == "snapshots" || tab == "updates" || tab == "relay") {
                 native_shell_set_cc_visible(s, false);
                 if (a.open_settings) a.open_settings(s, tab);
             }

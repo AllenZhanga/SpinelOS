@@ -390,6 +390,10 @@
         </button>
 
         <div class="settings-nav-group">安全与维护</div>
+        <button type="button" class="settings-nav-item" role="tab" aria-selected="false" aria-controls="tab-background" data-cmd="settings:tab:background">
+          <span class="settings-nav-ico ico-slate"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="2" y="2" width="12" height="12" rx="3"/><path d="M5 5v6l5-3z"/></svg></span>
+          <span>后台与启动项</span>
+        </button>
         <button type="button" class="settings-nav-item" role="tab" aria-selected="false" aria-controls="tab-updates" data-cmd="settings:tab:updates">
           <span class="settings-nav-ico ico-blue"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v7.2M5.2 7L8 9.8 10.8 7"/><path d="M3 12.2h10"/></svg></span>
           <span>系统更新</span>
@@ -416,6 +420,28 @@
           <span id="settings-page-sub" class="settings-header-sub">管理网络接口、无线连接与全局代理</span>
         </div>
       </header>
+
+    <div id="tab-background" class="win-body hidden" role="tabpanel">
+      <section class="set-section">
+        <div class="set-head"><div><h3>后台与启动项</h3><p class="muted-hint">运行控制即时生效，自动启动设置用于下次开机或登录，两者互不切换。</p></div>
+          <button type="button" id="background-refresh" class="btn small">刷新状态</button></div>
+        <div class="background-toolbar">
+          <input id="background-search" class="search-input" type="search" placeholder="搜索名称或用途…" aria-label="搜索后台服务与启动项" />
+          <label class="muted-hint"><input id="background-show-core" type="checkbox" /> 显示系统管理的项目</label>
+        </div>
+        <p id="background-feedback" class="muted-hint" role="status" aria-live="polite"></p>
+        <p id="background-warning" class="muted-hint" role="status"></p>
+      </section>
+      <section class="set-section"><div class="set-head"><h3>后台服务</h3><span class="muted-hint">系统服务需要管理员授权</span></div>
+        <div class="background-columns" aria-hidden="true"><span>名称与用途</span><span>内存</span><span>当前运行</span><span>自动启动</span></div>
+        <div id="background-services" class="perf-row-list" role="list"><p class="muted-hint">正在读取服务状态…</p></div>
+      </section>
+      <section class="set-section"><div class="set-head"><h3>登录启动项</h3><span class="muted-hint">仅影响当前账号</span></div>
+        <div class="background-columns" aria-hidden="true"><span>名称与用途</span><span>内存</span><span>当前运行</span><span>登录自启</span></div>
+        <div id="background-autostart" class="perf-row-list" role="list"></div>
+      </section>
+      <p class="muted-hint">网络、桌面、输入法、音频与授权等系统组件受到保护。内存显示服务组占用；未启用内存统计时显示“暂不可用”。</p>
+    </div>
 
     <div id="tab-default-apps" class="win-body hidden" role="tabpanel">
       <section class="set-section">
@@ -1993,6 +2019,7 @@
   <script defer src="js/games_store.js"></script>
   <script defer src="js/settings_core.js"></script>
   <script defer src="js/settings_default_apps.js"></script>
+  <script defer src="js/settings_background.js"></script>
   <script defer src="js/settings_network_devices.js"></script>
   <script defer src="js/settings_security_ops.js"></script>
   <script defer src="js/settings_monitor_doctor.js"></script>

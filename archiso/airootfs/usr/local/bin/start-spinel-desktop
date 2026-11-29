@@ -118,6 +118,11 @@ if [ "${RC}" -ne 0 ] && [ $((END_TS - START_TS)) -lt 5 ] && [ "${WLR_RENDERER:-}
   set -e
 fi
 
+# Stop supervised login applications when this desktop session ends.
+if [ "${SPINEL_SANDBOX_SHELL:-0}" != 1 ] && command -v systemctl >/dev/null 2>&1; then
+  systemctl --user stop spinel-session.target >/dev/null 2>&1 || true
+fi
+
 if [ "${RC}" -ne 0 ]; then
   echo "[SpinelOS] Desktop compositor exited with code ${RC}. Log (${LOG_FILE}):"
   tail -n 25 "${LOG_FILE}" 2>/dev/null || true

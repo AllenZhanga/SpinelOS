@@ -55,6 +55,9 @@ bool open_path_default(const std::string &path, const std::string &tag = "OpenPa
 bool launch_default_browser(const std::string &tag = "Browser:Default");
 void push_default_apps(AppState *state);
 void set_default_app(AppState *state, const std::string &type, const std::string &app);
+void push_background_settings(AppState *state);
+void change_background_setting(AppState *state, const std::string &kind, const std::string &scope,
+                               const std::string &id, const std::string &action);
 bool open_url_in_browser(const std::string &url, const std::string &tag = "OpenURL");
 void sync_process_proxy_env();
 void push_proxy_config(AppState *state);
