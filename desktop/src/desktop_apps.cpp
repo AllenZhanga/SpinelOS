@@ -129,8 +129,11 @@ std::string resolve_icon_path(const std::string &icon_raw) {
                     break;
                 }
             }
+            // This lookup only extracts a filename. Preloading needlessly starts
+            // SVG decoding on GTK workers before the shell's first CSS/window
+            // initialization (observed to race in GTK 4.24 Live sessions).
             GtkIconPaintable *paintable = gtk_icon_theme_lookup_icon(
-                theme, lookup_name.c_str(), nullptr, 128, 1, GTK_TEXT_DIR_NONE, GTK_ICON_LOOKUP_PRELOAD);
+                theme, lookup_name.c_str(), nullptr, 128, 1, GTK_TEXT_DIR_NONE, static_cast<GtkIconLookupFlags>(0));
             if (paintable) {
                 std::string resolved;
                 if (GFile *gf = gtk_icon_paintable_get_file(paintable)) {

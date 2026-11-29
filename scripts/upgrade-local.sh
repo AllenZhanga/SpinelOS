@@ -29,7 +29,7 @@ for name in "${SPINEL_HELPER_BINS[@]}"; do
 done
 mkdir -p "$payload/usr/local/share/spinel-shell/ui" "$payload/etc/spinelos"
 cp -a "$repo/desktop/ui/." "$payload/usr/local/share/spinel-shell/ui/"
-printf '0.1.%s-%s\n' "$(git -C "$repo" rev-list --count HEAD)" "$(git -C "$repo" rev-parse --short HEAD)" > "$payload/etc/spinelos/version"
+bash "$repo/scripts/source-version.sh" "$repo" > "$payload/etc/spinelos/version"
 if [[ $stage_only == true ]]; then
   trap - EXIT
   echo "Verified upgrade payload: $payload"

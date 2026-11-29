@@ -100,10 +100,8 @@ install -Dm755 "${BUILD_DIR}/spinel-os-mcp" "${PROFILE_DIR}/airootfs/usr/local/b
 [ -f "${WORKSPACE}/archiso/airootfs/usr/local/bin/spinel-update" ] && \
   chmod 755 "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-update"
 mkdir -p "${PROFILE_DIR}/airootfs/etc/spinelos"
-if [ -d "${WORKSPACE}/.git" ] && command -v git >/dev/null 2>&1; then
-  ISO_VER="0.1.$(git -C "${WORKSPACE}" rev-list --count HEAD 2>/dev/null || echo 0)-$(git -C "${WORKSPACE}" rev-parse --short HEAD 2>/dev/null || echo rolling)"
-  printf '%s\n' "${ISO_VER}" > "${PROFILE_DIR}/airootfs/etc/spinelos/version"
-fi
+ISO_VER="$(bash "${WORKSPACE}/scripts/source-version.sh" "${WORKSPACE}")"
+printf '%s\n' "${ISO_VER}" > "${PROFILE_DIR}/airootfs/etc/spinelos/version"
 mkdir -p "${PROFILE_DIR}/airootfs/usr/share/spinel-shell/ui"
 cp -a "${WORKSPACE}/desktop/ui/." "${PROFILE_DIR}/airootfs/usr/share/spinel-shell/ui/"
 

@@ -330,6 +330,7 @@ if [[ -f "$SFS_PATH" ]]; then
     cp -a /etc/spinelos/. /mnt/etc/spinelos/
   fi
   for asset in /etc/xdg/labwc/autostart /etc/xdg/mimeapps.list \
+    /etc/systemd/system-preset/00-spinel-network.preset \
     /etc/containers/registries.conf.d/10-spinel-mirrors.conf \
     /usr/share/applications/org.spinelos.files.desktop \
     /usr/share/applications/org.spinelos.Store.desktop \
@@ -430,7 +431,11 @@ if [[ ! -f /mnt/etc/vconsole.conf ]]; then
 fi
 
 progress 70 "正在配置用户账号、密码、时区与桌面自启..."
-arch-chroot /mnt /bin/bash -euo pipefail <<EOF
+# Keep chroot-local variables out of the installer's nounset expansion. Pass
+# validated user choices as arguments rather than expanding the script body.
+arch-chroot /mnt /bin/bash -euo pipefail -s -- "$TIMEZONE" "$USERNAME" <<'EOF'
+TIMEZONE=$1
+USERNAME=$2
 ln -sf "/usr/share/zoneinfo/${TIMEZONE}" /etc/localtime
 hwclock --systohc 2>/dev/null || true
 locale-gen

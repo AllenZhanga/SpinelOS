@@ -1,0 +1,5 @@
+# First boot applies vendor presets again when machine-id is initialized.
+# Keep NetworkManager as the only network manager, including newer sockets.
+enable NetworkManager.service
+disable systemd-networkd*
+disable iwd.service

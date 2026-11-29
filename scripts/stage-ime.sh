@@ -18,3 +18,5 @@ for name in spinel-ime-session spinel-ime-install start-spinel-desktop spinel-in
   install -Dm755 "$repo/archiso/airootfs/usr/local/bin/$name" "$stage/usr/local/bin/$name"
 done
 install -Dm644 "$repo/archiso/airootfs/etc/xdg/labwc/autostart" "$stage/etc/xdg/labwc/autostart"
+# Shared system policy also travels through local upgrades, dev deployment and OTA.
+install -Dm644 "$repo/archiso/airootfs/etc/systemd/system-preset/00-spinel-network.preset" "$stage/etc/systemd/system-preset/00-spinel-network.preset"

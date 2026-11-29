@@ -1101,6 +1101,10 @@ void init_sni_tray(SniTrayChangedFn on_changed, void *user_data) {
         +[](GDBusConnection *, const gchar *, const gchar *, const gchar *, const gchar *sig,
             GVariant *params, gpointer) {
             if (!g_sni.initialized || !sig || !params) return;
+            // The watcher also emits host registration signals with no body.
+            if ((std::strcmp(sig, "StatusNotifierItemRegistered") != 0 &&
+                 std::strcmp(sig, "StatusNotifierItemUnregistered") != 0) ||
+                !g_variant_is_of_type(params, G_VARIANT_TYPE("(s)"))) return;
             const gchar *svc = nullptr;
             g_variant_get(params, "(&s)", &svc);
             if (!svc || !*svc) return;

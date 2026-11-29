@@ -36,6 +36,15 @@ with tempfile.TemporaryDirectory(prefix='spinel-system-ime-') as tmp:
     (prefix / 'bin').mkdir(parents=True)
     old = prefix / 'bin/spinel-ime'
     old.write_bytes(b'old executing inode')
+    units = installed / 'usr/lib/systemd/system'
+    units.mkdir(parents=True)
+    for name, target in [('systemd-networkd.service', 'multi-user.target'),
+                         ('systemd-networkd-varlink.socket', 'sockets.target'),
+                         ('iwd.service', 'multi-user.target'), ('NetworkManager.service', 'multi-user.target')]:
+        (units / name).write_text('[Unit]\nDescription=Offline migration fixture\n[Install]\nWantedBy=' + target + '\n')
+        wants = installed / ('etc/systemd/system/' + target + '.wants')
+        wants.mkdir(parents=True, exist_ok=True)
+        (wants / name).symlink_to('/usr/lib/systemd/system/' + name)
     words = installed / 'home/user/.local/share/spinel-ime/personal.log'
     words.parent.mkdir(parents=True)
     words.write_bytes(b'preserve personal words')
@@ -46,8 +55,13 @@ with tempfile.TemporaryDirectory(prefix='spinel-system-ime-') as tmp:
     assert words.read_bytes() == b'preserve personal words'
     assert old.read_bytes() == (payload / 'usr/local/bin/spinel-ime').read_bytes()
     assert old.stat().st_mode & 0o777 == 0o755
+    assert not (installed / 'etc/systemd/system/multi-user.target.wants/systemd-networkd.service').is_symlink()
+    assert not (installed / 'etc/systemd/system/sockets.target.wants/systemd-networkd-varlink.socket').is_symlink()
+    assert not (installed / 'etc/systemd/system/multi-user.target.wants/iwd.service').is_symlink()
+    assert (installed / 'etc/systemd/system/multi-user.target.wants/NetworkManager.service').is_symlink()
     assert (prefix / 'share/spinel-ime/system.spindict').stat().st_mode & 0o777 == 0o644
     assert (installed / 'etc/xdg/labwc/autostart').read_text().count('/usr/local/bin/spinel-ime-session') == 1
+    assert (installed / 'etc/systemd/system-preset/00-spinel-network.preset').read_bytes() == (repo / 'archiso/airootfs/etc/systemd/system-preset/00-spinel-network.preset').read_bytes()
     dependencies = subprocess.check_output(['ldd', str(old)], text=True)
     assert not any(name in dependencies for name in ['libfcitx', 'librime', 'libyaml-cpp', 'libwebkit', 'libgtk-', 'libQt'])
     # Reject incomplete data before touching the installed executable or config.

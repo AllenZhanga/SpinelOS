@@ -68,5 +68,15 @@ while IFS= read -r -d '' file; do
   fi
 done < <(find "$source_prefix" -type f -print0)
 install -Dm644 "$payload/etc/xdg/labwc/autostart" "${root%/}/etc/xdg/labwc/autostart"
+if [[ -f $payload/etc/systemd/system-preset/00-spinel-network.preset ]]; then
+  install -Dm644 "$payload/etc/systemd/system-preset/00-spinel-network.preset" "${root%/}/etc/systemd/system-preset/00-spinel-network.preset"
+  # Disable next-boot activation without stopping the current network during
+  # a remote/local upgrade. Include newer networkd socket units when present.
+  network_units=()
+  for unit in "${root%/}"/usr/lib/systemd/system/systemd-networkd*.{service,socket} "${root%/}"/usr/lib/systemd/system/iwd.service; do
+    [[ ! -f $unit ]] || network_units+=("${unit##*/}")
+  done
+  if ((${#network_units[@]})); then systemctl --root="$root" disable "${network_units[@]}"; fi
+fi
 if [[ $root == / ]]; then remove_legacy_packages; fi
 if [[ -f $payload/etc/spinelos/version ]]; then install -Dm644 "$payload/etc/spinelos/version" "${root%/}/etc/spinelos/version"; fi

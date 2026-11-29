@@ -374,6 +374,14 @@ set(SPINEL_IME_DEFAULT_DICTIONARY ON)
 add_subdirectory(../input-method "${CMAKE_CURRENT_BINARY_DIR}/input-method")
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME spinel_installer_account COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_installer_account.py"
+        --installer "${CMAKE_CURRENT_SOURCE_DIR}/../archiso/airootfs/usr/local/bin/spinel-install")
+    add_test(NAME spinel_source_version
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_source_version.py"
+                --script "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/source-version.sh")
+endif()
 find_program(SPINEL_UNSHARE unshare)
 if(Python3_Interpreter_FOUND AND SPINEL_UNSHARE)
     add_test(NAME spinel_proxy_route_integration
@@ -439,6 +447,14 @@ target_compile_options(spinel-tests PRIVATE
 )
 
 if(Python3_Interpreter_FOUND AND LABWC_EXECUTABLE)
+    add_test(NAME spinel_shell_cold_start COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_shell_startup.py"
+        --binary "$<TARGET_FILE:spinel-shell>" --labwc "${LABWC_EXECUTABLE}")
+    add_test(NAME spinel_shell_css_update COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_shell_startup.py"
+        --binary "$<TARGET_FILE:spinel-shell>" --labwc "${LABWC_EXECUTABLE}" --previous-css)
+    set_tests_properties(spinel_shell_cold_start spinel_shell_css_update
+        PROPERTIES TIMEOUT 35 RESOURCE_LOCK spinel_ime_input)
     add_test(NAME spinel_system_ime_install
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_system_ime.py"
             --repo "${CMAKE_CURRENT_SOURCE_DIR}/.." --build "${CMAKE_CURRENT_BINARY_DIR}" --labwc "${LABWC_EXECUTABLE}")

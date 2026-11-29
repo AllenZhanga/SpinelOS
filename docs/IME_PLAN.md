@@ -484,3 +484,7 @@ XIM 单次重连与正常停止有回归，但反复重启恰好打断 GTK/Xlib 
 新增 42 条人工日用候选样本，检查 Session 使用的实际候选列表、完整消费及非补全属性；歧义项明确要求第一页，其余要求首选。旧 0.4.1 核心配合其原头文件在同一词库和同一语料上为 36/42 达标、34/42 首选；新实现为 42/42 达标、40/42 首选（`build/ime-daily-quality-before.log`、`build/ime-daily4-2-focused.log`）。旧 31 条烟测在内置 65,125 词库上从 30/31 改善至 31/31，修正 lvewei→略微；同机一次测量查询 p95 约 5.77ms→5.49ms，不能作为通用准确率或跨硬件性能承诺（`build/ime-daily-benchmark-{before,after}.log`）。
 
 最终验证按此前授权在宿主机完成。最后代码修改后的全目标 Release 构建无新增编译警告，30 项 CTest 全通过（`build/ime-daily-verified-{build,test}.log`）；独立工程 12 项全通过（`build/ime-daily-independent-verified-{build,test}.log`）。最终源码包 0.4.2 在仓库外与含空格前缀中构建、安装、离线查询、无 Spinel 桌面及无会话 D-Bus 启动、卸载通过并保留个人数据（`build/ime-daily-source-verified-test.log`）。ASan/UBSan 的核心、默认候选样本、监护、真实 Wayland 协议、Electron 日用编辑和 CLI 六项全通过，开启泄漏检查且无新增排除规则（`build/ime-daily-asan-verified-{build,test}.log`）。修正后的剪贴板协议回归通过，扩展后的 Electron 日用专项连续五轮通过（`build/ime-daily-clipboard-final-{protocol,repeat}.log`）；终端和 GTK3 各自五轮通过的记录如上。修改的 JS／Python／Arch 模板语法和 Git diff 检查通过。未引入第三方输入引擎、系统包或新的运行资源，原六路分发继续使用同名二进制和默认词库；未更改按钮布局、粘贴绑定或真实用户会话，未完整重建 ISO 或发布云端 OTA。
+
+### M5：ISO 与运行开销验收（2026-11-29）
+
+阶段结果、环境边界与复现命令见 [ISO_ACCEPTANCE.md](ISO_ACCEPTANCE.md)。现有旧 ISO 上已执行隔离的 UEFI／BIOS 引导、修复后的实际安装与本地组件升级；检测并修正安装 heredoc 展开、构建版本丢失、GTK 图标后台预加载导致的 Live 启动崩溃，以及首次开机网络 preset。输入法 0.4.2 的私有原生 Wayland 会话测量覆盖监督／工作进程的就绪时间、首次中文输入后内存与 20 秒空闲 CPU。最新完整 ISO 的重新构建与复测仍受宿主 Docker 权限限制，未用旧镜像结果宣布生产 ISO 验收完成。独立输入引擎、现有按钮布局与 Ctrl+V 绑定保持不变。

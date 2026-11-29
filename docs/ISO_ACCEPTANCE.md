@@ -1,0 +1,114 @@
+# ISO 启动、安装、升级与输入法性能验收
+
+## 当前结论（2026-11-29）
+
+本轮以本地 `out/spinelos-2026.11.28-x86_64.iso` 作对照。它内置输入法 **0.3.0**，系统版本错误地记录为 `0.1.0-rolling`，不能代表当前源码。镜像 SHA-256 为 `972b15407e5db344da781f08ea3a246c6f17839bec86766262a3584dfb8662d8`。下列安装／升级测试是在该 ISO 的隔离 KVM 虚拟机中执行，修复后的安装脚本和当前二进制通过只读测试共享目录传入。**这不是最新源码完整重建 ISO 的通过证明，也没有发布签名云端 OTA。**
+
+| 项目 | 本轮结果／边界 |
+| --- | --- |
+| UEFI、BIOS Live 引导 | 均进入内核及 labwc；原镜像的桌面外壳崩溃，见下文 |
+| UEFI + ext4 安装 | 原脚本在 70% 失败；修复脚本后完成 100%，断开光盘后从虚拟硬盘进入桌面 |
+| BIOS + ext4 安装 | 修复脚本后完成 100%，断开光盘后从虚拟硬盘进入桌面 |
+| 0.3.0 → 0.4.2 本地组件升级 | 真实 `spinel-ime-install --source` 事务通过；配置、测试数据、合法个人学习 WAL 保留；重启后输入服务运行 |
+| 网络互斥 | 首次启动发现默认 preset 重新启用 networkd；Spinel preset 下首次启动为 NetworkManager active、networkd/iwd inactive |
+| 当前外壳 Live 冷会话 | 去掉图标路径查询的异步预加载后，严格检查下连续三次重登及恢复真实电源查询后的重登通过；保留按钮样式、排列与终端快捷键 |
+| 最新完整 ISO | **待宿主机有权限的 Docker 构建与新镜像复测**；当前会话无 Docker socket 权限，`sudo -n` 需要交互密码 |
+| 其他安装方式 | btrfs、已有分区、双系统、Secure Boot、物理机与断电安装尚未验收 |
+
+### 发现与修复
+
+1. **安装 70% 退出**：未加引号的 chroot heredoc 在外层 `set -u` 下提前展开 `${subf}`。现在以参数传入时区／用户名，脚本体使用带引号的 heredoc。回归执行真实模板的外层展开及内层账户映射，旧源码会报 `subf: unbound variable`。
+2. **镜像版本丢失**：以 root 读取用户所有的仓库触发 Git dubious ownership；原脚本静默降级成 `0.1.0-rolling`。`source-version.sh` 对明确选定的检出使用单次 `safe.directory`，支持 `.git` 为文件的 worktree，标注 dirty，不修改全局 Git 信任。ISO 在宿主侧计算并传入受校验的版本；本地升级共用同一实现。无版本来源时失败，不伪造版本。
+3. **Live 外壳崩溃**：GTK 4.24.2 下的首个异常线程正在预加载 `printer.svg`，堆栈为 `load_icon_thread → gtk_svg_init → gtk_css_node_init → g_object_ref`，随后主线程首次显示桌面时遇到空 CSS style。应用列表只需要 `GtkIconPaintable` 的文件路径，原先多余的 `GTK_ICON_LOOKUP_PRELOAD` 会提前启动这项后台解码。去掉预加载，保持图标选择与实际绘制路径。此前移动样式初始化顺序的尝试没有解决问题，未保留。
+4. **托盘启动告警**：同一 watcher 还会发送无参数的 host 注册信号；原回调无条件按 `(s)` 解包。现在先检查信号名和参数类型，避免首次启动的 GLib critical。
+5. **首次开机重启用 networkd**：仅删除镜像中的 enable 链接不足以对抗初始化 machine-id 时的 vendor preset。新增 `00-spinel-network.preset`，覆盖 networkd 的新 socket 单元。升级只取消这些单元的下次开机启用，不停止当前网络；重启完成迁移。该策略随共同 Runtime 暂存路径分发。
+
+六路核对：包清单不增加包；ISO 构建复制 airootfs 与 Runtime；安装复制 squashfs 并携带 Live 策略；`dev-deploy.sh` 和 `release-ota.sh` 继续使用 `stage-ime.sh`；`spinel-update` 与本地升级继续调用 `spinel-ime-install`。没有引回 Fcitx／Rime、第三方输入引擎或新增常驻服务。
+
+## 输入法测量
+
+宿主为 x86_64、Intel Core i7-8700K、Linux 7.3.6；Release 输入法 0.4.2，默认 **65,125** 词，词库 **8,515,213 bytes**。使用私有 HOME、D-Bus、headless labwc 和真实 GTK 文本框，输入 `shurufa` 并确认提交“输入法”。不会向用户桌面注入按键。
+
+| 条件（各 5 次新进程） | 就绪中位数 | 5 次就绪耗时 ms | 最后一次输入后 RSS / PSS / USS |
+| --- | --- | --- | --- |
+| 宿主：词库页缓存全驻留 | 48.96 ms | 52.28 / 47.46 / 45.76 / 48.96 / 52.67 | 57.35 / 9.56 / 8.27 MiB |
+| 宿主：词库页缓存确认为零 | 49.22 ms | 48.73 / 56.59 / 54.95 / 49.22 / 47.55 | 58.66 / 11.43 / 10.14 MiB |
+| 安装升级后的 BIOS VM：词库页缓存确认为零 | 56.80 ms | 59.02 / 64.31 / 56.80 / 56.55 / 52.23 | 37.12 / 10.81 / 8.29 MiB |
+
+- 就绪从创建监督进程计时，到监督进程收到工作进程的 ready 通知；合成器已就绪。**这是进程冷启动，不是固件／系统冷启动**。ELF、共享库、字体和磁盘硬件缓存未控制。词库副本放在磁盘文件系统的测试目录中；每次启动前用 `mincore` 核实驻留页：热组为 2,079/2,079，冷组每次均为 0/2,079。仅对该副本调用 `POSIX_FADV_DONTNEED`，没有清理系统全局缓存，也不保证硬件缓存已冷。`/tmp` 在部分系统是 tmpfs，早先仅请求驱逐的记录不能作为已确认冷词库的证据，保留在本地以便对照。
+- 内存包含监督进程与工作进程，不包含合成器和测试编辑器。RSS 求和会重复计算共享页，PSS 为按比例分摊，USS 为 Private_Clean + Private_Dirty。使用真实输入后数据，避免只报尚未首次绘制的内存。RSS 随驻留页及系统回收波动，PSS 还受其他进程共享同一文件页的情况影响；这些短样本不构成内存峰值或长时泄漏结论。
+- 最后一次在中文提交／学习防抖结束后，保持文本框焦点空闲 20 秒。三组 CPU tick 增量均为 **0**；100 Hz 计时下该窗口的分辨率约为单核 **0.05%**。这不表示长期 CPU 永远为零。机器同时承担其他工作，不能从这些短样本推出性能提升或退化。安装 VM 为 2 vCPU / 3 GiB，使用其已安装的 `/usr/local/bin/spinel-ime`，测试驱动只读传入，不是镜像的运行依赖。
+- 原始记录位于 `build/iso-validation/performance-warm-verified.json`、`performance-cold-verified.json`、`performance-upgraded-bios-verified.json`；包含二进制／词库 SHA-256、逐进程内存、PID 创建时间与 CPU ticks。该目录是本地验收产物，不随系统安装。
+
+复现（在 SpinelOS 宿主执行，已启用 GTK4 测试目标）：
+
+```bash
+python3 input-method/tests/measure_runtime.py \
+  --service build/linux-amd64/spinel-ime \
+  --driver build/linux-amd64/spinel-ime-perf-probe \
+  --editor build/linux-amd64/spinel-ime-gtk-probe \
+  --dictionary build/linux-amd64/input-method/data/system.spindict \
+  --output build/ime-runtime.json --cache-directory build --runs 5 --idle-seconds 20
+# 冷词库采样：增加 --evict-dictionary，并检查各次 dictionary_pages_before_exec.resident 为 0。
+```
+
+## 完整新 ISO 的复测方法
+
+### 构建与记录来源
+
+提交后在宿主终端执行（需要管理员权限运行 Docker）：
+
+```bash
+git pull --ff-only
+sudo ./scripts/build-iso.sh
+sha256sum out/spinelos-*.iso
+```
+
+记录构建提交、镜像 SHA-256、文件大小及版本。新 ISO 内的 `/etc/spinelos/version` 应对应构建提交；dirty 构建保留标记。构建成功后按以下流程验证新镜像，不用旧镜像的结果代替。
+
+### 隔离虚拟机
+
+`scripts/iso-vm-test.py` 需要 Linux、Python 3、QEMU system-x86_64 / qemu-img、可访问的 `/dev/kvm`；UEFI 另需一对匹配的 OVMF CODE/VARS。工具只新建自己的 32 GiB qcow2，使用固定测试磁盘序号 `SPINEL_ISO_TEST_DISK`，默认 2 vCPU / 3 GiB RAM、无网络、无宿主块设备。可选共享目录强制只读。VM 目录必须是新目录且由本用户独占。来宾需要 ISO 已内置的 qemu-guest-agent。
+
+```bash
+python3 scripts/iso-vm-test.py --run build/iso-new-uefi start \
+  --iso "$ISO_PATH" --mode uefi \
+  --firmware-code "$OVMF_CODE" --firmware-vars "$OVMF_VARS"
+# BIOS 使用另一新目录，--mode bios，不传 OVMF 参数。
+python3 scripts/iso-vm-test.py --run build/iso-new-uefi status
+python3 scripts/iso-vm-test.py --run build/iso-new-uefi screenshot
+```
+
+`exec --script FILE` 把本地脚本交给测试来宾的 Bash 执行；不会在宿主执行脚本内容。先准备只读检查脚本，确认 `/etc/spinelos/version`、`spinel-ime --version`、labwc、spinel-shell、监督／工作进程、`systemctl --failed`、session.log，并查看截图。重复至少三次完整冷启动；服务仍未启动时先等就绪，不把过早查询当成失败。
+
+安装脚本仅在确认是测试 VM、测试磁盘及 Live 环境后执行：
+
+```bash
+# 以下是交给 exec 的来宾脚本内容：
+test "$(systemd-detect-virt)" = kvm
+test "$(cat /sys/class/block/vda/serial)" = SPINEL_ISO_TEST_DISK
+test -f /run/archiso/bootmnt/arch/x86_64/airootfs.sfs
+printf '%s\n' vm-test-only | /usr/local/bin/spinel-install \
+  --mode disk --disk /dev/vda --fs ext4 \
+  --username iso-test --hostname spinel-iso-test --autologin true
+```
+
+```bash
+python3 scripts/iso-vm-test.py --run build/iso-new-uefi exec \
+  --script build/guest-install.sh --timeout 900
+# 安装成功并同步后，停止 VM；复用工具创建的磁盘，断开 ISO 再启动。
+python3 scripts/iso-vm-test.py --run build/iso-new-uefi stop
+python3 scripts/iso-vm-test.py --run build/iso-new-uefi start --boot installed
+```
+
+若自备 QEMU 在非系统前缀中，启动及重新启动均传入相同的 `--qemu`、`--qemu-data` 和固件 ROM 参数；工具不会给宿主安装软件包。
+
+安装后确认根文件系统来自 `/dev/vda*` 而非 archiso，账户／subuid／subgid 正确，NetworkManager active、networkd/iwd inactive，自研输入服务启动且未残留 Fcitx。重新验证中文、Ctrl+V、按钮布局，再进行升级及第二次重启。
+
+本地升级包由 `./scripts/upgrade-local.sh --stage-only` 生成；将输出目录复制进测试共享目录，以 `start --share DIRECTORY` 只读传入。来宾挂载 `mount -t 9p -o trans=virtio,ro SPINEL_TEST /run/spinel-test` 后调用包内真实 `spinel-ime-install --source`，记录升级前后版本及配置／合法 personal.log 的校验和。升级期间不向旧工作进程输入新数据；重启后再检查服务、学习数据、网络互斥和应用输入。签名 OTA、系统包／内核升级需另验，不能由组件事务代替。
+
+## 本地证据
+
+`build/iso-validation/` 保留原版安装失败日志、修复后 UEFI／BIOS 安装及升级日志、Live coredump 分析、实际会话重启记录、截图、构建／CTest 日志与性能 JSON。QEMU 工具和磁盘都在该目录下，均不跟踪进 Git、不进入 ISO。测试完成后用工具停止 VM，再由维护者按需要清理磁盘。
+
+最终源码在此前授权的宿主构建环境完成全目标 Release 构建与 34 项 CTest；新增账户模板、版本来源、全新 HOME 的外壳启动、已有生成样式的外壳启动回归。真实旧二进制的严格启动检查会失败，修复后二者通过。`scripts/check.sh --quick` 的 JS、脚本语法、六处清单与 Go 检查通过；QGA 命令退出 17 的负例确认验收工具保留失败状态。构建／测试日志为 `final-build.log`、`final-test.log`、`check-quick.log`。
