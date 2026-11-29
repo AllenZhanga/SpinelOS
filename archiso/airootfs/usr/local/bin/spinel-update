@@ -22,6 +22,10 @@ JSON_OUT=0
 NO_KILL_WEBUI=0
 OFFLINE_BUNDLE=""
 EXPECTED_SHA=""
+STAGE_DIR_ARG=""
+STAGE_VER_ARG=""
+STAGE_MANIFEST_ARG=""
+TARGET_USER_OVERRIDE=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -36,6 +40,18 @@ while [[ $# -gt 0 ]]; do
         shift
       fi
       ;;
+    --apply-staged)
+      if [[ $# -lt 3 || -z "${2:-}" || -z "${3:-}" ]]; then
+        echo "[ERROR] --apply-staged requires <stage_dir> <version>" >&2
+        exit 1
+      fi
+      SUBCMD="apply-staged"
+      STAGE_DIR_ARG="$2"
+      STAGE_VER_ARG="$3"
+      shift 3
+      ;;
+    --manifest) STAGE_MANIFEST_ARG="${2:-}"; shift 2 ;;
+    --target-user) TARGET_USER_OVERRIDE="${2:-}"; shift 2 ;;
     --full) MODE="full"; shift ;;
     --ui-only) MODE="ui"; shift ;;
     --app) MODE="app"; shift ;;
@@ -97,7 +113,7 @@ resolve_desktop_user() {
   done
 }
 
-TARGET_USER="$(resolve_desktop_user)"
+TARGET_USER="${TARGET_USER_OVERRIDE:-$(resolve_desktop_user)}"
 TARGET_HOME="${HOME:-}"
 if [[ -n "${TARGET_USER}" && "${TARGET_USER}" != "root" ]]; then
   TARGET_HOME="$(getent passwd "${TARGET_USER}" | cut -d: -f6 || echo "${HOME:-}")"
@@ -517,7 +533,7 @@ done
 pkill -u "${USER}" -f 'spinel-sandbox hostd' 2>/dev/null || true
 sleep 0.25
 launch_bg sh -c 'exec /usr/local/bin/spinel-shell </dev/null >/tmp/spinel-shell.log 2>&1'
-if grep -qx 'allow_remote=true' "${HOME}/.config/spinelos/relay.conf" 2>/dev/null; then
+if grep -Eq '^(allow_remote|allow_host_remote)=true$' "${HOME}/.config/spinelos/relay.conf" 2>/dev/null; then
   launch_bg sh -c 'exec /usr/local/bin/spinel-sandbox hostd </dev/null >/tmp/spinel-sandbox-hostd.log 2>&1'
 fi
 if command -v mako >/dev/null 2>&1; then
@@ -540,16 +556,57 @@ RESTART_EOF
   fi
 }
 
+mode_flag() {
+  case "${MODE}" in
+    full) printf '%s' "--full" ;;
+    ui) printf '%s' "--ui-only" ;;
+    *) printf '%s' "--app" ;;
+  esac
+}
+
+handoff_or_apply() {
+  local stage_dir="$1"
+  local ver="$2"
+  local manifest_path="${3:-}"
+  local staged_updater="${stage_dir}/bin/spinel-update"
+
+  # Run installation with the newly unpacked updater so single-pass upgrades pick up newly added binaries and services.
+  if [[ "${SUBCMD}" != "apply-staged" && -x "${staged_updater}" ]] && grep -q -- '--apply-staged' "${staged_updater}" 2>/dev/null; then
+    local -a args=(--apply-staged "${stage_dir}" "${ver}" "$(mode_flag)" --yes)
+    [[ -n "${manifest_path}" ]] && args+=(--manifest "${manifest_path}")
+    [[ "${NO_KILL_WEBUI}" -eq 1 ]] && args+=(--no-kill-webui)
+    [[ -n "${TARGET_USER}" ]] && args+=(--target-user "${TARGET_USER}")
+    echo "==> 已切换至更新包内的最新版安装器继续执行..."
+    "${staged_updater}" "${args[@]}"
+    return $?
+  fi
+
+  apply_stage_and_restart "${stage_dir}" "${ver}" "${manifest_path}"
+}
+
 WORK_DIR="$(mktemp -d /tmp/spinel-ota-XXXXXX)"
 cleanup() {
   rm -rf "${WORK_DIR}"
 }
 trap cleanup EXIT
 
-if [[ "${SUBCMD}" != "check" && "${EUID}" -eq 0 ]]; then
+if [[ "${SUBCMD}" != "check" && "${SUBCMD}" != "apply-staged" && "${EUID}" -eq 0 ]]; then
   exec > >(tee -a /tmp/spinel-update.log) 2>&1
   chmod 644 /tmp/spinel-update.log 2>/dev/null || true
   echo "===== $(date '+%F %T') spinel-update ${SUBCMD} (${MODE}) ====="
+fi
+
+if [[ "${SUBCMD}" == "apply-staged" ]]; then
+  if [[ "${EUID}" -ne 0 ]]; then
+    echo "[ERROR] --apply-staged 需要管理员权限。" >&2
+    exit 1
+  fi
+  if [[ ! -d "${STAGE_DIR_ARG}" ]]; then
+    echo "[ERROR] 无效的暂存目录: ${STAGE_DIR_ARG}" >&2
+    exit 1
+  fi
+  apply_stage_and_restart "${STAGE_DIR_ARG}" "${STAGE_VER_ARG}" "${STAGE_MANIFEST_ARG}"
+  exit 0
 fi
 
 if [[ "${SUBCMD}" == "offline" ]]; then
@@ -558,9 +615,7 @@ if [[ "${SUBCMD}" == "offline" ]]; then
     exit 1
   fi
   if [[ "${EUID}" -ne 0 ]]; then
-    REEXEC_ARGS=(offline "${OFFLINE_BUNDLE}" "--${MODE/app/app}")
-    [[ "${MODE}" == "full" ]] && REEXEC_ARGS=(offline "${OFFLINE_BUNDLE}" "--full")
-    [[ "${MODE}" == "ui" ]] && REEXEC_ARGS=(offline "${OFFLINE_BUNDLE}" "--ui-only")
+    REEXEC_ARGS=(offline "${OFFLINE_BUNDLE}" "$(mode_flag)")
     [[ "${YES}" -eq 1 ]] && REEXEC_ARGS+=("--yes")
     [[ "${NO_KILL_WEBUI}" -eq 1 ]] && REEXEC_ARGS+=("--no-kill-webui")
     [[ -n "${EXPECTED_SHA}" ]] && REEXEC_ARGS+=("--sha256" "${EXPECTED_SHA}")
@@ -586,7 +641,7 @@ if [[ "${SUBCMD}" == "offline" ]]; then
   if [[ -f "${STAGE_DIR}/etc/spinelos/bundle-version" ]]; then
     OFFLINE_VER="$(tr -d ' \t\r\n' < "${STAGE_DIR}/etc/spinelos/bundle-version")"
   fi
-  apply_stage_and_restart "${STAGE_DIR}" "${OFFLINE_VER}" ""
+  handoff_or_apply "${STAGE_DIR}" "${OFFLINE_VER}" ""
   exit 0
 fi
 
@@ -712,9 +767,7 @@ if [[ "${UPD_AVAIL}" == "false" && "${FORCE}" -eq 0 && "${MODE}" != "full" ]]; t
 fi
 
 if [[ "${EUID}" -ne 0 ]]; then
-  REEXEC_ARGS=(upgrade "--${MODE/app/app}" "--url" "${OTA_BASE_URL}")
-  [[ "${MODE}" == "full" ]] && REEXEC_ARGS=(upgrade "--full" "--url" "${OTA_BASE_URL}")
-  [[ "${MODE}" == "ui" ]] && REEXEC_ARGS=(upgrade "--ui-only" "--url" "${OTA_BASE_URL}")
+  REEXEC_ARGS=(upgrade "$(mode_flag)" "--url" "${OTA_BASE_URL}")
   [[ "${YES}" -eq 1 ]] && REEXEC_ARGS+=("--yes")
   [[ "${FORCE}" -eq 1 ]] && REEXEC_ARGS+=("--force")
   [[ "${NO_KILL_WEBUI}" -eq 1 ]] && REEXEC_ARGS+=("--no-kill-webui")
@@ -753,4 +806,4 @@ else
 fi
 
 echo "==> [4/4] 正在应用系统组件与桌面重启..."
-apply_stage_and_restart "${STAGE_DIR}" "${LATEST_VER}" "${MANIFEST}"
+handoff_or_apply "${STAGE_DIR}" "${LATEST_VER}" "${MANIFEST}"

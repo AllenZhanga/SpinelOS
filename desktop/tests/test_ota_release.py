@@ -136,4 +136,38 @@ shutil.copyfile(Path(os.environ['FIXTURE_SERVER'])/args[-1].rsplit('/',1)[1],arg
     publish(1, '--version', '../unsafe')
     publish(88)
 
+    # Verify single-pass stage handoff delegates installation to the bundle's newer updater
+    # instead of calling the running script's stale apply_stage_and_restart().
+    stage_src = root / 'bundle-src'
+    (stage_src / 'bin').mkdir(parents=True)
+    (stage_src / 'etc/spinelos').mkdir(parents=True)
+    (stage_src / 'etc/spinelos/bundle-version').write_text('0.1.999-handoff\n')
+    handoff_record = root / 'handoff-record.txt'
+    staged_updater = stage_src / 'bin/spinel-update'
+    staged_src = (
+        source.replace('if [[ "${EUID}" -ne 0 ]]; then', 'if [[ "0" -ne 0 ]]; then')
+        .replace('apply_stage_and_restart() {\n',
+                 f'apply_stage_and_restart() {{\n  printf "%s|%s|%s|%s|%s\\n" "${{SUBCMD}}" "${{MODE}}" "$1" "$2" "${{TARGET_USER}}" > "{handoff_record}"\n  return 0\n}}\nunused_apply_orig() {{\n')
+    )
+    staged_updater.write_text(staged_src)
+    staged_updater.chmod(0o755)
+    bundle_tar = root / 'spinelos-ota-0.1.999-handoff.tar.zst'
+    subprocess.run(['tar', '--zstd', '-cf', str(bundle_tar), '-C', str(stage_src), '.'], check=True)
+    outer_updater = root / 'outer-spinel-update'
+    outer_src = (
+        source.replace('if [[ "${EUID}" -ne 0 ]]; then', 'if [[ "0" -ne 0 ]]; then')
+        .replace('apply_stage_and_restart() {\n',
+                 'apply_stage_and_restart() {\n  echo "stale outer installer ran" >&2\n  return 77\n}\nunused_outer_orig() {\n')
+    )
+    outer_updater.write_text(outer_src)
+    outer_updater.chmod(0o755)
+    handoff_res = subprocess.run(['bash', str(outer_updater), 'offline', str(bundle_tar), '--full', '--yes'],
+                                 env=env, capture_output=True, text=True, timeout=10)
+    assert handoff_res.returncode == 0, handoff_res
+    assert 'stale outer installer ran' not in handoff_res.stderr
+    assert handoff_record.exists(), 'staged updater was not invoked during handoff'
+    fields = handoff_record.read_text().strip().split('|')
+    assert fields[0] == 'apply-staged' and fields[1] == 'full' and fields[3] == '0.1.999-handoff', fields
+    assert fields[4] == 'spinel-test', fields
+
 print('PASS signed OTA ordering, downgrade refusal, missing/invalid trust rejection and non-mutating release key/provenance guards')
