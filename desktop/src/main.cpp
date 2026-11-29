@@ -208,10 +208,9 @@ WebKitWebView *create_configured_webview(AppState *state) {
 gboolean on_app_window_close_request(GtkWindow *win, gpointer user_data) {
     auto *ctx = static_cast<AppWindowSlotCtx *>(user_data);
     if (ctx && ctx->state) {
-        if ((win == ctx->state->installer_win && ctx->state->install_running.load()) ||
-            (win == ctx->state->store_win && ctx->state->store_busy.load())) {
+        if (win == ctx->state->installer_win && ctx->state->install_running.load()) {
             gtk_widget_set_visible(GTK_WIDGET(win), FALSE);
-            return TRUE;  // Keep alive while disk install / package install runs
+            return TRUE;  // Keep alive while disk installation runs
         }
     }
     return FALSE;  // Destroy window & reclaim RAM
@@ -225,6 +224,7 @@ void on_app_window_destroy(GtkWidget *, gpointer user_data) {
         }
         if (ctx->win_slot) *ctx->win_slot = nullptr;
         if (ctx->view_slot) *ctx->view_slot = nullptr;
+        store_views_changed(ctx->state);
         delete ctx;
     }
     malloc_trim(0);
@@ -822,12 +822,7 @@ int main(int argc, char **argv) {
     if (state.install_thread.joinable()) {
         state.install_thread.join();
     }
-    if (state.store_thread.joinable()) {
-        state.store_thread.join();
-    }
-    if (state.store_refresh_thread.joinable()) {
-        state.store_refresh_thread.join();
-    }
+    shutdown_store_tasks(&state);
     wait_all_async_tasks(2000);
     g_object_unref(app);
     return status;

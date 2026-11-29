@@ -18,7 +18,8 @@ struct Options {
     std::vector<std::pair<std::string, std::string>> environment;
     std::vector<std::string> unset_environment;
     std::string directory;
-    unsigned timeout_ms = 5000;
+    std::string input; // Written asynchronously, then stdin is closed. Never logged.
+    unsigned timeout_ms = 5000; // 0: protected mutation; finish at a business-defined safe boundary.
     std::size_t output_limit = 256 * 1024; // Per stream; callbacks receive bounded chunks.
     bool keep_output_tail = false; // Progress tasks keep draining rather than fail on overflow.
     bool own_process_group = false; // Also stop this task's process group on timeout/cancellation.
@@ -31,5 +32,5 @@ using Done = std::function<void(Result)>;
 // dropping a view does not cancel it. Callbacks run on the initiating context.
 bool start(const Options &options, Output output, Done done, GError **error = nullptr);
 // For worker threads/CLI only. Uses the same runner with a private context.
-Result run(const Options &options);
+Result run(const Options &options, Output output = {});
 }

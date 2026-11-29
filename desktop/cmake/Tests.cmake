@@ -66,6 +66,8 @@ configure_file(../archiso/airootfs/usr/local/bin/spinel-pkg spinel-pkg COPYONLY)
 add_executable(spinel-tests
     tests/spinel_tests.cpp
     tests/test_core.cpp
+    tests/test_store.cpp
+    src/app_store.cpp
     tests/test_steam_compat.cpp
     tests/test_background_services.cpp
     tests/test_sys.cpp
@@ -105,6 +107,7 @@ target_include_directories(spinel-tests PRIVATE
 
 target_link_libraries(spinel-tests PRIVATE
     spinel-ime-control-client
+    spinel-store-task
     PkgConfig::GTK4
     PkgConfig::GIO_UNIX
     OpenSSL::SSL
@@ -172,3 +175,8 @@ set_tests_properties(spinel_process_tasks PROPERTIES TIMEOUT 15)
 add_executable(spinel-directory-model-tests tests/directory_model_tests.cpp)
 target_link_libraries(spinel-directory-model-tests PRIVATE spinel-files-core)
 add_test(NAME spinel_directory_model COMMAND spinel-directory-model-tests)
+
+add_executable(spinel-store-task-tests tests/store_task_tests.cpp)
+target_link_libraries(spinel-store-task-tests PRIVATE spinel-store-task)
+add_test(NAME spinel_store_tasks COMMAND spinel-store-task-tests)
+set_tests_properties(spinel_store_tasks PROPERTIES TIMEOUT 15 ENVIRONMENT "G_DEBUG=fatal-warnings")

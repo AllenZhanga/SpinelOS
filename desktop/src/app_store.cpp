@@ -1,31 +1,36 @@
 #include "app_store.hpp"
 #include "common.hpp"
+#include "process_task.hpp"
+#include "store_task.hpp"
 #include "desktop_apps.hpp"
 #include "steam_library.hpp"
 #include "system_control.hpp"
 
 #include <pwd.h>
-#include <signal.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #include <array>
 #include <cctype>
-#include <cerrno>
-#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
-#include <mutex>
 #include <sstream>
-#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
+
+struct StoreSession {
+    AppState *owner = nullptr; // Main-context access only; cleared before AppState teardown.
+    std::shared_ptr<spinel::store::Task> operation;
+    GCancellable *refresh_cancel = g_cancellable_new();
+    bool refreshing = false, refresh_again = false;
+    std::string catalog;
+    ~StoreSession() { g_object_unref(refresh_cancel); }
+};
 
 namespace {
 
@@ -136,6 +141,13 @@ constexpr StoreAppEntry kCatalog[] = {
      "轻量开源、无广告的 BT 与磁力高速下载器", "qbittorrent", "Pacman 原生", "", false},
 };
 
+bool store_query(const std::vector<std::string> &args, std::string &out, int &rc, GCancellable *cancel = nullptr) {
+    spinel::process::Options options; options.argv = args; options.cancel = cancel;
+    options.output_limit = 4 * 1024 * 1024; options.own_process_group = true;
+    auto result = spinel::process::run(options); out = std::move(result.out); rc = result.exit_code;
+    return result.outcome == spinel::process::Outcome::Success || result.outcome == spinel::process::Outcome::Failed;
+}
+
 bool is_valid_pacman_pkg(const std::string &pkg) {
     if (pkg.empty() || pkg.size() > 64) return false;
     for (char ch : pkg) {
@@ -154,12 +166,13 @@ bool is_valid_flatpak_id(const std::string &id) {
     return true;
 }
 
-std::unordered_set<std::string> load_installed_pacman_pkgs() {
+std::unordered_set<std::string> load_installed_pacman_pkgs(GCancellable *cancel = nullptr) {
     std::unordered_set<std::string> pkgs;
     std::error_code ec;
     const fs::path db_dir("/var/lib/pacman/local");
     if (fs::is_directory(db_dir, ec)) {
         for (const auto &entry : fs::directory_iterator(db_dir, fs::directory_options::skip_permission_denied, ec)) {
+            if (cancel && g_cancellable_is_cancelled(cancel)) return pkgs;
             if (!entry.is_directory(ec)) continue;
             std::string dir_name = entry.path().filename().string();
             // pacman local entries are "<pkgname>-<pkgver>-<pkgrel>"
@@ -173,7 +186,7 @@ std::unordered_set<std::string> load_installed_pacman_pkgs() {
     }
     std::string out;
     int rc = 1;
-    if (run_argv_capture({"pacman", "-Qq"}, out, rc) && rc == 0) {
+    if (store_query({"pacman", "-Qq"}, out, rc, cancel) && rc == 0) {
         for (const auto &line : split_lines(out)) {
             std::string t = trim_copy(line);
             if (!t.empty()) pkgs.insert(std::move(t));
@@ -187,7 +200,7 @@ bool is_pacman_pkg_installed(const std::string &pkg, const std::unordered_set<st
     if (pkg_set) return pkg_set->count(pkg) > 0;
     std::string out;
     int rc = 1;
-    return run_argv_capture({"pacman", "-Qq", pkg}, out, rc) && rc == 0;
+    return store_query({"pacman", "-Qq", pkg}, out, rc) && rc == 0;
 }
 
 bool is_native_app_installed(const std::string &app_id, const std::unordered_set<std::string> *pkg_set = nullptr) {
@@ -286,14 +299,14 @@ std::string current_username_safe() {
     return {};
 }
 
-bool is_store_service_active(const std::string &service_unit) {
+bool is_store_service_active(const std::string &service_unit, GCancellable *cancel = nullptr) {
     if (!is_valid_store_service_unit(service_unit)) return false;
     std::string out;
     int rc = 1;
     if (is_user_systemd_service_unit(service_unit)) {
-        return run_argv_capture({"systemctl", "--user", "is-active", "--quiet", "spinel-vllm.service"}, out, rc) && rc == 0;
+        return store_query({"systemctl", "--user", "is-active", "--quiet", "spinel-vllm.service"}, out, rc, cancel) && rc == 0;
     }
-    return run_argv_capture({"systemctl", "is-active", "--quiet", service_unit + ".service"}, out, rc) && rc == 0;
+    return store_query({"systemctl", "is-active", "--quiet", service_unit + ".service"}, out, rc, cancel) && rc == 0;
 }
 
 fs::path webapp_desktop_path(const std::string &app_id) {
@@ -322,7 +335,7 @@ bool write_webapp_desktop_file(const StoreAppEntry &entry) {
     ofs.close();
     std::string out;
     int rc = 0;
-    run_argv_capture({"update-desktop-database", path.parent_path().string()}, out, rc);
+    store_query({"update-desktop-database", path.parent_path().string()}, out, rc);
     return true;
 }
 
@@ -332,7 +345,7 @@ bool remove_webapp_desktop_file(const std::string &app_id) {
     fs::remove(path, ec);
     std::string out;
     int rc = 0;
-    run_argv_capture({"update-desktop-database", path.parent_path().string()}, out, rc);
+    store_query({"update-desktop-database", path.parent_path().string()}, out, rc);
     return true;
 }
 
@@ -383,94 +396,53 @@ bool has_flatpak_cli() {
     return has_executable("flatpak");
 }
 
-bool check_sudo_nopasswd() {
+bool check_sudo_nopasswd(GCancellable *cancel = nullptr) {
     std::string out;
     int rc = 1;
-    return run_argv_capture({"sudo", "-n", "true"}, out, rc) && rc == 0;
+    return store_query({"sudo", "-n", "true"}, out, rc, cancel) && rc == 0;
 }
 
-enum class StoreIdleKind { Line, Progress, Done };
-
-struct StoreIdleMsg {
-    AppState *state;
-    StoreIdleKind kind = StoreIdleKind::Line;
-    std::string line;
-    int exit_code = 0;
-    std::string target_id;
-    std::string action;
-};
-
+using StoreTask = spinel::store::Task;
 void eval_store_and_settings_views(AppState *state, const std::string &js) {
-    if (!state) return;
+    if (!state || state->shutting_down.load()) return;
     if (state->store_view) eval_js(state->store_view, js);
     if (state->settings_view) eval_js(state->settings_view, js);
 }
-
-gboolean on_store_idle(gpointer data) {
-    std::unique_ptr<StoreIdleMsg> msg(static_cast<StoreIdleMsg *>(data));
-    if (msg->state->shutting_down.load()) return G_SOURCE_REMOVE;
-
-    if (msg->kind == StoreIdleKind::Done) {
-        msg->state->store_busy.store(false);
-        push_desktop_apps(msg->state);
-        push_store_catalog(msg->state);
-
-        if (msg->state->store_view || msg->state->settings_view) {
-            std::ostringstream js;
-            js << "window.__spinelStoreDone && window.__spinelStoreDone("
-               << (msg->exit_code == 0 ? "true" : "false") << ",\""
-               << json_escape(msg->target_id) << "\",\""
-               << json_escape(msg->action) << "\");";
-            eval_store_and_settings_views(msg->state, js.str());
-        }
-        return G_SOURCE_REMOVE;
-    }
-
-    if (msg->kind == StoreIdleKind::Progress) {
-        if (msg->state->store_view || msg->state->settings_view) {
-            std::ostringstream js;
-            js << "window.__spinelStoreProgress && window.__spinelStoreProgress("
-               << msg->exit_code << ",\"" << json_escape(msg->line) << "\");";
-            eval_store_and_settings_views(msg->state, js.str());
-        }
-        return G_SOURCE_REMOVE;
-    }
-
-    if (msg->state->store_view || msg->state->settings_view) {
-        std::ostringstream js;
-        js << "window.__spinelStoreLog && window.__spinelStoreLog(\""
-           << json_escape(msg->line) << "\");";
-        eval_store_and_settings_views(msg->state, js.str());
-    }
-    return G_SOURCE_REMOVE;
-}
-
 void emit_store_line(AppState *state, const std::string &line) {
-    if (!state || state->shutting_down.load()) return;
-    g_idle_add(on_store_idle, new StoreIdleMsg{state, StoreIdleKind::Line, line, 0, "", ""});
+    eval_store_and_settings_views(state, "window.__spinelStoreLog?.(\"" + json_escape(line) + "\");");
+}
+void emit_store_done(AppState *state, int code, const std::string &id, const std::string &action) {
+    eval_store_and_settings_views(state, "window.__spinelStoreDone?.(" + std::string(code == 0 ? "true" : "false") +
+        ",\"" + json_escape(id) + "\",\"" + json_escape(action) + "\");");
+}
+void emit_store_line(StoreTask *task, const std::string &line) { task->log(line); }
+void emit_store_progress(StoreTask *task, int percent, const std::string &label) { task->progress(percent, label); }
+void emit_store_done(StoreTask *task, int code, const std::string &, const std::string &action) { task->result(code, action); }
+void render_store_task(AppState *state, const spinel::store::Snapshot &task) {
+    std::ostringstream js;
+    js << "window.__spinelStoreTask?.({\"busy\":" << (task.busy ? "true" : "false")
+       << ",\"cancel_requested\":" << (task.cancel_requested ? "true" : "false")
+       << ",\"protected_step\":" << (task.protected_step ? "true" : "false")
+       << ",\"percent\":" << task.percent << ",\"exit_code\":" << task.exit_code
+       << ",\"id\":\"" << json_escape(task.id) << "\",\"action\":\"" << json_escape(task.action)
+       << "\",\"label\":\"" << json_escape(task.label) << "\",\"log\":\"" << json_escape(task.log) << "\"});";
+    eval_store_and_settings_views(state, js.str());
 }
 
-void emit_store_progress(AppState *state, int pct, const std::string &label) {
-    if (!state || state->shutting_down.load()) return;
-    g_idle_add(on_store_idle, new StoreIdleMsg{state, StoreIdleKind::Progress, label, pct, "", ""});
-}
-
-void emit_store_done(AppState *state, int exit_code, const std::string &target_id, const std::string &action) {
-    if (!state || state->shutting_down.load()) return;
-    g_idle_add(on_store_idle, new StoreIdleMsg{state, StoreIdleKind::Done, "", exit_code, target_id, action});
-}
+int run_streaming_command(StoreTask *, const std::vector<std::string> &, const std::string &,
+    const std::vector<std::pair<std::string, std::string>> &);
 
 bool has_installed_flatpak_apps() {
     if (!has_flatpak_cli()) return false;
     std::string out;
     int rc = 1;
-    if (!run_argv_capture({"flatpak", "list", "--app", "--columns=application"}, out, rc) || rc != 0) {
+    if (!store_query({"flatpak", "list", "--app", "--columns=application"}, out, rc) || rc != 0) {
         return false;
     }
     return !trim_copy(out).empty();
 }
 
-void ensure_flathub_china_mirror(AppState *state,
+void ensure_flathub_china_mirror(StoreTask *state,
                                  const std::vector<std::string> *base_sudo,
                                  const std::string &pwd_in) {
     if (!has_flatpak_cli()) return;
@@ -478,27 +450,23 @@ void ensure_flathub_china_mirror(AppState *state,
     std::string remotes_out;
     int rc = 1;
     bool changed = false;
-    if (run_argv_capture({"flatpak", "remotes", "--user", "--columns=name,url"}, remotes_out, rc) && rc == 0) {
+    if (store_query({"flatpak", "remotes", "--user", "--columns=name,url"}, remotes_out, rc) && rc == 0) {
         if (remotes_out.find("flathub") != std::string::npos &&
             remotes_out.find(kSjtuFlathubUrl) == std::string::npos) {
-            std::string mod_out;
-            int mod_rc = 1;
-            if (run_argv_capture({"flatpak", "remote-modify", "--user", "flathub",
-                                  std::string("--url=") + kSjtuFlathubUrl}, mod_out, mod_rc) && mod_rc == 0) {
+            if (run_streaming_command(state, {"flatpak", "remote-modify", "--user", "flathub",
+                                  std::string("--url=") + kSjtuFlathubUrl}, "", {}) == 0) {
                 changed = true;
             }
         }
     }
     remotes_out.clear();
-    if (base_sudo && run_argv_capture({"flatpak", "remotes", "--system", "--columns=name,url"}, remotes_out, rc) && rc == 0) {
+    if (base_sudo && store_query({"flatpak", "remotes", "--system", "--columns=name,url"}, remotes_out, rc) && rc == 0) {
         if (remotes_out.find("flathub") != std::string::npos &&
             remotes_out.find(kSjtuFlathubUrl) == std::string::npos) {
             std::vector<std::string> cmd = *base_sudo;
             cmd.insert(cmd.end(), {"flatpak", "remote-modify", "--system", "flathub",
                                    std::string("--url=") + kSjtuFlathubUrl});
-            std::string mod_out;
-            int mod_rc = 1;
-            if (run_argv_stdin_capture(cmd, pwd_in, mod_out, mod_rc) && mod_rc == 0) {
+            if (run_streaming_command(state, cmd, pwd_in, {}) == 0) {
                 changed = true;
             }
         }
@@ -549,7 +517,7 @@ bool extract_percent_hint(const std::string &line, int &pct_out) {
     return false;
 }
 
-void dispatch_stream_segment(AppState *state, const std::string &raw, bool from_cr) {
+void dispatch_stream_segment(StoreTask *state, const std::string &raw, bool from_cr) {
     std::string line = trim_copy(raw);
     if (line.empty()) return;
 
@@ -576,105 +544,29 @@ void dispatch_stream_segment(AppState *state, const std::string &raw, bool from_
     emit_store_line(state, line);
 }
 
-int run_streaming_command(AppState *state,
-                          const std::vector<std::string> &args,
+int run_streaming_command(StoreTask *state, const std::vector<std::string> &args,
                           const std::string &stdin_data = "",
-                          const std::vector<std::pair<std::string, std::string>> &env_overrides = {}) {
-    if (args.empty()) return 1;
-    if (state && state->store_cancel_requested.load()) return 130;
-
-    int stdin_pipe[2]{-1, -1};
-    int stdout_pipe[2]{-1, -1};
-    if (pipe(stdin_pipe) != 0 || pipe(stdout_pipe) != 0) {
-        if (stdin_pipe[0] >= 0) { close(stdin_pipe[0]); close(stdin_pipe[1]); }
-        if (stdout_pipe[0] >= 0) { close(stdout_pipe[0]); close(stdout_pipe[1]); }
-        return 1;
-    }
-
-    pid_t pid = fork();
-    if (pid < 0) {
-        close(stdin_pipe[0]); close(stdin_pipe[1]);
-        close(stdout_pipe[0]); close(stdout_pipe[1]);
-        return 1;
-    }
-
-    if (pid == 0) {
-        setpgid(0, 0);
-        dup2(stdin_pipe[0], STDIN_FILENO);
-        dup2(stdout_pipe[1], STDOUT_FILENO);
-        dup2(stdout_pipe[1], STDERR_FILENO);
-        close(stdin_pipe[0]);
-        close(stdin_pipe[1]);
-        close(stdout_pipe[0]);
-        close(stdout_pipe[1]);
-
-        for (const auto &[k, v] : env_overrides) {
-            setenv(k.c_str(), v.c_str(), 1);
+                          const std::vector<std::pair<std::string, std::string>> &environment = {}) {
+    spinel::process::Options options; options.argv = args; options.environment = environment;
+    options.input = stdin_data.empty() ? "" : stdin_data + "\n"; options.keep_output_tail = true;
+    std::array<std::string, 2> pending;
+    const auto flush = [&](std::string line, bool cr) {
+        if (!stdin_data.empty()) for (size_t at = 0; (at = line.find(stdin_data, at)) != std::string::npos; at += 3)
+            line.replace(at, stdin_data.size(), "***");
+        dispatch_stream_segment(state, line, cr);
+    };
+    auto result = state->command(std::move(options), [&](bool err, const std::string &chunk) {
+        auto &buffer = pending[err ? 1 : 0];
+        for (char ch : chunk) {
+            if (ch == '\r' || ch == '\n') { flush(std::move(buffer), ch == '\r'); buffer.clear(); }
+            else { buffer += ch; if (buffer.size() >= 8192) { flush(std::move(buffer), false); buffer.clear(); } }
         }
-
-        std::vector<char *> argv;
-        argv.reserve(args.size() + 1);
-        for (const auto &a : args) argv.push_back(const_cast<char *>(a.c_str()));
-        argv.push_back(nullptr);
-        execvp(args[0].c_str(), argv.data());
-        _exit(127);
-    }
-
-    setpgid(pid, pid);
-    if (state) {
-        state->store_child_pgid.store(pid);
-        if (state->store_cancel_requested.load()) {
-            kill(-pid, SIGTERM);
-        }
-    }
-
-    close(stdin_pipe[0]);
-    close(stdout_pipe[1]);
-
-    if (!stdin_data.empty()) {
-        std::string payload = stdin_data + "\n";
-        size_t written = 0;
-        while (written < payload.size()) {
-            ssize_t n = write(stdin_pipe[1], payload.data() + written, payload.size() - written);
-            if (n <= 0) break;
-            written += static_cast<size_t>(n);
-        }
-    }
-    close(stdin_pipe[1]);
-
-    std::string pending;
-    std::array<char, 1024> buf{};
-    while (true) {
-        ssize_t n = read(stdout_pipe[0], buf.data(), buf.size());
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            break;
-        }
-        if (n == 0) break;
-        for (ssize_t i = 0; i < n; ++i) {
-            char c = buf[static_cast<size_t>(i)];
-            if (c == '\r' || c == '\n') {
-                dispatch_stream_segment(state, pending, c == '\r');
-                pending.clear();
-            } else {
-                pending.push_back(c);
-            }
-        }
-    }
-    if (!pending.empty()) {
-        dispatch_stream_segment(state, pending, false);
-    }
-    close(stdout_pipe[0]);
-
-    int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    if (state) {
-        pid_t expected = pid;
-        state->store_child_pgid.compare_exchange_strong(expected, -1);
-    }
-    if (WIFEXITED(status)) return WEXITSTATUS(status);
-    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
-    return 1;
+    });
+    for (const auto &line : pending) if (!line.empty()) flush(line, false);
+    if (result.outcome == spinel::process::Outcome::Cancelled) return 130;
+    if (result.outcome == spinel::process::Outcome::SpawnFailed || result.outcome == spinel::process::Outcome::IoError)
+        state->log("[ERROR] " + result.message);
+    return result.ok() ? 0 : result.exit_code >= 0 ? result.exit_code : result.signal ? 128 + result.signal : 1;
 }
 
 const StoreAppEntry *find_catalog_entry(const std::string &id) {
@@ -684,20 +576,7 @@ const StoreAppEntry *find_catalog_entry(const std::string &id) {
     return nullptr;
 }
 
-struct StoreMetaCache {
-    std::mutex mu;
-    bool initialized = false;
-    bool sudo_nopass = false;
-    GpuDriverUpdateInfo gi;
-    std::unordered_map<std::string, bool> svc_active;
-};
-
-StoreMetaCache &store_meta_cache() {
-    static StoreMetaCache cache;
-    return cache;
-}
-
-std::string build_store_catalog_js(AppState *state,
+std::string build_store_catalog_js(bool busy,
                                    bool flatpak_ok,
                                    bool sudo_nopass,
                                    const GpuDriverUpdateInfo &gi,
@@ -707,7 +586,7 @@ std::string build_store_catalog_js(AppState *state,
     js << "window.__spinelStoreData && window.__spinelStoreData({"
        << "\"flatpak_ready\":" << (flatpak_ok ? "true" : "false") << ","
        << "\"sudo_nopass\":" << (sudo_nopass ? "true" : "false") << ","
-       << "\"busy\":" << (state && state->store_busy.load() ? "true" : "false") << ","
+       << "\"busy\":" << (busy ? "true" : "false") << ","
        << "\"driver_summary\":\"" << json_escape(gi.driver_summary) << "\","
        << "\"kernel_summary\":\"" << json_escape(gi.kernel_running) << "\","
        << "\"reboot_required\":" << (gi.reboot_required ? "true" : "false") << ","
@@ -761,86 +640,85 @@ std::string build_store_catalog_js(AppState *state,
     return js.str();
 }
 
-struct StoreCatalogPushMsg {
-    AppState *state;
-    std::string js;
-};
-
-gboolean on_store_catalog_idle(gpointer data) {
-    std::unique_ptr<StoreCatalogPushMsg> msg(static_cast<StoreCatalogPushMsg *>(data));
-    if (!msg->state || msg->state->shutting_down.load()) return G_SOURCE_REMOVE;
-    eval_store_and_settings_views(msg->state, msg->js);
-    return G_SOURCE_REMOVE;
-}
-
 }  // namespace
 
+namespace {
+std::shared_ptr<StoreSession> store_session(AppState *state) {
+    if (!state->store) { state->store = std::make_shared<StoreSession>(); state->store->owner = state; }
+    return state->store;
+}
+std::string current_catalog(StoreSession &session) {
+    auto js = session.catalog;
+    const auto at = js.find("\"busy\":");
+    if (at != std::string::npos) {
+        const auto end = js.find(',', at);
+        js.replace(at, end - at, std::string("\"busy\":") +
+            (session.operation && session.operation->busy() ? "true" : "false"));
+    }
+    return js;
+}
+}
+bool store_is_busy(const AppState *state) { return state && state->store && state->store->operation && state->store->operation->busy(); }
+std::optional<spinel::store::Snapshot> store_task_snapshot(const AppState *state) {
+    if (!state || !state->store || !state->store->operation) return {};
+    return state->store->operation->snapshot();
+}
+void store_views_changed(AppState *state) {
+    if (state && state->store && !state->store_view && !state->settings_view)
+        g_cancellable_cancel(state->store->refresh_cancel);
+}
+void shutdown_store_tasks(AppState *state) {
+    if (!state || !state->store) return;
+    auto session = state->store; session->owner = nullptr;
+    g_cancellable_cancel(session->refresh_cancel);
+    if (session->operation) { session->operation->detach(); session->operation->request_cancel(); }
+    while (session->refreshing || (session->operation && session->operation->busy())) {
+        while (g_main_context_iteration(nullptr, FALSE)) {} g_usleep(1000);
+    }
+    state->store.reset();
+}
 void push_store_catalog(AppState *state) {
-    if (!state || (!state->store_view && !state->settings_view)) return;
-
-    // 1. Immediate fast snapshot (<10ms): single /var/lib/pacman/local scan + cached metadata
-    const bool flatpak_ok = has_flatpak_cli();
-    const auto installed_pkgs = load_installed_pacman_pkgs();
-    GpuDriverUpdateInfo cached_gi;
-    bool cached_sudo = false;
-    std::unordered_map<std::string, bool> cached_svcs;
-    {
-        std::lock_guard<std::mutex> lock(store_meta_cache().mu);
-        if (store_meta_cache().initialized) {
-            cached_gi = store_meta_cache().gi;
-            cached_sudo = store_meta_cache().sudo_nopass;
-            cached_svcs = store_meta_cache().svc_active;
-        } else {
-            cached_gi.driver_summary = "驱动检测中...";
-            cached_gi.updates_total = -1;
-        }
-    }
-    eval_store_and_settings_views(
-        state,
-        build_store_catalog_js(state, flatpak_ok, cached_sudo, cached_gi, installed_pkgs, cached_svcs));
-
-    // 2. Refresh heavy metadata (pacman -Qu, sudo -n, systemctl) asynchronously without blocking UI
-    if (state->shutting_down.load() || state->store_refresh_running.exchange(true)) {
-        return;
-    }
-    if (state->store_refresh_thread.joinable()) {
-        state->store_refresh_thread.join();
-    }
-    state->store_refresh_thread = std::thread([state]() {
-        const bool fp_ok = has_flatpak_cli();
-        const auto pkgs = load_installed_pacman_pkgs();
-        const bool sudo_np = check_sudo_nopasswd();
-        GpuDriverUpdateInfo gi = collect_gpu_driver_update_info();
-        std::unordered_map<std::string, bool> svc_map;
-        for (const auto &app : kCatalog) {
-            if (!app.service_unit || app.service_unit[0] == '\0') continue;
-            if (svc_map.count(app.service_unit)) continue;
-            bool installed = false;
-            std::string bkend(app.backend);
-            if (bkend == "flatpak") installed = is_flatpak_app_installed(app.pkg);
-            else if (bkend == "native") installed = is_native_app_installed(app.id, &pkgs);
-            else if (bkend != "link") installed = is_pacman_pkg_installed(app.pkg, &pkgs);
-            if (installed) {
-                svc_map[app.service_unit] = is_store_service_active(app.service_unit);
+    if (!state || state->shutting_down.load() || (!state->store_view && !state->settings_view)) return;
+    auto session = store_session(state);
+    if (!session->catalog.empty()) eval_store_and_settings_views(state, current_catalog(*session));
+    if (session->operation) render_store_task(state, session->operation->snapshot());
+    if (session->refreshing) { session->refresh_again = true; return; }
+    session->refreshing = true; g_cancellable_reset(session->refresh_cancel);
+    auto *owner = new std::shared_ptr<StoreSession>(session);
+    g_autoptr(GTask) task = g_task_new(nullptr, session->refresh_cancel, +[](GObject *, GAsyncResult *result, gpointer data) {
+        std::unique_ptr<std::shared_ptr<StoreSession>> owner(static_cast<std::shared_ptr<StoreSession> *>(data)); auto session = *owner;
+        g_autoptr(GError) error = nullptr;
+        std::unique_ptr<std::string> js(static_cast<std::string *>(g_task_propagate_pointer(G_TASK(result), &error)));
+        session->refreshing = false;
+        auto *state = session->owner;
+        if (!state || state->shutting_down.load()) return;
+        if (js) { session->catalog = std::move(*js); eval_store_and_settings_views(state, current_catalog(*session)); }
+        else if (error && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+            eval_store_and_settings_views(state, "window.__spinelStoreFeedback?.(false,\"读取应用状态失败，请重新打开商店重试。\");");
+        if (session->operation) render_store_task(state, session->operation->snapshot());
+        if (std::exchange(session->refresh_again, false)) push_store_catalog(state);
+    }, owner);
+    g_task_run_in_thread(task, +[](GTask *task, gpointer, gpointer, GCancellable *cancel) {
+        try {
+            const bool fp_ok = has_flatpak_cli();
+            const auto pkgs = load_installed_pacman_pkgs(cancel);
+            const bool sudo_np = check_sudo_nopasswd(cancel);
+            auto gi = collect_gpu_driver_update_info(cancel);
+            std::unordered_map<std::string, bool> services;
+            for (const auto &app : kCatalog) {
+                if (g_cancellable_is_cancelled(cancel)) break;
+                if (app.service_unit && *app.service_unit && !services.contains(app.service_unit))
+                    services[app.service_unit] = is_store_service_active(app.service_unit, cancel);
             }
-        }
-        {
-            std::lock_guard<std::mutex> lock(store_meta_cache().mu);
-            store_meta_cache().initialized = true;
-            store_meta_cache().sudo_nopass = sudo_np;
-            store_meta_cache().gi = gi;
-            store_meta_cache().svc_active = svc_map;
-        }
-        if (!state->shutting_down.load()) {
-            std::string js = build_store_catalog_js(state, fp_ok, sudo_np, gi, pkgs, svc_map);
-            g_idle_add(on_store_catalog_idle, new StoreCatalogPushMsg{state, std::move(js)});
-        }
-        state->store_refresh_running.store(false);
+            g_task_return_pointer(task, new std::string(build_store_catalog_js(false, fp_ok, sudo_np, gi, pkgs, services)),
+                +[](gpointer data) { delete static_cast<std::string *>(data); });
+        } catch (const std::exception &error) { g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "%s", error.what()); }
+        catch (...) { g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "Store refresh failed"); }
     });
 }
 
 void start_store_action(AppState *state, const std::string &action, const std::string &payload) {
-    if (!state || state->store_busy.load()) return;
+    if (!state || state->shutting_down.load() || store_is_busy(state)) return;
 
     std::string app_id;
     std::string backend;
@@ -915,15 +793,12 @@ void start_store_action(AppState *state, const std::string &action, const std::s
         }
     }
 
-    if (state->store_thread.joinable()) {
-        state->store_thread.join();
-    }
-    state->store_cancel_requested.store(false);
-    state->store_child_pgid.store(-1);
-    state->store_busy.store(true);
-
-    state->store_thread = std::thread([state, action, app_id, backend, pkg, password,
-                                       is_sys_maint, is_svc_op, is_webapp_op, svc_unit, catalog_entry]() {
+    auto session = store_session(state);
+    auto operation = std::make_shared<StoreTask>(app_id, action); session->operation = operation;
+    operation->start(g_application_get_default(), [action, app_id, backend, pkg, password,
+            is_sys_maint, is_svc_op, is_webapp_op, svc_unit, catalog_entry](StoreTask &job) {
+        auto *state = &job;
+        if (job.cancelled()) { job.result(130, "cancel"); return; }
         int rc = 1;
         auto proxy_envs = build_proxy_env_pairs();
         auto make_sudo_cmd = [](bool nopass) {
@@ -1009,7 +884,7 @@ void start_store_action(AppState *state, const std::string &action, const std::s
                 cmd.insert(cmd.end(), {"pacman", "-Syu", "--noconfirm"});
                 emit_store_line(state, "==> 正在全面更新 Spinel OS 系统软件包...");
                 rc = run_streaming_command(state, cmd, pwd_in);
-                if (rc == 0 && !state->store_cancel_requested.load() && has_flatpak_cli()) {
+                if (rc == 0 && !state->cancelled() && has_flatpak_cli()) {
                     if (!has_installed_flatpak_apps()) {
                         emit_store_line(state, "==> 未安装 Flatpak 应用，已跳过 Flatpak 同步。");
                     } else {
@@ -1058,7 +933,7 @@ void start_store_action(AppState *state, const std::string &action, const std::s
                                                : "==> 正在执行 Spinel OS 组件与桌面在线升级...");
                     rc = run_streaming_command(state, cmd, pwd_in);
                 }
-                if (rc == 0 && !state->store_cancel_requested.load()) {
+                if (rc == 0 && !state->cancelled()) {
                     emit_store_line(state, "==> Spinel OS 升级完成！桌面外壳已热更新；若包含内核/引导改动可点击上方重启系统。");
                 }
             } else if (action == "mirror-test") {
@@ -1073,7 +948,7 @@ void start_store_action(AppState *state, const std::string &action, const std::s
                     });
                     emit_store_line(state, "==> 正在测速中国区 HTTPS 镜像站（约需 10~20 秒）...");
                     rc = run_streaming_command(state, cmd, pwd_in);
-                    if (rc == 0 && !state->store_cancel_requested.load()) {
+                    if (rc == 0 && !state->cancelled()) {
                         std::vector<std::string> sync_cmd = base_sudo;
                         sync_cmd.insert(sync_cmd.end(), {"pacman", "-Syy", "--noconfirm"});
                         emit_store_line(state, "==> 测速完成，正在刷新软件包索引...");
@@ -1088,7 +963,7 @@ void start_store_action(AppState *state, const std::string &action, const std::s
                 cmd1.insert(cmd1.end(), {"pacman", "-Sy", "--noconfirm", "archlinux-keyring"});
                 emit_store_line(state, "==> 正在更新系统签名密钥环...");
                 rc = run_streaming_command(state, cmd1, pwd_in);
-                if (rc == 0 && !state->store_cancel_requested.load()) {
+                if (rc == 0 && !state->cancelled()) {
                     std::vector<std::string> cmd2 = base_sudo;
                     cmd2.insert(cmd2.end(), {"pacman-key", "--populate", "archlinux"});
                     emit_store_line(state, "==> 正在重新校验并信任密钥环...");
@@ -1111,7 +986,7 @@ void start_store_action(AppState *state, const std::string &action, const std::s
                 if (rc == 0 && proxy_envs.empty()) {
                     ensure_flathub_china_mirror(state, nullptr, "");
                 }
-                if (rc == 0 && !state->store_cancel_requested.load()) {
+                if (rc == 0 && !state->cancelled()) {
                     emit_store_line(state, "==> 正在从 Flathub 安装 " + pkg + " ...");
                     rc = run_streaming_command(state, {
                         "flatpak", "install", "--user", "-y", "--noninteractive", "flathub", pkg
@@ -1633,9 +1508,7 @@ void start_store_action(AppState *state, const std::string &action, const std::s
                     });
                 } else {
                     emit_store_line(state, "==> 正在停止并卸载 vLLM 独立环境 ...");
-                    std::string out_u;
-                    int rc_u = 0;
-                    run_argv_capture({"systemctl", "--user", "disable", "--now", "spinel-vllm.service"}, out_u, rc_u);
+                    run_streaming_command(state, {"systemctl", "--user", "disable", "--now", "spinel-vllm.service"});
                     cmd.insert(cmd.end(), {
                         "sh", "-c",
                         "rm -rf /opt/spinelos-vllm /usr/bin/spinel-vllm-serve; "
@@ -1679,41 +1552,28 @@ void start_store_action(AppState *state, const std::string &action, const std::s
 
         }
 
-        if (state->store_cancel_requested.load()) {
-            emit_store_line(state, "[已终止] 用户已取消当前操作。");
+        if (state->cancelled()) {
+            emit_store_line(state, "[已停止] 已取消后续步骤，已经完成的安装内容保留；软件状态将重新读取。");
             emit_store_done(state, 130, app_id, "cancel");
             return;
         }
         emit_store_done(state, rc, app_id, action);
+    }, [session](const spinel::store::Snapshot &snapshot) {
+        auto *owner = session->owner;
+        if (!owner || owner->shutting_down.load()) return;
+        render_store_task(owner, snapshot);
+        if (!snapshot.busy) {
+            push_desktop_apps(owner);
+            emit_store_done(owner, snapshot.exit_code, snapshot.id, snapshot.action);
+            push_store_catalog(owner);
+        }
     });
 }
 
 void cancel_store_action(AppState *state) {
-    if (!state || !state->store_busy.load()) return;
-    state->store_cancel_requested.store(true);
-    pid_t pgid = state->store_child_pgid.load();
-    if (pgid <= 1) {
-        emit_store_line(state, "[已取消] 已请求中止当前任务。");
-        return;
-    }
-
-    emit_store_line(state, "[已取消] 正在终止下载/安装进程...");
-    if (kill(-pgid, SIGTERM) != 0 && errno == EPERM && check_sudo_nopasswd()) {
-        std::string out;
-        int rc = 1;
-        run_argv_capture({"sudo", "-n", "kill", "-TERM", "--", "-" + std::to_string(pgid)}, out, rc);
-    }
-
-    std::thread([state, pgid]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(700));
-        if (!state->shutting_down.load() && state->store_child_pgid.load() == pgid) {
-            if (kill(-pgid, SIGKILL) != 0 && errno == EPERM && check_sudo_nopasswd()) {
-                std::string out;
-                int rc = 1;
-                run_argv_capture({"sudo", "-n", "kill", "-KILL", "--", "-" + std::to_string(pgid)}, out, rc);
-            }
-        }
-    }).detach();
+    if (!store_is_busy(state)) return;
+    state->store->operation->request_cancel();
+    state->store->operation->log("已请求取消；正在写入系统的步骤会先完成，随后停止后续步骤。");
 }
 
 void launch_store_app(AppState *state, const std::string &app_id) {

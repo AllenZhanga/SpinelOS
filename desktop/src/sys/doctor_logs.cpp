@@ -1,3 +1,4 @@
+#include "process_task.hpp"
 #include "system_control.hpp"
 #include "sys_internal.hpp"
 #include "ai/agent_perms.hpp"
@@ -518,7 +519,13 @@ std::string redact_sensitive_text(const std::string &raw) {
     return out;
 }
 
-GpuDriverUpdateInfo collect_gpu_driver_update_info() {
+GpuDriverUpdateInfo collect_gpu_driver_update_info(GCancellable *cancel) {
+    const auto query = [cancel](const std::vector<std::string> &argv, std::string &out, int &rc) {
+        spinel::process::Options options; options.argv = argv; options.cancel = cancel;
+        options.output_limit = 4 * 1024 * 1024; options.own_process_group = true;
+        auto result = spinel::process::run(options); out = std::move(result.out); rc = result.exit_code;
+        return result.outcome == spinel::process::Outcome::Success || result.outcome == spinel::process::Outcome::Failed;
+    };
     GpuDriverUpdateInfo info;
     std::error_code ec;
     info.kernel_running = trim_copy(read_first_line("/proc/sys/kernel/osrelease", "Linux"));
@@ -530,7 +537,7 @@ GpuDriverUpdateInfo collect_gpu_driver_update_info() {
     if (has_executable("pacman")) {
         std::string q_out;
         int q_rc = 1;
-        run_argv_capture({"pacman", "-Q", "linux", "nvidia-open", "nvidia", "nvidia-utils", "mesa", "vulkan-radeon", "vulkan-intel"}, q_out, q_rc);
+        query({"pacman", "-Q", "linux", "nvidia-open", "nvidia", "nvidia-utils", "mesa", "vulkan-radeon", "vulkan-intel"}, q_out, q_rc);
         for (const auto &line : split_lines(q_out)) {
             std::istringstream iss(line);
             std::string pkg, ver;
@@ -542,7 +549,7 @@ GpuDriverUpdateInfo collect_gpu_driver_update_info() {
 
         std::string qu_out;
         int qu_rc = 1;
-        if (run_argv_capture({"pacman", "-Qu"}, qu_out, qu_rc) && qu_rc == 0) {
+        if (query({"pacman", "-Qu"}, qu_out, qu_rc) && qu_rc == 0) {
             for (const auto &line : split_lines(qu_out)) {
                 std::string t = trim_copy(line);
                 if (t.empty()) continue;

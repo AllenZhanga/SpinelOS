@@ -22,6 +22,12 @@ int main(int argc, char **argv) {
             std::printf("%d\n", child); std::fflush(stdout);
             for (;;) pause();
         }
+        if (mode == "--stdin") {
+            // Fill stdout before reading stdin: a sequential write/read runner deadlocks.
+            std::cout << std::string(256 * 1024, 'o') << std::flush;
+            std::string input((std::istreambuf_iterator<char>(std::cin)), {});
+            std::cerr << input.size(); return input == std::string(512 * 1024, 'i') ? 0 : 6;
+        }
         if (mode == "--flood") {
             const std::string block(4096, 'x');
             for (int i = 0; i < 512; ++i) { std::fputs(block.c_str(), stdout); std::fputs(block.c_str(), stderr); }
@@ -64,6 +70,16 @@ int main(int argc, char **argv) {
         CHECK(reaped == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
         if (!reaped) { kill(child, SIGKILL); waitpid(child, &status, 0); }
     }
+    options.argv[1] = "--stdin"; options.input.assign(512 * 1024, 'i');
+    options.timeout_ms = 5000; options.output_limit = 1024 * 1024;
+    size_t streamed = 0;
+    result = run(options, [&](bool err, const std::string &chunk) { if (!err) streamed += chunk.size(); });
+    CHECK(result.ok() && result.err == "524288" && streamed == 256 * 1024);
+    options.argv[1] = "--sleep"; options.timeout_ms = 50;
+    result = run(options); CHECK(result.outcome == Outcome::TimedOut);
+    options.input.clear();
+    options.argv[1] = "--success"; options.timeout_ms = 0;
+    CHECK(run(options).ok());
     options.argv = {"/spinel-private-missing-executable"};
     CHECK(run(options).outcome == Outcome::SpawnFailed);
     if (!failures) std::cout << "PASS output bounds/tails, split streams, nonzero/signal, timeout, cancel and child reaping\n";

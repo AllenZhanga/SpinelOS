@@ -108,7 +108,7 @@ struct GpuDriverUpdateInfo {
     std::vector<std::string> gpu_updates;
 };
 
-GpuDriverUpdateInfo collect_gpu_driver_update_info();
+GpuDriverUpdateInfo collect_gpu_driver_update_info(GCancellable *cancel = nullptr);
 std::vector<DoctorCheckItem> run_system_health_checks();
 std::string redact_sensitive_text(const std::string &raw);
 std::string build_redacted_diagnostic_report();

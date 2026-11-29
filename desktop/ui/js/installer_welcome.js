@@ -426,7 +426,7 @@
         const cancelBtn = document.getElementById(cid);
         if (cancelBtn) {
           cancelBtn.disabled = true;
-          cancelBtn.textContent = "正在终止...";
+          cancelBtn.textContent = "正在请求取消…";
         }
       });
       sendCommand("store:cancel");
