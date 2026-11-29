@@ -255,8 +255,18 @@ target_include_directories(spinel-file-transfer-tests PRIVATE "${CMAKE_CURRENT_S
 add_test(NAME spinel_file_transfer COMMAND spinel-file-transfer-tests)
 set_tests_properties(spinel_file_transfer PROPERTIES TIMEOUT 30)
 
+find_program(GLIB_COMPILE_RESOURCES glib-compile-resources REQUIRED)
+set(SHOT_RESOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/resources")
+set(SHOT_RESOURCE_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/screenshot-resources.c")
+file(GLOB SHOT_RESOURCE_ICONS CONFIGURE_DEPENDS "${SHOT_RESOURCE_DIR}/screenshot/*-symbolic.svg")
+add_custom_command(OUTPUT "${SHOT_RESOURCE_SOURCE}"
+    COMMAND "${GLIB_COMPILE_RESOURCES}" "${SHOT_RESOURCE_DIR}/screenshot.gresource.xml"
+        "--sourcedir=${SHOT_RESOURCE_DIR}" --generate-source "--target=${SHOT_RESOURCE_SOURCE}"
+    DEPENDS "${SHOT_RESOURCE_DIR}/screenshot.gresource.xml" "${SHOT_RESOURCE_DIR}/screenshot/LICENSE" ${SHOT_RESOURCE_ICONS}
+    VERBATIM)
 add_executable(spinel-screenshot-editor
-    src/spinel_screenshot_editor.cpp src/screenshot/document.cpp src/common.cpp src/spinel_dialog.cpp)
+    src/spinel_screenshot_editor.cpp src/screenshot/document.cpp src/common.cpp src/spinel_dialog.cpp
+    "${SHOT_RESOURCE_SOURCE}")
 target_link_libraries(spinel-screenshot-editor PRIVATE PkgConfig::GTK4 PkgConfig::PANGOCAIRO)
 target_compile_options(spinel-screenshot-editor PRIVATE -Wall -Wextra)
 add_executable(spinel-screenshot-tests tests/screenshot_tests.cpp src/screenshot/document.cpp)

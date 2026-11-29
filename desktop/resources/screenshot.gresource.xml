@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/org/spinelos/screenshot">
+    <file alias="icons/scalable/actions/spinel-shot-arrow-symbolic.svg">screenshot/arrow-up-right-symbolic.svg</file>
+    <file alias="icons/scalable/actions/spinel-shot-rectangle-symbolic.svg">screenshot/rectangle-horizontal-symbolic.svg</file>
+    <file alias="icons/scalable/actions/spinel-shot-text-symbolic.svg">screenshot/type-symbolic.svg</file>
+    <file alias="icons/scalable/actions/spinel-shot-mosaic-symbolic.svg">screenshot/grid-2x2-symbolic.svg</file>
+    <file alias="icons/scalable/actions/spinel-shot-undo-symbolic.svg">screenshot/undo-2-symbolic.svg</file>
+    <file alias="icons/scalable/actions/spinel-shot-redo-symbolic.svg">screenshot/redo-2-symbolic.svg</file>
+    <file alias="LICENSE">screenshot/LICENSE</file>
+  </gresource>
+</gresources>

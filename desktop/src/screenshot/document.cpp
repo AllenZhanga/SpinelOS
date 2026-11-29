@@ -10,8 +10,8 @@
 #include <unistd.h>
 
 namespace spinel::shot {
-Viewport Viewport::fit(int cw, int ch, int iw, int ih) {
-    const double scale = std::max(.001, std::min({1., (cw - 32.) / iw, (ch - 32.) / ih}));
+Viewport Viewport::fit(int cw, int ch, int iw, int ih, double horizontal_margin, double vertical_margin) {
+    const double scale = std::max(.001, std::min({1., (cw - 2 * horizontal_margin) / iw, (ch - 2 * vertical_margin) / ih}));
     return {scale, (cw - iw * scale) / 2., (ch - ih * scale) / 2.};
 }
 Point Viewport::image(Point canvas) const { return {(canvas.x - x) / scale, (canvas.y - y) / scale}; }

@@ -10,7 +10,8 @@ using Surface = std::unique_ptr<cairo_surface_t, SurfaceDeleter>;
 struct Point { double x = 0, y = 0; };
 struct Viewport {
     double scale = 1, x = 0, y = 0;
-    static Viewport fit(int canvas_width, int canvas_height, int image_width, int image_height);
+    static Viewport fit(int canvas_width, int canvas_height, int image_width, int image_height,
+                        double horizontal_margin = 16, double vertical_margin = 16);
     Point image(Point canvas) const;
 };
 enum class Tool { Arrow, Rectangle, Text, Mosaic };
