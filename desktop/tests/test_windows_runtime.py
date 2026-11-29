@@ -266,6 +266,33 @@ class RuntimeTests(unittest.TestCase):
             self.assertIn('"ProxyEnable"=dword:00000000', imports[-1])
             self.assertEqual(list(prefix.glob(".registry-*.reg")), [])
 
+    def test_local_upgrade_accepts_the_complete_windows_helper_payload(self):
+        payload = self.home / "upgrade-payload"
+        installed = self.home / "upgrade-root"
+        installed.mkdir()
+        names = ["spinel-ime", "spinel-ime-query", "spinel-ime-ctl", "spinel-ime-try",
+                 "spinel-ime-session", "spinel-ime-install", "start-spinel-desktop",
+                 "spinel-wine", "spinel-proton", "spinel-windows"]
+        for name in names:
+            path = payload / "usr/local/bin" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("#!/bin/sh\nexit 0\n")
+            path.chmod(0o755)
+        for name in ["LICENSE", "AUTHORS", "PROVENANCE.md", "pinyin_simp.dict.yaml"]:
+            path = payload / "usr/local/share/spinel-ime/sources/pinyin-simp" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("attribution fixture\n")
+        autostart = payload / "etc/xdg/labwc/autostart"
+        autostart.parent.mkdir(parents=True)
+        autostart.write_text("# isolated upgrade fixture\n")
+        result = subprocess.run(["bash", str(HELPER.with_name("spinel-ime-install")),
+                                 "--source", str(payload), "--root", str(installed)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ["spinel-wine", "spinel-proton", "spinel-windows"]:
+            path = installed / "usr/local/bin" / name
+            self.assertEqual(path.read_bytes(), (payload / "usr/local/bin" / name).read_bytes())
+            self.assertEqual(path.stat().st_mode & 0o777, 0o755)
+
 
 if __name__ == "__main__":
     unittest.main()
