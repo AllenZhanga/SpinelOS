@@ -1,6 +1,41 @@
 # ISO 启动、安装、升级与输入法性能验收
 
-## 当前结论（2026-11-29）
+## 最新完整镜像实测（2026-11-29）
+
+已收到宿主构建的 `out/spinelos-2026.11.29-x86_64.iso`，内置系统版本 **0.1.222-b183727**、输入法 **0.4.2**。SHA-256：`a4b17e8a65f281131463b87447eb614db9e0b83d10e377784449536dec71eb16`。从镜像提取的 squashfs SHA-512 与 ISO 自检清单一致。以下测试直接使用只读原版 ISO，启动／安装前没有替换其程序，也没有使用上一轮的外壳包装器。
+
+| 项目 | 新镜像结果 |
+| --- | --- |
+| UEFI、BIOS Live | 两者均进入桌面，输入法／监督进程运行，默认 65,125 词，XIM 关闭；外壳日志无崩溃 |
+| UEFI + ext4、BIOS + ext4 原版安装 | 两者均完成 100%；GRUB 分别安装 EFI 与 i386-pc 引导，无安装补丁 |
+| 断开光盘后的硬盘启动 | 两者根文件系统均为 `/dev/vda2`，各完成至少三次虚拟硬盘冷启动复核，账户／组正确；桌面、输入服务运行；NetworkManager active，networkd/iwd inactive，失败单元为 0 |
+| 同版本组件更新重应用 | 从新镜像提取其真实 Runtime 组成只读测试包，调用 `spinel-ime-install --source`，配置及合法个人学习 WAL 校验和不变；再重启后 page_size=5、learning=1、服务 running，无 Fcitx 残留 |
+| 权限抽查 | `/tmp` 为 1777、输入程序 755、默认词库 644；启动后日志目录实际具有运行时 ACL |
+| 已知未关闭项 | UEFI 的虚拟 DVD Live 启动存在下述光驱 loop 探测失败；BIOS Live 及两种硬盘安装后的失败单元均为 0 |
+
+同版本重应用证明当前更新事务的幂等性和数据保留，不冒充新版本发布／签名 OTA／内核或系统包升级。旧系统 0.3.0→0.4.2 的组件迁移结果保留在下一节。物理机、btrfs、分区／双系统安装、Secure Boot 尚未验收。
+
+UEFI 光驱告警已定位：`99-systemd.rules` 对 `ID_CDROM=1`、`ID_PART_GPT_AUTO_ROOT_DISK_NEEDS_LOOP=1` 的光驱启动 `systemd-loop@.service`；该 ISO 的混合光盘上 `systemd-dissect` 返回 `No suitable partitions found`。此项未通过屏蔽单元或清空失败状态伪装解决；它没有阻止本轮 Live 桌面／安装，断开 DVD 后的硬盘启动没有该失败。原始证据为 `new-uefi-loop.log`、`new-loop-rules.log`。
+
+日志中的 `Unrecognised xattr prefix system.posix_acl_*` 与上下文上传体积无关，表示压缩工具不识别相关 POSIX ACL 属性。未使用 `-no-xattrs` 消除提示；上表只陈述实际检查的权限及运行时 ACL，不承诺所有源 ACL 均被保留。
+
+新 ISO 安装后的实际输入程序另作私有 headless 会话测量：5 次词库冷页缓存的进程就绪中位数 **56.86 ms**（57.36 / 58.35 / 56.83 / 56.74 / 56.86 ms），每次执行前词库驻留页 **0/2,079**。首次中文提交后监督＋工作进程合计 RSS **40.77 MiB**、PSS **11.59 MiB**、USS **8.25 MiB**；20 秒空闲 CPU tick 增量为 0。范围仍为进程启动，合成器已就绪，ELF／字体／硬件缓存未控制，不是整机开机耗时。原始数据为 `new-iso-ime-performance.json`；程序 SHA-256 为 `afd33fef29fc668a5e96cc4a42bc1bdcb9a89c0c068f90274766650ed693639a`，与先前宿主实验构建分别记录。
+
+追加冷启动时有两次过早查询 QGA 的读取超时，保留在 `new-cold-{2,3}.log`；不把它们当作镜像启动失败。待代理就绪后读取状态通过，并在 `guest-ping` 就绪屏障下完成下一次冷启动核对，见 `new-{uefi,bios}-cold-3-ready.log`、`new-{uefi,bios}-cold-4.log`。
+
+新镜像证据：`new-{uefi,bios}-live.log`、`new-{uefi,bios}-install.log`、`new-{uefi,bios}-installed.log`、`new-{uefi,bios}-reapply.log`、`new-{uefi,bios}-post-reapply.log`，均在 `build/iso-validation/`。测试仅使用新建虚拟磁盘，无宿主物理磁盘或真实账户操作。
+
+## 构建上下文膨胀修复
+
+原 `docker build -f docker/Dockerfile.builder .` 把仓库作为本地上下文，`.gitignore` 不会替代 `.dockerignore`。发现问题时 `build/` 约 20 GiB、`out/` 约 5.7 GiB、`.cache/` 约 2.2 GiB；测试磁盘、历史 ISO 与包缓存均会进入上传流。Dockerfile 本身没有 COPY／ADD，这些数据并不参与构建器镜像内容。
+
+`fc2ee3c` 将调用改为 `docker build ... - < docker/Dockerfile.builder`，使用无文件系统上下文的 Dockerfile 标准输入；新增根 `.dockerignore`，也限制手工使用仓库上下文时的内容。后续 mkarchiso 仍通过原来的 bind mount 读取项目和 pacman 缓存。构建器配方及系统 Runtime 未变，不必仅为上下文修复重打上面的现有 ISO。语义见 [Docker 官方上下文说明](https://docs.docker.com/build/concepts/context/#empty-context)。
+
+验证包含实际 Docker 客户端的打包流（发送给临时 Unix socket 收集端，没有执行镜像构建或连接宿主 Docker daemon）：新命令 tar **2,560 bytes**，仅含 `Dockerfile`；手工旧形式在忽略规则下 tar **19,456 bytes**，仅含忽略文件及 `docker/` 内两个脚本。记录为 `real-docker-stdin-context.log`、`real-docker-ignored-context.log`。`spinel_iso_builder_context` 使用 CLI 替身，带 48 GiB 逻辑稀疏产物验证真实包装脚本仅传入 1,020 字节 Dockerfile，并保持后续 volume／版本参数。
+
+最后代码修改后的宿主 Release 全目标构建和 **35 项 CTest** 全通过：`context-fix-quiet-build.log`、`context-fix-final-test.log`。失败记录没有删除：并行两台 VM 大量解包时有 8 项应用／服务就绪超时（`context-fix-test.log`，当时 I/O 压力显著）；停止 VM 后一轮实验性 GTK3/XIM 突发仍出现预期 1,802 字符、实际空文本的旧 M11 现象（`context-fix-quiet-test.log`）。该专项单独复核通过，随后整轮 35 项通过；未修改 XIM 代码、关闭测试或放宽阈值，不将这项实验问题表述为已修复，也不把空闲环境的通过当作高 I/O 压力保证。按钮布局与 Ctrl+V 没有改动。
+
+## 上一轮：旧镜像对照（2026-11-29）
 
 本轮以本地 `out/spinelos-2026.11.28-x86_64.iso` 作对照。它内置输入法 **0.3.0**，系统版本错误地记录为 `0.1.0-rolling`，不能代表当前源码。镜像 SHA-256 为 `972b15407e5db344da781f08ea3a246c6f17839bec86766262a3584dfb8662d8`。下列安装／升级测试是在该 ISO 的隔离 KVM 虚拟机中执行，修复后的安装脚本和当前二进制通过只读测试共享目录传入。**这不是最新源码完整重建 ISO 的通过证明，也没有发布签名云端 OTA。**
 
@@ -12,7 +47,7 @@
 | 0.3.0 → 0.4.2 本地组件升级 | 真实 `spinel-ime-install --source` 事务通过；配置、测试数据、合法个人学习 WAL 保留；重启后输入服务运行 |
 | 网络互斥 | 首次启动发现默认 preset 重新启用 networkd；Spinel preset 下首次启动为 NetworkManager active、networkd/iwd inactive |
 | 当前外壳 Live 冷会话 | 去掉图标路径查询的异步预加载后，严格检查下连续三次重登及恢复真实电源查询后的重登通过；保留按钮样式、排列与终端快捷键 |
-| 最新完整 ISO | **待宿主机有权限的 Docker 构建与新镜像复测**；当前会话无 Docker socket 权限，`sudo -n` 需要交互密码 |
+| 最新完整 ISO | 当时受宿主 Docker 权限限制；现已收到新镜像，最新结果见本文首节 |
 | 其他安装方式 | btrfs、已有分区、双系统、Secure Boot、物理机与断电安装尚未验收 |
 
 ### 发现与修复
@@ -111,4 +146,4 @@ python3 scripts/iso-vm-test.py --run build/iso-new-uefi start --boot installed
 
 `build/iso-validation/` 保留原版安装失败日志、修复后 UEFI／BIOS 安装及升级日志、Live coredump 分析、实际会话重启记录、截图、构建／CTest 日志与性能 JSON。QEMU 工具和磁盘都在该目录下，均不跟踪进 Git、不进入 ISO。测试完成后用工具停止 VM，再由维护者按需要清理磁盘。
 
-最终源码在此前授权的宿主构建环境完成全目标 Release 构建与 34 项 CTest；新增账户模板、版本来源、全新 HOME 的外壳启动、已有生成样式的外壳启动回归。真实旧二进制的严格启动检查会失败，修复后二者通过。`scripts/check.sh --quick` 的 JS、脚本语法、六处清单与 Go 检查通过；QGA 命令退出 17 的负例确认验收工具保留失败状态。构建／测试日志为 `final-build.log`、`final-test.log`、`check-quick.log`。
+上一轮 b183727 源码在此前授权的宿主构建环境完成全目标 Release 构建与 34 项 CTest；新增账户模板、版本来源、全新 HOME 的外壳启动、已有生成样式的外壳启动回归。真实旧二进制的严格启动检查会失败，修复后二者通过。`scripts/check.sh --quick` 的 JS、脚本语法、六处清单与 Go 检查通过；QGA 命令退出 17 的负例确认验收工具保留失败状态。构建／测试日志为 `final-build.log`、`final-test.log`、`check-quick.log`。
