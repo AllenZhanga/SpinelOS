@@ -14,6 +14,8 @@ for name in spinel-ime spinel-ime-query spinel-ime-ctl spinel-ime-try; do
   [[ -x "$stage/usr/local/bin/$name" ]] || { echo "Incomplete IME payload: $name" >&2; exit 1; }
 done
 [[ -s "$stage/usr/local/share/spinel-ime/system.spindict" ]]
+[[ -s "$stage/usr/local/share/spinel-ime/english.tsv" ]]
+[[ -s "$stage/usr/local/share/spinel-ime/sources/english/LICENSE" ]]
 for name in LICENSE AUTHORS PROVENANCE.md pinyin_simp.dict.yaml; do
   [[ -s "$stage/usr/local/share/spinel-ime/sources/pinyin-simp/$name" ]]
 done

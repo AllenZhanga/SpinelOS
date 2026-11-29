@@ -82,7 +82,7 @@ spinel-ime-query --binary /path/to/old.spindict --compile /path/to/new.spindict
 
 ## 本机日用试用与恢复
 
-0.4.2 优先完善 labwc 上的原生 Wayland 日用路径。词库准备完成后，以桌面普通用户在终端运行：
+0.5.0 优先完善 labwc 上的原生 Wayland 日用路径。词库准备完成后，以桌面普通用户在终端运行：
 
 ```bash
 "$HOME/.local/bin/spinel-ime-try" --from-fcitx
@@ -139,7 +139,7 @@ cmake --build build --target package_source
 
 ```bash
 python3 tests/check_source_package.py \
-  --archive build/spinel-ime-0.4.2-Source.tar.gz --labwc /usr/bin/labwc
+  --archive build/spinel-ime-0.5.0-Source.tar.gz --labwc /usr/bin/labwc
 ```
 
 该检查在临时目录解包、构建及安装到含空格的前缀，检查基础服务未链接 GTK/Qt/WebKit/VTE，并在私有 headless 合成器中启动已安装服务；不访问真实桌面的输入会话。
@@ -148,7 +148,7 @@ Arch 构建机上可将上述本地源码包制作为原生开发预览包：
 
 ```bash
 python3 packaging/package_arch.py \
-  --archive build/spinel-ime-0.4.2-Source.tar.gz --output build/packages
+  --archive build/spinel-ime-0.5.0-Source.tar.gz --output build/packages
 ```
 
 此命令需要 `makepkg` 及配方列出的构建依赖，只生成包，不安装依赖、不安装软件，也不修改系统输入法。生成的 PKGBUILD 固定本次源码包的 SHA-256。包默认包含上述授权词库及来源文件，不附带可选 GTK/Qt 模块，仍需按本说明配置应用接入。发行版的包管理器只负责文件安装，桌面协议要求保持不变。
@@ -168,3 +168,5 @@ SpinelOS 已切换为唯一自研后端：系统会话通过 `spinel-ime-session
 0.4.1 为应用提交确认保留 500ms 看门狗（无周边状态时仍为 100ms），防止输入框拒收文字或不回报状态时永久阻塞后续输入。超时仅放行待处理队列，不重发可能已经处理的文字，也不证明提交已被应用接受。正常报告仍立即解除等待。
 
 0.4.2 为异步剪贴板编辑增加独立的有界顺序保护，保持应用自己的 Ctrl+V 行为；兼容 `lue/lve`、`nue/nve`，完整拼音默认优先于简拼，个人选词仍可调整偏好。新增实际终端 PTY、Electron 日用编辑与默认词库排名回归，范围和限制见 [运行环境](docs/RUNTIME.md#042-日用输入与候选回归)。
+
+0.5.0 支持中文模式中的离线英文候选、词库规范大小写与保守补全，保持中文排序和原样 Enter；词库与限制见 [中英文混输](docs/MIXED_INPUT.md)。

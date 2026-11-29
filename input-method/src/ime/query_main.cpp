@@ -1,4 +1,5 @@
 #include "decoder.hpp"
+#include "english_lexicon.hpp"
 
 #include <charconv>
 #include <chrono>
@@ -10,12 +11,13 @@
 int main(int argc, char **argv) {
     std::vector<std::string> dictionary_paths;
     std::string query;
-    std::string binary_path, output_path;
+    std::string binary_path, output_path, english_path;
     std::size_t limit = 9;
     for (int i = 1; i < argc; ++i) {
         const std::string_view option(argv[i]);
         if (option == "--help") {
             std::cout << "Usage: spinel-ime-query (--dictionary TSV | --binary SPINDICT) --query PINYIN [--limit 1..32]\n"
+                         "                       [--english-dictionary WORDS.tsv]\n"
                          "       spinel-ime-query --dictionary TSV --compile SPINDICT\n"
                          "       spinel-ime-query --binary OLD_SPINDICT --compile NEW_SPINDICT\n"
                          "Dictionary rows contain word, spaced pinyin and optional integer frequency, separated by tabs.\n";
@@ -27,6 +29,7 @@ int main(int argc, char **argv) {
         }
         const std::string_view value(argv[++i]);
         if (option == "--dictionary") dictionary_paths.emplace_back(value);
+        else if (option == "--english-dictionary") english_path = value;
         else if (option == "--binary") binary_path = value;
         else if (option == "--compile") output_path = value;
         else if (option == "--query") query = value;
@@ -68,9 +71,14 @@ int main(int argc, char **argv) {
             std::cerr << "Compiled " << dictionary.size() << " entries to " << output_path << '\n';
             if (query.empty()) return 0;
         }
-        const spinel::ime::Decoder decoder(dictionary);
+        spinel::ime::EnglishLexicon english;
+        if (!english_path.empty()) {
+            const auto loaded = english.load_file(english_path);
+            if (!loaded.ok) { std::cerr << loaded.error << '\n'; return 1; }
+        }
+        const spinel::ime::Decoder decoder(dictionary, nullptr, english_path.empty() ? nullptr : &english);
         const auto start = std::chrono::steady_clock::now();
-        const auto candidates = decoder.decode(query, limit);
+        const auto candidates = english_path.empty() ? decoder.decode(query, limit) : decoder.candidates(query, limit);
         const auto duration = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start);
         std::cerr << "Loaded " << loaded.entries << " entries, merged " << loaded.duplicates
                   << " duplicates; query " << duration.count() << " us\n";
@@ -78,6 +86,7 @@ int main(int argc, char **argv) {
         for (const auto &candidate : candidates) {
             std::cout << ++index << '\t' << candidate.text << '\t' << candidate.score;
             if (candidate.completion) std::cout << "\tcompletion";
+            if (candidate.english) std::cout << "\tenglish";
             std::cout << '\n';
         }
         return candidates.empty() ? 3 : 0;

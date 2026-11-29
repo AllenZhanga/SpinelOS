@@ -75,6 +75,13 @@ with tempfile.TemporaryDirectory(prefix='spinel-system-ime-') as tmp:
         assert (installed / asset).read_bytes() == (repo / 'archiso/airootfs' / asset).read_bytes()
     assert old.read_bytes() == (payload / 'usr/local/bin/spinel-ime').read_bytes()
     assert old.stat().st_mode & 0o777 == 0o755
+    english = payload / 'usr/local/share/spinel-ime/english.tsv'
+    assert (prefix / 'share/spinel-ime/english.tsv').read_bytes() == english.read_bytes()
+    assert (prefix / 'share/spinel-ime/sources/english/LICENSE').is_file()
+    reply = subprocess.check_output([str(prefix / 'bin/spinel-ime-query'), '--binary',
+        str(prefix / 'share/spinel-ime/system.spindict'), '--english-dictionary',
+        str(prefix / 'share/spinel-ime/english.tsv'), '--query', 'token'], text=True)
+    assert '\ttoken\t' in reply and '\tenglish' in reply
     for name in runtime_names:
         assert (prefix / 'bin' / name).read_bytes() == (payload / 'usr/local/bin' / name).read_bytes()
         assert (prefix / 'bin' / name).stat().st_mode & 0o777 == 0o755
@@ -100,6 +107,11 @@ with tempfile.TemporaryDirectory(prefix='spinel-system-ime-') as tmp:
     rejected = subprocess.run(['bash', str(installer), '--source', str(payload), '--root', str(installed)])
     assert rejected.returncode != 0 and hashlib.sha256(old.read_bytes()).digest() == before
     license_file.write_bytes(saved_license)
+    saved_english = english.read_bytes()
+    english.write_text('broken\t-1\n')
+    rejected = subprocess.run(['bash', str(installer), '--source', str(payload), '--root', str(installed)])
+    assert rejected.returncode != 0 and hashlib.sha256(old.read_bytes()).digest() == before
+    english.write_bytes(saved_english)
 
     home, runtime, config = root / 'home', root / 'runtime', root / 'labwc'
     for path in [home, runtime, config]: path.mkdir(mode=0o700, exist_ok=True)

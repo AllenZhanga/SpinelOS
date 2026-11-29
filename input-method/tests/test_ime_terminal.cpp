@@ -34,6 +34,15 @@ int main(int argc, char **argv) {
         std::cout << "PASS actual Spinel Terminal preedit isolation and Chinese PTY commit\n";
 
         request(socket, "clear");
+        injector.type("nvidia"); injector.tap(KEY_SPACE);
+        injector.type("amd"); injector.tap(KEY_SPACE);
+        injector.type("intel"); injector.tap(KEY_SPACE);
+        injector.type("token"); injector.tap(KEY_SPACE);
+        injector.type("toke"); injector.tap(KEY_ENTER);
+        expect(injector, socket, "text", hex("NvidiaAMDInteltokentoke"), "terminal mixed candidates or literal Enter changed PTY bytes");
+        std::cout << "PASS actual Spinel Terminal mixed candidates and literal confirmation\n";
+
+        request(socket, "clear");
         std::string expected;
         for (int i = 0; i < 600; ++i) { injector.type("shurufa"); injector.tap(KEY_SPACE); expected += "输入法"; }
         injector.tap(KEY_BACKSPACE); injector.type("shurufa"); injector.tap(KEY_SPACE);

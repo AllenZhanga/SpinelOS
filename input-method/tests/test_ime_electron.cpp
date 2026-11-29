@@ -2,6 +2,7 @@
 #include "ime/control.hpp"
 #include "ime/user_dictionary.hpp"
 #include "ime/decoder.hpp"
+#include <tuple>
 
 namespace {
 using namespace spinel::ime::testing;
@@ -83,7 +84,7 @@ void verify_daily_editor(Injector &injector, const std::string &socket, const st
     std::cout << "PASS " << name << " emoji selection, middle correction and composition/paste transition\n";
 }
 
-void verify_editor(Injector &injector, const std::string &socket, const std::string &name) {
+void verify_editor(Injector &injector, const std::string &socket, const std::string &name, bool mixed_english) {
     field(injector, socket, name);
     injector.type("shurufa");
     expect(injector, socket, "preedit", "shurufa", "Electron composition dropped a pinyin letter");
@@ -100,6 +101,9 @@ void verify_editor(Injector &injector, const std::string &socket, const std::str
     require(request(socket, "leaked") == "0", "Chinese confirmation emitted raw Latin text");
     expect(injector, socket, "cycles", "1", "Electron did not emit one composition end event");
     std::cout << "PASS " << name << " composition, DOM value and input events\n";
+    if (mixed_english) {
+        clear(injector, socket); verify_mixed_english(injector, socket);
+    }
 
     clear(injector, socket);
     injector.toggle(); injector.type("abc"); injector.toggle();
@@ -217,7 +221,7 @@ int main(int argc, char **argv) {
             std::cout << "PASS daily Electron clipboard, cursor, selection and sentence regressions\n";
             return 0;
         }
-        for (const auto *name : {"plain", "rich", "controlled"}) verify_editor(injector, socket, name);
+        for (const auto *name : {"plain", "rich", "controlled"}) verify_editor(injector, socket, name, !xim);
 
         field(injector, socket, "plain");
         spinel::ime::Dictionary dictionary;
@@ -288,7 +292,7 @@ int main(int argc, char **argv) {
         spinel::ime::UserDictionary learned;
         require(learned.open(personal).ok, "cannot reopen Electron learning log");
         const auto words = learned.lookup("shurufa");
-        require(xim ? words.empty() : words.size() == 1 && words[0].text == "输入法" && words[0].count == 932,
+        require(xim ? words.empty() : words.size() == 1 && words[0].text == "输入法" && words[0].count == 938,
                 "Electron confirmed input was lost or duplicated in persistent learning");
         for (const auto raw : {"nh", "srf", "zg", "shurf", "shurfa", "zhg"}) {
             const auto initials = learned.lookup(raw);
@@ -297,6 +301,13 @@ int main(int argc, char **argv) {
         }
         require(learned.lookup("mimaceshi").empty(), "Electron password input entered personal learning data");
         if (!xim) {
+            for (const auto &[raw, text, count] : std::vector<std::tuple<std::string, std::string, unsigned>>{
+                     {"nvidia", "Nvidia", 3}, {"amd", "AMD", 6}, {"intel", "Intel", 3},
+                     {"token", "token", 3}, {"toke", "token", 3}, {"qsp", "QSP", 3}}) {
+                const auto entries = learned.lookup(raw);
+                require(entries.size() == 1 && entries[0].text == text && entries[0].count == count,
+                        "Electron mixed English confirmation or cancellation polluted learning");
+            }
             const auto homophones = learned.lookup("shi'");
             const auto times = std::find_if(homophones.begin(), homophones.end(), [](const auto &word) { return word.text == "时"; });
             require(times != homophones.end() && times->count == 2, "selected homophone was not learned exactly twice");

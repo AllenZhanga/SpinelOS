@@ -7,6 +7,7 @@
 namespace spinel::ime {
 
 struct WaylandOptions {
+    const EnglishLexicon *english_lexicon = nullptr;
     int ready_fd = -1;
     std::filesystem::path preferences_path;
     bool control_bus = true;

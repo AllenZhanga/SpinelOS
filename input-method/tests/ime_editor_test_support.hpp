@@ -54,4 +54,25 @@ inline void expect(Injector &injector, const std::string &path, const char *comm
     throw std::runtime_error(message);
 }
 
+inline void verify_mixed_english(Injector &injector, const std::string &socket) {
+    std::string text;
+    for (const auto &[raw, expected] : std::vector<std::pair<std::string, std::string>>{
+             {"shurufa", "输入法"}, {"nvidia", "Nvidia"}, {"amd", "AMD"}, {"intel", "Intel"}, {"token", "token"}, {"toke", "token"}}) {
+        injector.type(raw); injector.tap(KEY_SPACE); text += expected;
+    }
+    expect(injector, socket, "text", text, "mixed Chinese/English candidates lost text or casing");
+    injector.type("toke"); injector.tap(KEY_ENTER); text += "toke";
+    expect(injector, socket, "text", text, "Enter unexpectedly accepted an English completion");
+    injector.type("toke"); injector.tap(KEY_DOT); text += "toke.";
+    expect(injector, socket, "text", text, "punctuation silently expanded an English prefix");
+    injector.key(KEY_LEFTSHIFT, true); injector.type("amd"); injector.key(KEY_LEFTSHIFT, false); injector.tap(KEY_SPACE); text += "AMD";
+    injector.key(KEY_LEFTSHIFT, true); injector.type("qsp"); injector.key(KEY_LEFTSHIFT, false); injector.tap(KEY_SPACE); text += "QSP";
+    injector.type("shurufa"); injector.tap(KEY_SPACE); text += "输入法";
+    expect(injector, socket, "text", text, "Shift capitals changed language mode or unknown code casing");
+    injector.type("token"); injector.tap(KEY_ESC);
+    injector.toggle(); injector.type("token"); injector.toggle(); text += "token";
+    expect(injector, socket, "text", text, "mixed candidate cancellation or English passthrough changed");
+    std::cout << "PASS Chinese/English candidates, names, completion, Enter, Shift capitals and cancellation\n";
+}
+
 }  // namespace spinel::ime::testing

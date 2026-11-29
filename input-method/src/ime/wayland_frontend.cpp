@@ -3,7 +3,7 @@
 namespace spinel::ime::wayland_detail {
 
 Seat::Seat(Frontend &parent, wl_seat *surface_seat, std::uint32_t id)
-    : owner(parent), seat(surface_seat), decoder(parent.dictionary, parent.personal), session(decoder, parent.options.page_size), registry_id(id) {
+    : owner(parent), seat(surface_seat), decoder(parent.dictionary, parent.personal, parent.options.english_lexicon), session(decoder, parent.options.page_size), registry_id(id) {
     recovery_pending = parent.options.recover_preedit;
     static const wl_seat_listener listener = {
         .capabilities = +[](void *data, wl_seat *, std::uint32_t capabilities) {

@@ -1,5 +1,6 @@
 #include "decoder.hpp"
 #include "user_dictionary.hpp"
+#include "english_lexicon.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -65,6 +66,9 @@ std::vector<Candidate> Decoder::decode(std::string_view raw, std::size_t limit) 
     auto result = std::move(paths.back());
     if (user_) {
         for (const auto &learned : user_->lookup(raw)) {
+            // English learning is consumed only by the optional English
+            // provider, including when mixed candidates are disabled later.
+            if (!english_key(learned.text).empty()) continue;
             const double bonus = 8.0 * std::log1p(static_cast<double>(learned.count));
             const auto existing = std::find_if(result.begin(), result.end(), [&](const Candidate &candidate) {
                 return candidate.text == learned.text;
@@ -126,6 +130,7 @@ std::vector<Candidate> Decoder::candidates(std::string_view raw, std::size_t lim
     if (result.size() > limit - reserve) result.resize(limit - reserve);
     const auto available = std::min(prefixes.size(), limit - result.size());
     for (std::size_t i = 0; i < available; ++i) result.push_back(std::move(prefixes[i].candidate));
+    if (english_) blend_english(raw, result, limit);
     return result;
 }
 

@@ -1,4 +1,5 @@
 #include "ime/decoder.hpp"
+#include "ime/english_lexicon.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -9,12 +10,14 @@
 // Hand-written daily-use examples for the bundled dictionary, not a general
 // accuracy benchmark. Check the actual candidate list shown by Session.
 int main(int argc, char **argv) {
-    if (argc != 3) return 2;
+    if (argc != 3 && argc != 4) return 2;
     spinel::ime::Dictionary dictionary;
     const auto loaded = dictionary.load_binary(argv[1]);
     if (!loaded.ok) { std::cerr << loaded.error << '\n'; return 1; }
     std::ifstream source(argv[2]);
-    const spinel::ime::Decoder decoder(dictionary);
+    spinel::ime::EnglishLexicon english;
+    if (argc == 4 && !english.load_file(argv[3]).ok) return 2;
+    const spinel::ime::Decoder decoder(dictionary, nullptr, argc == 4 ? &english : nullptr);
     std::size_t total = 0, failures = 0, top1 = 0;
     for (std::string line; std::getline(source, line);) {
         if (line.empty() || line.front() == '#') continue;

@@ -50,6 +50,11 @@ for name in LICENSE AUTHORS PROVENANCE.md pinyin_simp.dict.yaml; do
   [[ -s "$source_prefix/share/spinel-ime/sources/pinyin-simp/$name" ]] || exit 1
 done
 "$source_prefix/bin/spinel-ime-query" --binary "$source_prefix/share/spinel-ime/system.spindict" --query srf >/dev/null
+if [[ -f $source_prefix/share/spinel-ime/english.tsv ]]; then
+  [[ -s "$source_prefix/share/spinel-ime/sources/english/LICENSE" ]] || exit 1
+  "$source_prefix/bin/spinel-ime-query" --binary "$source_prefix/share/spinel-ime/system.spindict" \
+    --english-dictionary "$source_prefix/share/spinel-ime/english.tsv" --query srf >/dev/null
+fi
 [[ -s "$payload/etc/xdg/labwc/autostart" ]] || exit 1
 # Replace each owned file by rename: an executing old ELF must not cause ETXTBSY.
 while IFS= read -r -d '' file; do

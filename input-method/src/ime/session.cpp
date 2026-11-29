@@ -56,9 +56,13 @@ std::string Session::raw_input() const {
 
 KeyResult Session::finalize() {
     if (!composing()) return {};
+    // Punctuation may confirm an exact word, but must not silently extend an
+    // English prefix. Completion needs explicit Space/digit confirmation.
+    if (selected_ < candidates_.size() && candidates_[selected_].english && candidates_[selected_].completion)
+        return commit(converted_ + input_);
     if (selected_ < candidates_.size() && candidates_[selected_].consumed == input_.size()) return select(selected_);
     for (std::size_t i = 0; i < candidates_.size(); ++i) {
-        if (candidates_[i].consumed == input_.size()) return select(i);
+        if (candidates_[i].consumed == input_.size() && !(candidates_[i].english && candidates_[i].completion)) return select(i);
     }
     return commit(converted_ + input_);
 }

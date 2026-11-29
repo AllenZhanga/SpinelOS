@@ -1,6 +1,7 @@
 #include "ime_editor_test_support.hpp"
 #include "ime/user_dictionary.hpp"
 #include "ime/control.hpp"
+#include <tuple>
 
 using namespace spinel::ime::testing;
 
@@ -76,6 +77,10 @@ int main(int argc, char **argv) {
         injector.toggle(); injector.type("shurufa"); injector.tap(KEY_SPACE);
         expect(injector, socket, "text", "abc输入法", "editor mixed input lost text after switching mode");
         std::cout << "PASS native editor English and Chinese mode transitions\n";
+        if (!xim) {
+            request(socket, "clear"); pump(injector, 30);
+            verify_mixed_english(injector, socket);
+        }
 
         request(socket, "clear"); pump(injector, 30);
         injector.tap(KEY_3); injector.tap(KEY_DOT); injector.tap(KEY_1); injector.tap(KEY_4);
@@ -160,8 +165,15 @@ int main(int argc, char **argv) {
         spinel::ime::UserDictionary learned;
         require(learned.open(personal).ok, "cannot reopen GTK learning log");
         const auto words = learned.lookup("shurufa");
-        require(words.size() == 1 && words[0].text == "输入法" && words[0].count == 719,
+        require(words.size() == 1 && words[0].text == "输入法" && words[0].count == 721,
                 "editor confirmed input was lost or duplicated in persistent learning");
+        for (const auto &[raw, text, count] : std::vector<std::tuple<std::string, std::string, unsigned>>{
+                 {"nvidia", "Nvidia", 1}, {"amd", "AMD", 2}, {"intel", "Intel", 1},
+                 {"token", "token", 1}, {"toke", "token", 1}, {"qsp", "QSP", 1}}) {
+            const auto entries = learned.lookup(raw);
+            require(entries.size() == 1 && entries[0].text == text && entries[0].count == count,
+                    "mixed English confirmation, cancellation or literal Enter polluted learning");
+        }
         require(learned.lookup("mimaceshi").empty(), "editor password input entered personal learning data");
         for (const auto raw : {"shurf", "shuruf", "shurfa"}) {
             const auto entries = learned.lookup(raw);

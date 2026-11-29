@@ -13,8 +13,15 @@ if(SPINEL_IME_DEFAULT_DICTIONARY)
     add_dependencies(spinel-ime-quality-tests spinel-ime-dictionary)
     add_test(NAME spinel_ime_daily_candidates COMMAND spinel-ime-quality-tests
         "${ime_default_dictionary}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/ime_daily_candidates.tsv")
+    add_test(NAME spinel_ime_daily_mixed_candidates COMMAND spinel-ime-quality-tests
+        "${ime_default_dictionary}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/ime_daily_candidates.tsv"
+        "${CMAKE_CURRENT_SOURCE_DIR}/data/english/words.tsv")
 endif()
 add_test(NAME spinel_unit_tests_ime COMMAND spinel-ime-tests)
+add_executable(spinel-ime-mixed-tests tests/test_mixed_english.cpp)
+target_link_libraries(spinel-ime-mixed-tests PRIVATE spinel-ime-core)
+target_compile_definitions(spinel-ime-mixed-tests PRIVATE SPINEL_ENGLISH_WORDS="${CMAKE_CURRENT_SOURCE_DIR}/data/english/words.tsv")
+add_test(NAME spinel_ime_mixed_english COMMAND spinel-ime-mixed-tests)
 add_test(NAME spinel_ime_render COMMAND spinel-ime-render-tests)
 add_test(NAME spinel_ime_xim_codec COMMAND spinel-ime-xim-codec-tests)
 add_executable(spinel-ime-supervisor-tests tests/test_ime_supervisor.cpp src/ime/supervisor.cpp src/ime/runtime_support.cpp)

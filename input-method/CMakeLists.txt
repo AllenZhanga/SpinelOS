@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(spinel-ime VERSION 0.4.2 LANGUAGES C CXX)
+project(spinel-ime VERSION 0.5.0 LANGUAGES C CXX)
 
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     message(FATAL_ERROR "Spinel Input Method currently supports Linux only")
@@ -67,7 +67,14 @@ set(IME_PROTOCOLS "${input-method-unstable-v2_HEADER}" "${input-method-unstable-
     "${virtual-keyboard-unstable-v1_HEADER}" "${virtual-keyboard-unstable-v1_SOURCE}" "${text-input-unstable-v3_HEADER}")
 
 add_library(spinel-ime-core STATIC src/ime/preferences.cpp src/ime/dictionary.cpp
-    src/ime/dictionary_binary.cpp src/ime/storage.cpp src/ime/user_dictionary.cpp src/ime/decoder.cpp src/ime/session.cpp)
+    src/ime/dictionary_binary.cpp src/ime/storage.cpp src/ime/user_dictionary.cpp src/ime/decoder.cpp src/ime/session.cpp
+    src/ime/english_lexicon.cpp src/ime/mixed_candidates.cpp)
+file(MAKE_DIRECTORY "${SPINEL_IME_OUTPUT_DIRECTORY}/data")
+configure_file(data/english/words.tsv "${SPINEL_IME_OUTPUT_DIRECTORY}/data/english.tsv" COPYONLY)
+if(SPINEL_IME_INSTALL)
+    install(FILES data/english/words.tsv DESTINATION "${CMAKE_INSTALL_DATADIR}/spinel-ime" RENAME english.tsv COMPONENT Runtime)
+    install(DIRECTORY data/english DESTINATION "${CMAKE_INSTALL_DATADIR}/spinel-ime/sources" COMPONENT Runtime)
+endif()
 target_include_directories(spinel-ime-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 add_library(spinel-ime-renderer STATIC src/ime/candidate_renderer.cpp)
 target_include_directories(spinel-ime-renderer PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
