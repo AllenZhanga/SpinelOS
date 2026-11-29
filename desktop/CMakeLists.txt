@@ -499,6 +499,7 @@ add_test(NAME spinel_unit_tests_ai COMMAND spinel-tests --suite ai)
 install(TARGETS spinel-shell spinel-webui spinel-terminal spinel-files spinel-screenshot-editor spinel-sandbox spinel-agent-ctl spinel-os-mcp DESTINATION bin)
 install(PROGRAMS ../archiso/airootfs/usr/local/bin/spinel-windows ../archiso/airootfs/usr/local/bin/spinel-wine ../archiso/airootfs/usr/local/bin/spinel-proton ../archiso/airootfs/usr/local/bin/spinel-pkg DESTINATION bin)
 install(DIRECTORY ui/ DESTINATION share/spinel-shell/ui)
+install(FILES ../archiso/airootfs/usr/share/mime/packages/spinel-windows.xml DESTINATION share/mime/packages)
 install(FILES
     ../archiso/airootfs/usr/share/applications/org.spinelos.WindowsApps.desktop
     ../archiso/airootfs/usr/share/applications/org.spinelos.WineOpen.desktop

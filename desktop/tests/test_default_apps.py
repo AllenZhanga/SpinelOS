@@ -22,7 +22,14 @@ with tempfile.TemporaryDirectory(prefix='spinel-default-apps-') as temporary:
     apps = data / 'applications'
     for directory in (apps, config, system / 'applications', root / 'runtime'):
         directory.mkdir(parents=True, exist_ok=True)
-    (system / 'mime').symlink_to('/usr/share/mime', target_is_directory=True)
+    # Build the actual distribution MIME rules in a private database. A plain
+    # text BAT must be distinguished from ordinary documents outside Spinel Files.
+    packages = system / 'mime/packages'
+    packages.mkdir(parents=True)
+    for source in Path('/usr/share/mime/packages').iterdir():
+        (packages / source.name).symlink_to(source)
+    shutil.copy2(repo / 'archiso/airootfs/usr/share/mime/packages/spinel-windows.xml', packages)
+    subprocess.run(['update-mime-database', str(system / 'mime')], check=True, capture_output=True)
     log = root / 'launch.jsonl'
     logger = root / 'logger with spaces.py'
     logger.write_text('import json,os,sys\nwith open(os.environ["DEFAULT_TEST_LOG"],"a") as f: f.write(json.dumps({"args":sys.argv[1:],"cwd":os.getcwd()})+"\\n")\n')
@@ -51,6 +58,7 @@ with tempfile.TemporaryDirectory(prefix='spinel-default-apps-') as temporary:
     desktop('editor.desktop', 'text/plain;text/markdown')
     desktop('pdf.desktop', 'application/pdf')
     desktop('files.desktop', 'inode/directory')
+    desktop('org.spinelos.WineOpen.desktop', 'application/x-bat;application/x-msi;application/x-ms-shortcut')
     desktop('hidden.desktop', browser_types, hidden=True)
     # Include the standard MIME cache published by desktop-file-utils hooks,
     # without requiring a package-management tool in the test environment.
@@ -104,6 +112,15 @@ with tempfile.TemporaryDirectory(prefix='spinel-default-apps-') as temporary:
     file = root / '文档 with quotes ".txt'
     file.write_text('hello')
     assert launched('open', file.as_uri())['args'][0] == 'editor.desktop'
+    for suffix, mime in [('.BAT', 'application/x-bat'), ('.cmd', 'application/x-bat'),
+                         ('.msi', 'application/x-msi'), ('.LNK', 'application/x-ms-shortcut')]:
+        target = root / ('启动 with spaces' + suffix)
+        target.write_text('a text-only fixture\n')
+        information = subprocess.check_output(['gio', 'info', '-a', 'standard::content-type', str(target)], env=env, text=True)
+        assert 'standard::content-type: ' + mime in information, information
+        opened = launched('open', target.as_uri())
+        assert opened['args'] == ['org.spinelos.WineOpen.desktop', str(target)], (suffix, mime, opened)
+    assert call('get', 'text')[0] == 'editor.desktop'
     assert launched('open', root.as_uri())['args'][0] == 'files.desktop'
     assert launched('open', root.as_uri())['cwd'] == str(root)
     call('open', 'not a URI', ok=False)

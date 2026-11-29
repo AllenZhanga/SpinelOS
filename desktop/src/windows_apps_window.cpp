@@ -83,7 +83,7 @@ void choose_executable(GtkWindow *window) {
     g_autoptr(GFile) folder = g_file_new_for_path(drive.c_str());
     gtk_file_dialog_set_initial_folder(dialog, folder);
     g_autoptr(GtkFileFilter) filter = gtk_file_filter_new();
-    gtk_file_filter_add_suffix(filter, "exe");
+    for (const char *suffix : {"exe", "bat", "cmd", "msi", "lnk"}) gtk_file_filter_add_suffix(filter, suffix);
     gtk_file_dialog_set_default_filter(dialog, filter);
     gtk_file_dialog_open(dialog, window, nullptr, +[](GObject *source, GAsyncResult *result, gpointer data) {
         std::unique_ptr<PendingAction> action(static_cast<PendingAction *>(data));
@@ -206,7 +206,7 @@ void populate_rows(WindowState &state, const std::vector<WineInstalledApp> &apps
         gtk_box_append(GTK_BOX(row), name);
 
         const bool can_launch = shortcut || (app.key.empty() && !app.target.empty());
-        GtkWidget *launch = gtk_button_new_with_label(can_launch ? "启动" : "选择 .exe…");
+        GtkWidget *launch = gtk_button_new_with_label(can_launch ? "启动" : "选择程序…");
         gtk_widget_add_css_class(launch, "sf-tool-btn");
         if (!can_launch) gtk_widget_set_tooltip_text(launch, "此应用没有匹配的 Windows 快捷方式");
         g_signal_connect(launch, "clicked", G_CALLBACK(+[](GtkButton *, gpointer p) {

@@ -148,8 +148,11 @@ std::string registry_display_name(const std::string &value) {
 
 bool is_windows_executable(const fs::path &path) {
     std::error_code ec;
-    return g_ascii_strcasecmp(path.extension().c_str(), ".exe") == 0 &&
-           fs::is_regular_file(path, ec);
+    const auto extension = path.extension().string();
+    constexpr const char *extensions[] = {".exe", ".bat", ".cmd", ".msi", ".lnk"};
+    const bool supported = std::any_of(std::begin(extensions), std::end(extensions),
+        [&](const char *value) { return g_ascii_strcasecmp(extension.c_str(), value) == 0; });
+    return supported && fs::is_regular_file(path, ec);
 }
 
 std::vector<std::pair<std::string, std::string>> wine_proxy_environment(
@@ -249,7 +252,8 @@ bool wine_is_available() {
 
 GSubprocess *launch_windows_executable(const fs::path &path, GError **error) {
     if (!is_windows_executable(path)) {
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "请选择一个 Windows .exe 文件。");
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                            "请选择 Windows EXE、BAT、CMD、MSI 或 LNK 文件。");
         return nullptr;
     }
 

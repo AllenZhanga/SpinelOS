@@ -84,5 +84,13 @@ fi
 if [[ -f $payload/usr/share/applications/mimeapps.list ]]; then
   install -Dm644 "$payload/usr/share/applications/mimeapps.list" "${root%/}/usr/share/applications/mimeapps.list"
 fi
+if [[ -f $payload/usr/share/mime/packages/spinel-windows.xml ]]; then
+  install -Dm644 "$payload/usr/share/mime/packages/spinel-windows.xml" "${root%/}/usr/share/mime/packages/spinel-windows.xml"
+  if command -v update-mime-database >/dev/null 2>&1; then update-mime-database "${root%/}/usr/share/mime"; fi
+fi
+if [[ -f $payload/usr/share/applications/org.spinelos.WineOpen.desktop ]]; then
+  install -Dm644 "$payload/usr/share/applications/org.spinelos.WineOpen.desktop" "${root%/}/usr/share/applications/org.spinelos.WineOpen.desktop"
+  if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database "${root%/}/usr/share/applications"; fi
+fi
 if [[ $root == / ]]; then remove_legacy_packages; fi
 if [[ -f $payload/etc/spinelos/version ]]; then install -Dm644 "$payload/etc/spinelos/version" "${root%/}/etc/spinelos/version"; fi

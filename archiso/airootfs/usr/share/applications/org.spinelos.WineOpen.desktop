@@ -7,4 +7,4 @@ Icon=org.spinelos.WindowsApps
 Terminal=false
 StartupNotify=true
 NoDisplay=true
-MimeType=application/vnd.microsoft.portable-executable;application/x-msdownload;application/x-ms-dos-executable;application/x-dosexec;
+MimeType=application/vnd.microsoft.portable-executable;application/x-msdownload;application/x-ms-dos-executable;application/x-dosexec;application/x-bat;application/x-msi;application/x-ms-shortcut;

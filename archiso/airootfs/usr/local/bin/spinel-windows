@@ -489,6 +489,11 @@ def launch(arguments):
         return 0
     env = runtime_env(prefix, runner)
     env["PROTON_VERB"] = "waitforexitandrun"
+    # Shell files need the selected prefix's Windows association/interpreter,
+    # never the host desktop's Wine handler. /unix performs drive translation
+    # without interpolating a path into a Linux or Windows command string.
+    if arguments and os.path.isabs(arguments[0]) and Path(arguments[0]).suffix.lower() in [".bat", ".cmd", ".msi", ".lnk"]:
+        arguments = ["start", "/wait", "/unix", *arguments]
     os.execvpe("umu-run", ["umu-run", *arguments], env)
 
 

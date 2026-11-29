@@ -361,6 +361,8 @@ void test_file_associations() {
     EXPECT(write_text_file((base / "second.txt").string(), "another document\n"));
     EXPECT(write_text_file((base / "document.PDF").string(), "%PDF-1.4\n"));
     EXPECT(write_text_file((base / "Application.EXE").string(), "fixture with an uppercase extension\n"));
+    for (const char *name : {"Launch.BAT", "Launch.cMd", "Setup.MSI", "Game.LNK"})
+        EXPECT(write_text_file((base / name).string(), "fixture for a Windows shell file\n"));
     EXPECT(write_text_file((base / "app.DEB").string(), "deb package fixture\n"));
     EXPECT(write_text_file((base / "tool.rpm").string(), "rpm package fixture\n"));
     fs::create_directories(base / "dir.deb");
@@ -376,6 +378,13 @@ void test_file_associations() {
     EXPECT(text && text->content_type == "text/plain" && !text->windows_exe && !text->linux_pkg && text->can_set_default());
     EXPECT(pdf && pdf->content_type == "application/pdf" && !pdf->windows_exe && !pdf->linux_pkg);
     EXPECT(exe && exe->content_type == "application/vnd.microsoft.portable-executable" && exe->windows_exe && !exe->linux_pkg);
+    for (const auto &[name, mime] : std::vector<std::pair<const char *, const char *>>{
+             {"Launch.BAT", "application/x-bat"}, {"Launch.cMd", "application/x-bat"},
+             {"Setup.MSI", "application/x-msi"}, {"Game.LNK", "application/x-ms-shortcut"}}) {
+        const auto shell_file = query(name);
+        EXPECT(is_windows_executable(base / name));
+        EXPECT(shell_file && shell_file->windows_exe && shell_file->content_type == mime && shell_file->can_set_default());
+    }
     EXPECT(deb && deb->content_type == "application/vnd.debian.binary-package" && deb->linux_pkg && !deb->windows_exe);
     EXPECT(rpm && rpm->content_type == "application/x-rpm" && rpm->linux_pkg && !rpm->windows_exe);
     EXPECT(detect_linux_package_kind(base / "app.DEB") == LinuxPackageKind::Deb);

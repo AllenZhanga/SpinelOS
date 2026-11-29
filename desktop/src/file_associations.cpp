@@ -48,8 +48,14 @@ std::optional<FileOpenType> query_file_open_type(GFile *file, GError **error) {
     FileOpenType type{detected_type ? detected_type : "application/octet-stream", {}, false, false};
     g_autofree char *path = g_file_get_path(file);
     if (path && is_windows_executable(path)) {
-        // Use one type for .exe files regardless of case or the detected PE subtype.
+        // Text-only batch scripts can otherwise be mistaken for plain text and
+        // lose the managed Windows launcher in the Open With dialog.
+        const auto extension = fs::path(path).extension().string();
         type.content_type = "application/vnd.microsoft.portable-executable";
+        if (g_ascii_strcasecmp(extension.c_str(), ".bat") == 0 ||
+            g_ascii_strcasecmp(extension.c_str(), ".cmd") == 0) type.content_type = "application/x-bat";
+        else if (g_ascii_strcasecmp(extension.c_str(), ".msi") == 0) type.content_type = "application/x-msi";
+        else if (g_ascii_strcasecmp(extension.c_str(), ".lnk") == 0) type.content_type = "application/x-ms-shortcut";
         type.windows_exe = true;
     } else if (path) {
         const auto pkg_kind = detect_linux_package_kind(path);

@@ -232,6 +232,27 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn("engine=umu", result.stdout)
         self.assertIn(str(self.target), result.stdout)
 
+    def test_shell_files_use_selected_proton_instead_of_host_wine(self):
+        runner, _ = self.module.install_engine("dw")
+        prefix = self.home / "private-prefix"
+        prefix.mkdir()
+        env = {"WINEPREFIX": str(prefix), "SPINEL_PROTON_EXEC": str(runner / "proton")}
+        with patch.dict(os.environ, env), patch.object(self.module, "active_servers", return_value=False), \
+                patch.object(self.module, "registry_settings"), patch.object(os, "execvpe") as execute:
+            for extension in [".BAT", ".cmd", ".msi", ".LNK"]:
+                target = self.target.with_name('启动 & "file"' + extension)
+                target.touch()
+                self.module.launch([str(target)])
+                command, arguments, environment = execute.call_args.args
+                self.assertEqual(command, "umu-run")
+                self.assertEqual(arguments, ["umu-run", "start", "/wait", "/unix", str(target)])
+                self.assertEqual(environment["WINEPREFIX"], str(prefix))
+                self.assertEqual(environment["PROTONPATH"], str(runner))
+                self.assertEqual(environment["PROTON_VERB"], "waitforexitandrun")
+            self.module.launch([str(self.target)])
+            self.assertEqual(execute.call_args.args[1], ["umu-run", str(self.target)])
+        self.assertFalse((self.home / ".wine").exists())
+
     def test_registry_batch_preserves_ordering_and_both_winhttp_views(self):
         prefix = self.home / "registry-prefix"
         prefix.mkdir()

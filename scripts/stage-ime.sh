@@ -22,3 +22,5 @@ install -Dm644 "$repo/archiso/airootfs/etc/xdg/labwc/autostart" "$stage/etc/xdg/
 install -Dm644 "$repo/archiso/airootfs/etc/systemd/system-preset/00-spinel-network.preset" "$stage/etc/systemd/system-preset/00-spinel-network.preset"
 install -Dm644 "$repo/archiso/airootfs/etc/xdg/mimeapps.list" "$stage/etc/xdg/mimeapps.list"
 install -Dm644 "$repo/archiso/airootfs/usr/share/applications/mimeapps.list" "$stage/usr/share/applications/mimeapps.list"
+install -Dm644 "$repo/archiso/airootfs/usr/share/applications/org.spinelos.WineOpen.desktop" "$stage/usr/share/applications/org.spinelos.WineOpen.desktop"
+install -Dm644 "$repo/archiso/airootfs/usr/share/mime/packages/spinel-windows.xml" "$stage/usr/share/mime/packages/spinel-windows.xml"
