@@ -65,10 +65,15 @@ exfatprogs
 snapper
 reflector
 
+# Steam-independent Windows application launcher (Proton is installed on demand)
+umu-launcher
+
 # Desktop Apps (App Store + Built-in File Manager, Archive Manager, Editor, Viewer, PDF, Printing)
 flatpak
 # Parallel Sandbox & Cloud Continuity
 bubblewrap
+podman
+distrobox
 ffmpeg
 file-roller
 7zip
@@ -94,6 +99,7 @@ pipewire-pulse
 pipewire-alsa
 lib32-pipewire
 networkmanager
+iproute2
 bluez
 bluez-utils
 
@@ -103,7 +109,14 @@ noto-fonts-cjk
 noto-fonts-emoji
 ttf-dejavu
 
-# Input Method (Fcitx5 Wayland + GTK + Rime Simplified Pinyin, zero Qt6WebEngine)
-fcitx5
-fcitx5-rime
-fcitx5-gtk
+wayland
+libxkbcommon
+glib2
+pango
+cairo
+fontconfig
+util-linux
+procps-ng
+
+# Spinel Input Method is compiled from input-method/ and staged with its licensed dictionary.
+# Its runtime libraries are shared with GTK/Pango/Wayland above.

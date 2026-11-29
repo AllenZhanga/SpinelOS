@@ -13,6 +13,7 @@ mkdir -p "${OUT_DIR}"
 echo "[1/5] Building custom C++20 Wayland Desktop Shell (spinel-shell)..."
 cmake -S "${WORKSPACE}/desktop" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release
 cmake --build "${BUILD_DIR}" -j"$(nproc)"
+ctest --test-dir "${BUILD_DIR}" --output-on-failure
 
 echo "[2/5] Preparing ArchISO profile from releng..."
 cp -r /usr/share/archiso/configs/releng "${PROFILE_DIR}"
@@ -61,11 +62,16 @@ Spinel OS — Third-Party Software & Open-Source License Notice
 
 2. Base OS & Upstream Packages:
    Spinel OS bundles upstream Linux kernel, systemd, glibc, pacman, GRUB, Plymouth,
-   labwc, Mesa, PipeWire, Fcitx5, Noto Fonts, and hardware drivers under their
+   labwc, Mesa, PipeWire, Noto Fonts, and hardware drivers under their
    respective upstream licenses (GPLv2/GPLv3, LGPL, MIT, BSD, OFL-1.1, and vendor
    firmware/driver licenses).
 
-3. GPL Source Correspondence & Package Manifest:
+3. Bundled Input Dictionary:
+   pinyin-simp text data derived from Android Pinyin IME, distributed under
+   Apache-2.0. Original data, AUTHORS, LICENSE and pinned provenance are installed
+   under /usr/local/share/spinel-ime/sources/pinyin-simp/.
+
+4. GPL Source Correspondence & Package Manifest:
    A complete package version, license, and upstream URL manifest
    (spinelos-packages-licenses.tsv) is generated alongside each ISO build.
    Upstream package sources and PKGBUILDs are archived at:
@@ -77,23 +83,31 @@ if [ -f /usr/share/fontconfig/conf.avail/70-no-bitmaps-except-emoji.conf ]; then
     "${PROFILE_DIR}/airootfs/etc/fonts/conf.d/70-no-bitmaps-except-emoji.conf"
 fi
 
+# The proxy guard restores Fake-IP routes when a proxy TUN exists without policy rules.
+install -Dm755 "${BUILD_DIR}/spinel-proxy-route" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-proxy-route"
+install -Dm644 "${BUILD_DIR}/spinel-proxy-route.service" "${PROFILE_DIR}/airootfs/usr/local/lib/systemd/system/spinel-proxy-route.service"
+mkdir -p "${PROFILE_DIR}/airootfs/etc/systemd/system/multi-user.target.wants"
+ln -sf /usr/local/lib/systemd/system/spinel-proxy-route.service \
+  "${PROFILE_DIR}/airootfs/etc/systemd/system/multi-user.target.wants/spinel-proxy-route.service"
+
 # Install compiled desktop shell, on-demand webui, first-party terminal & HTML/CSS/JS UI assets
 install -Dm755 "${BUILD_DIR}/spinel-shell" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-shell"
 install -Dm755 "${BUILD_DIR}/spinel-webui" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-webui"
 install -Dm755 "${BUILD_DIR}/spinel-terminal" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-terminal"
 install -Dm755 "${BUILD_DIR}/spinel-files" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-files"
+install -Dm755 "${BUILD_DIR}/spinel-screenshot-editor" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-screenshot-editor"
 install -Dm755 "${BUILD_DIR}/spinel-sandbox" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-sandbox"
 install -Dm755 "${BUILD_DIR}/spinel-agent-ctl" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-agent-ctl"
 install -Dm755 "${BUILD_DIR}/spinel-os-mcp" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-os-mcp"
 [ -f "${WORKSPACE}/archiso/airootfs/usr/local/bin/spinel-update" ] && \
   chmod 755 "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-update"
 mkdir -p "${PROFILE_DIR}/airootfs/etc/spinelos"
-if [ -d "${WORKSPACE}/.git" ] && command -v git >/dev/null 2>&1; then
-  ISO_VER="0.1.$(git -C "${WORKSPACE}" rev-list --count HEAD 2>/dev/null || echo 0)-$(git -C "${WORKSPACE}" rev-parse --short HEAD 2>/dev/null || echo rolling)"
-  printf '%s\n' "${ISO_VER}" > "${PROFILE_DIR}/airootfs/etc/spinelos/version"
-fi
+ISO_VER="$(bash "${WORKSPACE}/scripts/source-version.sh" "${WORKSPACE}")"
+printf '%s\n' "${ISO_VER}" > "${PROFILE_DIR}/airootfs/etc/spinelos/version"
 mkdir -p "${PROFILE_DIR}/airootfs/usr/share/spinel-shell/ui"
 cp -a "${WORKSPACE}/desktop/ui/." "${PROFILE_DIR}/airootfs/usr/share/spinel-shell/ui/"
+
+bash "${WORKSPACE}/scripts/stage-ime.sh" "${BUILD_DIR}" "${PROFILE_DIR}/airootfs"
 
 # Inject Plymouth into Live ISO initramfs hooks (after udev)
 if [ -f "${PROFILE_DIR}/airootfs/etc/mkinitcpio.conf.d/archiso.conf" ]; then
@@ -220,10 +234,22 @@ file_permissions["/usr/local/bin/spinel-shell"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-webui"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-terminal"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-files"]="0:0:0755"
+file_permissions["/usr/local/bin/spinel-app-launch"]="0:0:0755"
+file_permissions["/usr/local/bin/spinel-ime"]="0:0:0755"
+file_permissions["/usr/local/bin/spinel-ime-query"]="0:0:0755"
+file_permissions["/usr/local/bin/spinel-ime-ctl"]="0:0:0755"
+file_permissions["/usr/local/bin/spinel-ime-try"]="0:0:0755"
+file_permissions["/usr/local/bin/spinel-ime-session"]="0:0:0755"
+file_permissions["/usr/local/bin/spinel-ime-install"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-sandbox"]="0:0:0755"
+file_permissions["/usr/local/bin/spinel-proxy-route"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-wine"]="0:0:0755"
+file_permissions["/usr/local/bin/spinel-proton"]="0:0:0755"
+file_permissions["/usr/local/bin/spinel-windows"]="0:0:0755"
+file_permissions["/usr/local/bin/spinel-pkg"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-install"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-screenshot"]="0:0:0755"
+file_permissions["/usr/local/bin/spinel-screenshot-editor"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-lock"]="0:0:0755"
 EOF
 

@@ -19,3 +19,5 @@ void native_shell_toggle_launcher(AppState *state);
 void native_shell_sync_sandbox(AppState *state, const std::string &action = "sync");
 void native_shell_step_switcher(AppState *state, bool prev);
 void native_shell_show_osd(AppState *state, const std::string &kind, int value, bool muted = false);
+void native_shell_notify_launching(AppState *state, const std::string &cmd);
+void native_shell_finish_launching(AppState *state, const std::string &tag);

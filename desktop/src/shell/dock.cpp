@@ -1,9 +1,11 @@
 #include "shell_internal.hpp"
+#include "window_identity.hpp"
 #include "common.hpp"
 
 #include <gtk4-layer-shell.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <fstream>
 #include <map>
@@ -22,9 +24,16 @@ constexpr double kDockGap = 10.0;
 constexpr double kDockPadX = 16.0;
 constexpr double kDockDividerW = 14.0;
 
+int64_t now_monotonic_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 int dock_total_items(const NativeShellState *ns) {
     return static_cast<int>(ns->pinned_items.size() + ns->extra_items.size());
 }
+
+DockItem *dock_item_at_mut(NativeShellState *ns, int idx);
 
 const DockItem *dock_item_at(const NativeShellState *ns, int idx) {
     int p = static_cast<int>(ns->pinned_items.size());
@@ -115,6 +124,7 @@ gboolean on_dock_anim_tick(gpointer user_data) {
     bool moving = false;
     bool allow_magnify = (ns->dock_mode == "magnify");
 
+    const int64_t now_ms = now_monotonic_ms();
     for (int i = 0; i < total; ++i) {
         DockItem *item = dock_item_at_mut(ns, i);
         double target_sz = kDockIconBase;
@@ -135,6 +145,16 @@ gboolean on_dock_anim_tick(gpointer user_data) {
         } else {
             item->anim_size = target_sz;
             item->anim_lift = target_lift;
+        }
+        if (item->launching) {
+            double elapsed_s = std::max(0.0, static_cast<double>(now_ms - item->launch_started_ms) / 1000.0);
+            item->anim_bounce = -std::abs(std::sin(elapsed_s * 5.2)) * 16.0;
+            moving = true;
+        } else if (std::abs(item->anim_bounce) > 0.25) {
+            item->anim_bounce *= 0.80;
+            moving = true;
+        } else {
+            item->anim_bounce = 0.0;
         }
     }
 
@@ -336,7 +356,7 @@ void load_dock_pins(NativeShellState *ns) {
 }
 
 DockPinSpec resolve_pin_spec_from_item(const NativeShellState *ns, const DockItem &item) {
-    std::string hay = to_lower_copy(item.app_id + " " + item.label);
+    std::string hay = to_lower_copy(spinel::window_identity::app_match_text(item.app_id, item.label));
     if (hay.find("游戏中心") != std::string::npos || hay.find("游戏与启动中心") != std::string::npos || hay.find("游戏与应用中心") != std::string::npos || hay.find("app-games") != std::string::npos) {
         return {"游戏中心", "games:open", "games", {"org.spinelos.games"}, {"spinel 游戏中心", "游戏中心", "游戏与启动中心", "游戏与应用中心"}};
     }
@@ -371,27 +391,7 @@ DockPinSpec resolve_pin_spec_from_item(const NativeShellState *ns, const DockIte
     }
 
     if (ns) {
-        std::string low_id = to_lower_copy(item.app_id);
-        std::string low_lbl = to_lower_copy(item.label);
-        const DesktopAppInfo *found = nullptr;
-        for (const auto &a : ns->desktop_apps) {
-            std::string aid = to_lower_copy(a.id);
-            std::string aname = to_lower_copy(a.name);
-            if ((!low_id.empty() && (aid == low_id || aid == low_id + ".desktop")) ||
-                (!low_lbl.empty() && aname == low_lbl)) {
-                found = &a;
-                break;
-            }
-        }
-        if (!found && !low_id.empty()) {
-            for (const auto &a : ns->desktop_apps) {
-                std::string aid = to_lower_copy(a.id);
-                if (aid.find(low_id) != std::string::npos) {
-                    found = &a;
-                    break;
-                }
-            }
-        }
+        const auto *found = find_desktop_app_for_window(ns->desktop_apps, item.app_id, item.label);
         if (found) {
             DockPinSpec spec;
             spec.title = !found->name.empty() ? found->name : item.label;
@@ -400,8 +400,9 @@ DockPinSpec resolve_pin_spec_from_item(const NativeShellState *ns, const DockIte
             if (!found->id.empty()) spec.icon_keys.push_back(found->id);
             if (!found->icon_name.empty()) spec.icon_keys.push_back(found->icon_name);
             if (!item.app_id.empty()) spec.win_match.push_back(to_lower_copy(item.app_id));
+            if (!found->startup_wm_class.empty()) spec.win_match.push_back(to_lower_copy(found->startup_wm_class));
             if (!found->name.empty()) spec.win_match.push_back(to_lower_copy(found->name));
-            if (spec.win_match.empty() && !item.label.empty()) spec.win_match.push_back(to_lower_copy(item.label));
+            if (item.app_id.empty() && !item.label.empty()) spec.win_match.push_back(to_lower_copy(item.label));
             return spec;
         }
     }
@@ -490,8 +491,9 @@ void draw_dock_cb(GtkDrawingArea *, cairo_t *cr, int w, int h, gpointer user_dat
         double cx = is_dragged ? ns->drag_visual_cx : centers[idx];
         double sz = is_dragged ? 56.0 : item->anim_size;
         double lift = is_dragged ? 10.0 : item->anim_lift;
+        double bounce = is_dragged ? 0.0 : item->anim_bounce;
         double ix = cx - sz * 0.5;
-        double iy = base_bottom_y - lift - sz;
+        double iy = base_bottom_y - lift - sz + bounce;
 
         if (is_dragged) {
             cairo_rounded_rect(cr, ix + 2.0, iy + 6.0, sz - 4.0, sz - 2.0, 14.0);
@@ -512,6 +514,12 @@ void draw_dock_cb(GtkDrawingArea *, cairo_t *cr, int w, int h, gpointer user_dat
             } else {
                 cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.96);
             }
+            cairo_fill(cr);
+        } else if (item->launching) {
+            double pulse = 0.5 + 0.5 * std::sin((now_monotonic_ms() - item->launch_started_ms) * 0.008);
+            double dot_y = pill_y + pill_h - 5.2;
+            cairo_arc(cr, cx, dot_y, 2.0 + 0.8 * pulse, 0, 2 * M_PI);
+            cairo_set_source_rgba(cr, 0.22, 0.74, 0.98, 0.55 + 0.40 * pulse);
             cairo_fill(cr);
         }
     };
@@ -934,24 +942,46 @@ void rebuild_dock_items(NativeShellState *ns, const std::vector<TrackedWindowInf
         load_dock_pins(ns);
     }
 
-    std::map<std::string, std::pair<double, double>> prev_anim;
-    for (const auto &it : ns->pinned_items) prev_anim[it.cmd] = {it.anim_size, it.anim_lift};
-    for (const auto &it : ns->extra_items) prev_anim[it.cmd] = {it.anim_size, it.anim_lift};
+    struct SavedAnim {
+        double size = kDockIconBase;
+        double lift = 0.0;
+        double bounce = 0.0;
+    };
+    std::map<std::string, SavedAnim> prev_anim;
+    for (const auto &it : ns->pinned_items) prev_anim[it.cmd] = {it.anim_size, it.anim_lift, it.anim_bounce};
+    for (const auto &it : ns->extra_items) prev_anim[it.cmd] = {it.anim_size, it.anim_lift, it.anim_bounce};
 
+    const int64_t now_ms = now_monotonic_ms();
+    auto window_matches_terms = [&](const TrackedWindowInfo &w, const std::vector<std::string> &terms) {
+        for (const auto &t : terms) {
+            if (spinel::window_identity::matches_term(w.app_id, w.title, t)) return true;
+        }
+        return false;
+    };
+
+    // Expire finished or timed-out launching entries once a matching window maps
+    ns->launching_apps.erase(
+        std::remove_if(ns->launching_apps.begin(), ns->launching_apps.end(),
+                       [&](const NativeShellState::LaunchingApp &la) {
+                           if (now_ms - la.started_ms > 8000) return true;
+                           for (const auto &w : windows) {
+                               if (window_matches_terms(w, la.win_match)) return true;
+                           }
+                           return false;
+                       }),
+        ns->launching_apps.end());
+
+    std::vector<bool> launch_consumed(ns->launching_apps.size(), false);
     std::vector<uint64_t> matched_ids;
+    bool need_anim = !ns->launching_apps.empty();
     ns->pinned_items.clear();
     for (const auto &d : ns->dock_pins) {
         const TrackedWindowInfo *matched = nullptr;
         for (const auto &w : windows) {
-            std::string hay = to_lower_copy(w.app_id + " " + w.title);
-            for (const auto &m : d.win_match) {
-                std::string lm = to_lower_copy(m);
-                if (!lm.empty() && hay.find(lm) != std::string::npos) {
-                    matched = &w;
-                    break;
-                }
+            if (window_matches_terms(w, d.win_match)) {
+                matched = &w;
+                break;
             }
-            if (matched) break;
         }
         DockItem item;
         item.label = d.title;
@@ -966,10 +996,32 @@ void rebuild_dock_items(NativeShellState *ns, const std::vector<TrackedWindowInf
             item.running = true;
             item.activated = matched->activated;
             item.minimized = matched->minimized;
+            if (auto pm = ns->prev_win_minimized.find(matched->id); pm != ns->prev_win_minimized.end() &&
+                pm->second != matched->minimized) {
+                ns->dock_pulse_offsets[item.cmd] = matched->minimized ? 9.0 : -9.0;
+            } else if (auto px = ns->prev_win_maximized.find(matched->id); px != ns->prev_win_maximized.end() &&
+                       px->second != matched->maximized) {
+                ns->dock_pulse_offsets[item.cmd] = matched->maximized ? -9.0 : 6.0;
+            }
+        } else {
+            for (size_t li = 0; li < ns->launching_apps.size(); ++li) {
+                if (ns->launching_apps[li].key == d.cmd) {
+                    item.launching = true;
+                    item.launch_started_ms = ns->launching_apps[li].started_ms;
+                    launch_consumed[li] = true;
+                    break;
+                }
+            }
         }
         if (auto it = prev_anim.find(item.cmd); it != prev_anim.end()) {
-            item.anim_size = it->second.first;
-            item.anim_lift = it->second.second;
+            item.anim_size = it->second.size;
+            item.anim_lift = it->second.lift;
+            item.anim_bounce = it->second.bounce;
+        }
+        if (auto pulse = ns->dock_pulse_offsets.find(item.cmd); pulse != ns->dock_pulse_offsets.end()) {
+            item.anim_bounce = pulse->second;
+            ns->dock_pulse_offsets.erase(pulse);
+            need_anim = true;
         }
         ns->pinned_items.push_back(std::move(item));
     }
@@ -993,11 +1045,51 @@ void rebuild_dock_items(NativeShellState *ns, const std::vector<TrackedWindowInf
         item.activated = w.activated;
         item.minimized = w.minimized;
         item.closable = true;
+        if (auto pm = ns->prev_win_minimized.find(w.id); pm != ns->prev_win_minimized.end() &&
+            pm->second != w.minimized) {
+            ns->dock_pulse_offsets[item.cmd] = w.minimized ? 9.0 : -9.0;
+        } else if (auto px = ns->prev_win_maximized.find(w.id); px != ns->prev_win_maximized.end() &&
+                   px->second != w.maximized) {
+            ns->dock_pulse_offsets[item.cmd] = w.maximized ? -9.0 : 6.0;
+        }
         if (auto it = prev_anim.find(item.cmd); it != prev_anim.end()) {
-            item.anim_size = it->second.first;
-            item.anim_lift = it->second.second;
+            item.anim_size = it->second.size;
+            item.anim_lift = it->second.lift;
+            item.anim_bounce = it->second.bounce;
+        }
+        if (auto pulse = ns->dock_pulse_offsets.find(item.cmd); pulse != ns->dock_pulse_offsets.end()) {
+            item.anim_bounce = pulse->second;
+            ns->dock_pulse_offsets.erase(pulse);
+            need_anim = true;
         }
         ns->extra_items.push_back(std::move(item));
+    }
+
+    for (size_t li = 0; li < ns->launching_apps.size(); ++li) {
+        if (launch_consumed[li]) continue;
+        const auto &la = ns->launching_apps[li];
+        DockItem item;
+        item.label = la.label + " (启动中...)";
+        item.cmd = la.key;
+        item.icon_path = la.icon_path;
+        item.fallback_kind = la.kind.empty() ? "app" : la.kind;
+        item.pinned = false;
+        item.running = false;
+        item.launching = true;
+        item.launch_started_ms = la.started_ms;
+        if (auto it = prev_anim.find(item.cmd); it != prev_anim.end()) {
+            item.anim_size = it->second.size;
+            item.anim_lift = it->second.lift;
+            item.anim_bounce = it->second.bounce;
+        }
+        ns->extra_items.push_back(std::move(item));
+    }
+
+    ns->prev_win_minimized.clear();
+    ns->prev_win_maximized.clear();
+    for (const auto &w : windows) {
+        ns->prev_win_minimized[w.id] = w.minimized;
+        ns->prev_win_maximized[w.id] = w.maximized;
     }
 
     int total = dock_total_items(ns);
@@ -1008,6 +1100,7 @@ void rebuild_dock_items(NativeShellState *ns, const std::vector<TrackedWindowInf
         gtk_window_set_default_size(ns->dock_win, target_w, static_cast<int>(kDockHeight));
         update_dock_input_region(ns);
     }
+    if (need_anim) ensure_dock_anim(ns);
     if (ns->dock_da) gtk_widget_queue_draw(ns->dock_da);
 }
 
@@ -1070,4 +1163,138 @@ void native_shell_sync_dock(AppState *state) {
     NativeShellState *ns = state->native;
     ns->dock_mode = load_dock_config().mode;
     shell_internal::apply_dock_mode_state(ns);
+}
+
+void native_shell_notify_launching(AppState *state, const std::string &cmd) {
+    if (!state || !state->native || cmd.empty()) return;
+    NativeShellState *ns = state->native;
+
+    NativeShellState::LaunchingApp entry;
+    entry.key = cmd;
+    entry.started_ms = shell_internal::now_monotonic_ms();
+
+    for (const auto &d : ns->dock_pins) {
+        if (d.cmd == cmd) {
+            entry.label = d.title;
+            entry.icon_path = shell_internal::find_app_icon_path(ns->desktop_apps, d.icon_keys);
+            entry.kind = d.kind;
+            entry.win_match = d.win_match;
+            break;
+        }
+    }
+
+    if (cmd == "launch:files") {
+        entry.tag = "Files";
+        if (entry.label.empty()) {
+            entry.label = "文件管理";
+            entry.kind = "files";
+            entry.win_match = {"spinel-files", "org.spinelos.files"};
+        }
+    } else if (cmd == "launch:terminal") {
+        entry.tag = "Terminal";
+        if (entry.label.empty()) {
+            entry.label = "终端";
+            entry.kind = "terminal";
+            entry.win_match = {"spinel-terminal", "org.spinelos.terminal", "spinel 终端"};
+        }
+    } else if (cmd == "launch:steam") {
+        entry.tag = "Steam";
+        if (entry.label.empty()) {
+            entry.label = "Steam";
+            entry.kind = "steam";
+            entry.win_match = {"steam"};
+            entry.icon_path = shell_internal::find_app_icon_path(ns->desktop_apps, {"steam"});
+        }
+    } else if (cmd == "launch:steam-gamepadui") {
+        entry.tag = "SteamGamepadUI";
+        if (entry.label.empty()) {
+            entry.label = "Steam 大屏";
+            entry.kind = "gamepad";
+            entry.win_match = {"gamescope", "steam"};
+        }
+    } else if (cmd == "launch:browser") {
+        entry.tag = "Browser";
+        if (entry.label.empty()) {
+            entry.label = "浏览器";
+            entry.kind = "browser";
+            entry.win_match = {"chrome", "chromium", "firefox"};
+        }
+    } else if (cmd.rfind("dock:exec:", 0) == 0) {
+        std::string bin = cmd.substr(10);
+        entry.tag = "App:" + bin;
+        if (entry.label.empty()) {
+            entry.label = bin;
+            entry.kind = shell_internal::match_app_kind(bin);
+            entry.icon_path = shell_internal::find_app_icon_path(ns->desktop_apps, {bin});
+            entry.win_match = {bin};
+        }
+    } else if (cmd.rfind("app:launch:", 0) == 0) {
+        std::string id = cmd.substr(11);
+        entry.tag = "App:" + id;
+        for (const auto &app : ns->desktop_apps) {
+            if (app.id == id) {
+                if (entry.label.empty()) entry.label = app.name;
+                if (entry.icon_path.empty()) entry.icon_path = app.icon_path;
+                if (entry.kind.empty()) entry.kind = shell_internal::match_app_kind(app.id + " " + app.name);
+                entry.win_match.push_back(app.id);
+                if (!app.name.empty()) entry.win_match.push_back(app.name);
+                break;
+            }
+        }
+        if (entry.label.empty()) entry.label = id;
+        if (entry.win_match.empty()) entry.win_match.push_back(id);
+    } else if (cmd == "store:open" || cmd == "settings:open" || cmd == "games:open" ||
+               cmd == "monitor:open" || cmd == "doctor:open" || cmd == "logs:open" ||
+               cmd == "installer:open" || cmd == "welcome:open") {
+        if (entry.label.empty()) {
+            entry.label = cmd.rfind("store:", 0) == 0 ? "应用中心" :
+                          cmd.rfind("games:", 0) == 0 ? "游戏中心" :
+                          cmd.rfind("monitor:", 0) == 0 ? "系统监视器" :
+                          cmd.rfind("doctor:", 0) == 0 ? "Spinel Doctor" : "系统设置";
+            entry.kind = cmd.rfind("store:", 0) == 0 ? "store" :
+                         cmd.rfind("games:", 0) == 0 ? "games" : "settings";
+        }
+        entry.win_match = {"spinel-webui", entry.label};
+    } else {
+        return;
+    }
+
+    auto it = std::find_if(ns->launching_apps.begin(), ns->launching_apps.end(),
+                           [&](const NativeShellState::LaunchingApp &a) { return a.key == entry.key; });
+    if (it != ns->launching_apps.end()) {
+        it->started_ms = entry.started_ms;
+    } else {
+        ns->launching_apps.push_back(std::move(entry));
+    }
+
+    if (ns->launch_cleanup_timer != 0) {
+        g_source_remove(ns->launch_cleanup_timer);
+        ns->launch_cleanup_timer = 0;
+    }
+    ns->launch_cleanup_timer = g_timeout_add(8200, +[](gpointer d) -> gboolean {
+        auto *n = static_cast<NativeShellState *>(d);
+        if (!n) return G_SOURCE_REMOVE;
+        n->launch_cleanup_timer = 0;
+        if (!n->launching_apps.empty()) {
+            shell_internal::rebuild_dock_items(n, list_tracked_windows());
+        }
+        return G_SOURCE_REMOVE;
+    }, ns);
+
+    shell_internal::rebuild_dock_items(ns, list_tracked_windows());
+}
+
+void native_shell_finish_launching(AppState *state, const std::string &tag) {
+    if (!state || !state->native || tag.empty()) return;
+    NativeShellState *ns = state->native;
+    auto prev = ns->launching_apps.size();
+    ns->launching_apps.erase(
+        std::remove_if(ns->launching_apps.begin(), ns->launching_apps.end(),
+                       [&](const NativeShellState::LaunchingApp &a) {
+                           return a.tag == tag || a.key == tag;
+                       }),
+        ns->launching_apps.end());
+    if (ns->launching_apps.size() != prev) {
+        shell_internal::rebuild_dock_items(ns, list_tracked_windows());
+    }
 }

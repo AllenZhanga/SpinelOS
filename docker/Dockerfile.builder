@@ -17,7 +17,18 @@ RUN printf 'Server = https://mirrors.aliyun.com/archlinux/$repo/os/$arch\nServer
         vte4 \
         wayland-protocols \
         wlr-protocols \
+        labwc \
+        xorg-server-xvfb \
+        python \
+        dbus \
+        grim \
+        noto-fonts-cjk \
         git \
     && pacman -Scc --noconfirm
 
 WORKDIR /workspace
+
+# Headless compositor tests need no host scheduling capabilities. A file cap
+# outside Docker's bounding set prevents exec entirely; the ISO installs its
+# own unmodified labwc package, independently of this test-tool copy.
+RUN if [ -n "$(getcap /usr/bin/labwc)" ]; then setcap -r /usr/bin/labwc; fi

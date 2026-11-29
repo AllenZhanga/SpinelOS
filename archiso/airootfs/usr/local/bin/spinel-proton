@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Internal Wine-compatible adapter; UMU supplies the complete Linux Runtime.
+exec "$(dirname -- "$(readlink -f -- "$0")")/spinel-windows" backend -- "$@"

@@ -2,6 +2,7 @@
 #include "common.hpp"
 #include "native_shell.hpp"
 #include "system_control.hpp"
+#include "window_controls_style.hpp"
 
 #include <cctype>
 #include <cstdlib>
@@ -13,6 +14,57 @@
 namespace fs = std::filesystem;
 
 namespace {
+
+void sync_gtk_window_controls() {
+    const char *configured = std::getenv("XDG_CONFIG_HOME");
+    const fs::path config = configured && fs::path(configured).is_absolute()
+        ? fs::path(configured) : fs::path(home_dir()) / ".config";
+    const std::string import = "@import url(\"spinel-window-controls.css\");\n";
+    for (const char *version : {"gtk-3.0", "gtk-4.0"}) {
+        const fs::path dir = config / version;
+        const fs::path user_css = dir / "gtk.css";
+        const fs::path caption_css = dir / "spinel-window-controls.css";
+        std::error_code ec;
+        // A symlink usually means another theme manager owns this file. Do not
+        // replace the link or edit its target behind that manager's back.
+        if (fs::is_symlink(user_css, ec) || fs::is_symlink(caption_css, ec)) continue;
+        auto read_css = [](const fs::path &path, std::string &content) {
+            g_autofree char *data = nullptr;
+            gsize size = 0;
+            g_autoptr(GError) error = nullptr;
+            if (g_file_get_contents(path.c_str(), &data, &size, &error)) {
+                content.assign(data, size);
+                return true;
+            }
+            return g_error_matches(error, G_FILE_ERROR, G_FILE_ERROR_NOENT) != FALSE;
+        };
+        std::string original, previous;
+        if (!read_css(user_css, original) || !read_css(caption_css, previous)) {
+            append_app_log("[Theme] Could not read GTK window control styles: " + dir.string());
+            continue;
+        }
+        fs::create_directories(dir, ec);
+        if (ec) continue;
+        if (previous != spinel_window_controls_css &&
+            !g_file_set_contents(caption_css.c_str(), spinel_window_controls_css, -1, nullptr)) {
+            append_app_log("[Theme] Could not write GTK window control styles: " + dir.string());
+            continue;
+        }
+        if (original.find(import) != std::string::npos) continue;
+        // Keep user rules last so explicit customizations still win. Preserve
+        // the original once before adding our import, and never overwrite it.
+        const fs::path backup = dir / "gtk.css.before-spinel";
+        ec.clear();
+        if (fs::exists(user_css, ec) && !fs::exists(backup, ec)) {
+            fs::copy_file(user_css, backup, fs::copy_options::none, ec);
+            if (ec) continue;
+        }
+        const std::string merged = import + original;
+        if (!g_file_set_contents(user_css.c_str(), merged.data(), merged.size(), nullptr)) {
+            append_app_log("[Theme] Could not import GTK window control styles: " + dir.string());
+        }
+    }
+}
 
 uint32_t parse_hex_color(const std::string &s, uint32_t fallback) {
     std::string clean = trim_copy(s);
@@ -308,6 +360,22 @@ ThemeSpec get_active_theme() {
 }
 
 void sync_labwc_window_theme(bool is_light) {
+    // Chromium/GTK client decorations read GNOME settings because SpinelOS
+    // advertises GNOME compatibility. Use trailing controls: some Electron
+    // clients do not reserve menu space when controls are on the leading side.
+    if (auto *source = g_settings_schema_source_get_default()) {
+        g_autoptr(GSettingsSchema) schema = g_settings_schema_source_lookup(
+            source, "org.gnome.desktop.wm.preferences", TRUE);
+        if (schema && g_settings_schema_has_key(schema, "button-layout")) {
+            g_autoptr(GSettings) settings = g_settings_new_full(schema, nullptr, nullptr);
+            g_autofree char *layout = g_settings_get_string(settings, "button-layout");
+            if (g_strcmp0(layout, ":minimize,maximize,close") != 0 &&
+                !g_settings_set_string(settings, "button-layout", ":minimize,maximize,close")) {
+                append_app_log("[Theme] Could not synchronize client window buttons");
+            }
+        }
+    }
+    sync_gtk_window_controls();
     write_labwc_rc(is_light, load_shortcuts_config());
 }
 
@@ -330,7 +398,7 @@ void set_active_theme(AppState *state, const std::string &theme_id) {
                  theme_id.c_str(), active.id.c_str(), active.is_light ? "true" : "false");
     append_app_log("[Theme] 切换主题 -> " + active.id + (active.is_light ? " (浅色)" : " (深色)"));
     sync_labwc_window_theme(active.is_light);
-    sync_fcitx5_theme(active.is_light);
+    sync_input_theme(active.is_light);
     sync_terminal_theme(active.is_light);
     sync_notification_theme(active.is_light);
     push_theme_state(state);
@@ -410,7 +478,7 @@ void export_custom_theme_template() {
                 << "ui_accent2=#fb7185\n";
         }
     }
-    spawn_argv_detached({"spinel-files", dir.string()});
+    open_path_default(dir.string(), "ThemeFolder");
 }
 
 std::string get_custom_wallpaper_image() {
@@ -420,6 +488,26 @@ std::string get_custom_wallpaper_image() {
     std::error_code ec;
     if (!fs::exists(p, ec) || !fs::is_regular_file(p, ec)) return "";
     return p;
+}
+
+bool set_builtin_wallpaper(AppState *state, const std::string &id) {
+    if (id != "mist" && id != "dunes" && id != "prism") return false;
+    std::vector<fs::path> directories;
+    if (const char *ui = std::getenv("SPINEL_UI_DIR"); ui && *ui) directories.emplace_back(ui);
+    std::error_code error;
+    fs::path exe = fs::read_symlink("/proc/self/exe", error);
+    if (!error) directories.push_back(exe.parent_path().parent_path() / "share/spinel-shell/ui");
+    directories.emplace_back("/usr/local/share/spinel-shell/ui");
+    directories.emplace_back("/usr/share/spinel-shell/ui");
+    directories.push_back(fs::current_path() / "ui");
+    directories.push_back(fs::current_path() / "desktop/ui");
+    for (const auto &directory : directories) {
+        fs::path image = directory / "wallpapers" / (id + ".png");
+        if (!fs::is_regular_file(image, error)) continue;
+        set_custom_wallpaper_image(state, fs::absolute(image).string());
+        return true;
+    }
+    return false;
 }
 
 void set_custom_wallpaper_image(AppState *state, const std::string &path) {

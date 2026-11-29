@@ -18,8 +18,10 @@ using WebKitWebView = struct _WebKitWebView;
 #include <cstdio>
 #include <string>
 #include <thread>
+#include <memory>
 
 struct NativeShellState;
+struct StoreSession;
 
 struct AppState {
     // Pure Native GTK4/Cairo Resident Shell (zero WebKit processes at idle)
@@ -57,15 +59,10 @@ struct AppState {
     bool memory_cleanup_running = false;
 
     std::atomic<bool> install_running{false};
-    std::atomic<bool> store_busy{false};
-    std::atomic<bool> store_cancel_requested{false};
     std::atomic<bool> shutting_down{false};
     std::atomic<pid_t> install_pid{-1};
-    std::atomic<pid_t> store_child_pgid{-1};
     std::thread install_thread;
-    std::thread store_thread;
-    std::thread store_refresh_thread;
-    std::atomic<bool> store_refresh_running{false};
+    std::shared_ptr<StoreSession> store;
 
     std::atomic<bool> bt_busy{false};
     std::atomic<bool> wifi_busy{false};

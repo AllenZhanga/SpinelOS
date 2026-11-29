@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "executables": ["feishu", "bytedance-feishu", "bytedance-feishu-stable"],
+  "arguments": ["--ozone-platform=wayland", "--enable-wayland-ime", "--wayland-text-input-version=3"],
+  "profile": "LarkShell",
+  "instance_executable": "feishu",
+  "handoff_exit_codes": [34]
+}

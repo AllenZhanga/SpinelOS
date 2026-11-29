@@ -1,8 +1,18 @@
 #include "test_harness.hpp"
+#include "ime/control.hpp"
 
 namespace spinel_test {
 
 namespace {
+
+void test_ime_preferences() {
+    EXPECT(query_ime_status().native);
+    EXPECT(!query_ime_status().running);
+    EXPECT(!set_ime_preferences(nullptr, "ime:preferences-set\npage_size=5"));
+    ensure_input_defaults(true);
+    EXPECT(!fs::exists(fs::path(home_dir()) / ".config/fcitx5"));
+    EXPECT(!fs::exists(fs::path(home_dir()) / ".local/share/fcitx5"));
+}
 
 void test_system_control_configs() {
     // Shortcuts config + invalid injection rejection
@@ -65,46 +75,9 @@ void test_system_control_configs() {
     mark_welcome_completed();
     EXPECT(is_welcome_completed() == true);
 
-    // Fcitx5 Keep-Simple EN/ZH defaults (single global Ctrl+Space / Shift switching + Electron IME flags)
-    ensure_fcitx5_defaults(true);
-    std::ifstream prof_ifs(fs::path(home_dir()) / ".config/fcitx5/profile");
-    std::ostringstream prof_buf;
-    prof_buf << prof_ifs.rdbuf();
-    EXPECT(prof_buf.str().find("DefaultIM=rime") != std::string::npos);
-
-    std::ifstream gcfg_ifs(fs::path(home_dir()) / ".config/fcitx5/config");
-    std::ostringstream gcfg_buf;
-    gcfg_buf << gcfg_ifs.rdbuf();
-    EXPECT(gcfg_buf.str().find("0=Control+space") != std::string::npos);
-    EXPECT(gcfg_buf.str().find("0=Shift_L") != std::string::npos);
-    EXPECT(gcfg_buf.str().find("1=Shift_R") != std::string::npos);
-    EXPECT(gcfg_buf.str().find("ShowInputMethodInformation=False") != std::string::npos);
-    EXPECT(gcfg_buf.str().find("ShareInputState=All") != std::string::npos);
-
-    std::ifstream raddon_ifs(fs::path(home_dir()) / ".config/fcitx5/conf/rime.conf");
-    std::ostringstream raddon_buf;
-    raddon_buf << raddon_ifs.rdbuf();
-    EXPECT(raddon_buf.str().find("SwitchInputMethodBehavior=Commit raw input") != std::string::npos);
-
+    ensure_input_defaults(true);
     EXPECT(fs::exists(fs::path(home_dir()) / ".config/electron-flags.conf"));
     EXPECT(fs::exists(fs::path(home_dir()) / ".config/code-flags.conf"));
-
-    std::ifstream rime_ifs(fs::path(home_dir()) / ".local/share/fcitx5/rime/default.custom.yaml");
-    std::ostringstream rime_buf;
-    rime_buf << rime_ifs.rdbuf();
-    EXPECT(rime_buf.str().find("schema: luna_pinyin_simp") != std::string::npos);
-    EXPECT(rime_buf.str().find("\"ascii_composer/switch_key/Shift_L\": noop") != std::string::npos);
-    EXPECT(rime_buf.str().find("\"switcher/hotkeys\": []") != std::string::npos);
-
-    // Traditional toggle persists and updates Rime schema custom switch
-    set_ime_traditional(nullptr, true);
-    EXPECT(query_ime_status().traditional == true);
-    std::ifstream rice_cust_ifs(fs::path(home_dir()) / ".local/share/fcitx5/rime/rime_ice.custom.yaml");
-    std::ostringstream rice_cust_buf;
-    rice_cust_buf << rice_cust_ifs.rdbuf();
-    EXPECT(rice_cust_buf.str().find("\"switches/@2/reset\": 1") != std::string::npos);
-    set_ime_traditional(nullptr, false);
-    EXPECT(query_ime_status().traditional == false);
 
     // Spinel Doctor checks + log/credential redaction
     std::string raw_secret =
@@ -339,9 +312,9 @@ void test_ipc_router() {
     EXPECT(dispatch_ipc_command(&dummy, "ime:toggle", mock_actions, &reply));
     EXPECT(dispatch_ipc_command(&dummy, "ime:mode:en", mock_actions, &reply));
     EXPECT(dispatch_ipc_command(&dummy, "ime:mode:zh", mock_actions, &reply));
-    EXPECT(dispatch_ipc_command(&dummy, "ime:trad:trad", mock_actions, &reply));
-    EXPECT(dispatch_ipc_command(&dummy, "ime:trad:simp", mock_actions, &reply));
-    EXPECT(dispatch_ipc_command(&dummy, "ime:toggle-trad", mock_actions, &reply));
+    EXPECT(!dispatch_ipc_command(&dummy, "ime:trad:trad", mock_actions, &reply));
+    EXPECT(!dispatch_ipc_command(&dummy, "ime:trad:simp", mock_actions, &reply));
+    EXPECT(!dispatch_ipc_command(&dummy, "ime:toggle-trad", mock_actions, &reply));
     EXPECT(dispatch_ipc_command(&dummy, "desktop:new-folder", mock_actions, &reply));
     EXPECT(fs::exists(fs::path(home_dir()) / "Desktop" / "新建文件夹"));
     EXPECT(dispatch_ipc_command(&dummy, "settings:net-ip-apply\ndevice=eth0\nmethod=auto", mock_actions, &reply));
@@ -438,6 +411,7 @@ void test_dock_quit_and_store_helpers() {
     EXPECT(!is_valid_https_url("https://evil.com/\"rm -rf\""));
     EXPECT(is_supported_native_app_id("github-desktop"));
     EXPECT(is_supported_native_app_id("vscode"));
+    EXPECT(is_supported_native_app_id("clash-verge"));
     EXPECT(!is_supported_native_app_id("unknown-native-app"));
 
     // Dock mode config & Btrfs Snapper parsing / validation
@@ -497,9 +471,24 @@ void test_temp_memory_cleanup() {
     const int busy_lock = register_temp_directory(busy);
     EXPECT(busy_lock >= 0);
 
+    EXPECT(fs::file_size(stale / "data") == 2 * 1024 * 1024);
+    const auto allocated = tmpfs_used_bytes(root);
+    EXPECT(allocated && *allocated >= 6 * 1024 * 1024);
     const auto result = clean_temp_memory(root);
     EXPECT(result.directories_removed == 1);
-    EXPECT(result.released_bytes && *result.released_bytes >= 2 * 1024 * 1024);
+    EXPECT(result.released_bytes && allocated && *result.released_bytes <= *allocated);
+    // The returned byte count is an immediate mount-wide sample. tmpfs can
+    // reclaim unlinked pages later, so verify the fixture's eventual release.
+    bool released = false;
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        const auto after = tmpfs_used_bytes(root);
+        if (allocated && after && *allocated >= *after && *allocated - *after >= 2 * 1024 * 1024) {
+            released = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT(released);
     EXPECT(!result.incomplete);
     EXPECT(!fs::exists(stale));
     EXPECT(fs::exists(busy / "data"));
@@ -507,7 +496,19 @@ void test_temp_memory_cleanup() {
     EXPECT(fs::is_symlink(root / "spinel-link"));
 
     if (busy_lock >= 0) close(busy_lock);
-    EXPECT(clean_temp_memory(root).directories_removed == 1);
+    // Cleanup is best effort per call. Require eventual reclamation after
+    // unlocking, while retaining all unrelated directories and symlinks.
+    std::size_t removed = 0;
+    for (int attempt = 0; attempt < 100 && removed == 0; ++attempt) {
+        const auto retry = clean_temp_memory(root);
+        EXPECT(!retry.incomplete);
+        removed += retry.directories_removed;
+        if (!removed) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT(removed == 1);
+    EXPECT(!fs::exists(busy));
+    EXPECT(fs::exists(unrelated / "data"));
+    EXPECT(fs::is_symlink(root / "spinel-link"));
     EXPECT(clean_temp_memory(root).directories_removed == 0);
     fs::remove_all(root);
 }
@@ -517,9 +518,44 @@ void test_temp_memory_cleanup() {
 
 void run_sys_tests() {
     test_system_control_configs();
+    test_ime_preferences();
     test_ipc_router();
     test_dock_quit_and_store_helpers();
     test_temp_memory_cleanup();
+}
+
+void run_native_ime_controls() {
+    using namespace spinel::ime;
+    const auto original = query_native_input();
+    EXPECT(original.running);
+    if (!original.running) return;
+    auto status = query_ime_status();
+    EXPECT(status.native && status.installed && status.running && status.dictionary_entries > 0);
+    set_ime_active_mode(nullptr, false);
+    EXPECT(!query_ime_status().active_zh);
+    set_ime_active_mode(nullptr, true);
+    EXPECT(query_ime_status().active_zh);
+    EXPECT(set_ime_preferences(nullptr, "ime:preferences-set\npage_size=9\nshift_switch=false"));
+    status = query_ime_status();
+    EXPECT(status.page_size == 9 && !status.shift_switch);
+    const auto before = query_native_input().preferences;
+    for (const auto &payload : {"page_size=2", "shift_switch=maybe", "page_size=3\nunrecognized=true", "shift_switch=false\nshift_switch=true", ""})
+        EXPECT(!set_ime_preferences(nullptr, std::string("ime:preferences-set\n") + payload));
+    EXPECT(query_native_input().preferences == before);
+    sync_input_theme(false);
+    EXPECT(!query_native_input().preferences.light);
+    ensure_input_defaults(true);
+    EXPECT(query_native_input().preferences.light);
+    restart_input_daemon(nullptr);
+    EXPECT(!fs::exists(fs::path(home_dir()) / ".config/fcitx5"));
+    EXPECT(!fs::exists(fs::path(home_dir()) / ".local/share/fcitx5"));
+    EXPECT(!fs::exists(fs::path(home_dir()) / ".config/spinelos/ime.conf"));
+    std::string error;
+    PreferencePatch restore;
+    restore.page_size = original.preferences.page_size; restore.shift_switch = original.preferences.shift_switch;
+    restore.light = original.preferences.light;
+    EXPECT(set_native_input_preferences(restore, error));
+    EXPECT(set_native_input_mode(original.chinese, error));
 }
 
 }  // namespace spinel_test

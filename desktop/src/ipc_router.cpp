@@ -339,7 +339,7 @@ bool dispatch_ipc_command(AppState *state,
         };
         static const char *kSandboxBlockedPrefix[] = {
             "settings:", "store:", "monitor:", "doctor:", "sandbox:", "devices:",
-            "relay:", "power:", "steam:", "theme:", "ota:", "system:screenshot"
+            "relay:", "power:", "steam:", "theme:", "ota:", "wallpaper:builtin:", "system:screenshot"
         };
         bool blocked = false;
         for (const char *ex : kSandboxBlockedExact) {
@@ -408,13 +408,13 @@ bool dispatch_ipc_command(AppState *state,
         }},
         {"launch:files", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             native_shell_set_cc_visible(s, false);
-            spawn_argv_logged({"spinel-files"}, "Files");
+            open_path_default(home_dir(), "Files:Default");
         }},
         {"desktop:open-folder", +[](AppState *, const IpcRequest &, const IpcHostActions &) {
             std::error_code ec;
             fs::path desk = fs::path(home_dir()) / "Desktop";
             fs::create_directories(desk, ec);
-            spawn_argv_detached({"spinel-files", desk.string()});
+            open_path_default(desk.string(), "DesktopFolder");
         }},
         {"desktop:new-folder", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             std::error_code ec;
@@ -433,15 +433,7 @@ bool dispatch_ipc_command(AppState *state,
         }},
         {"launch:browser", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
             native_shell_set_cc_visible(s, false);
-            if (has_executable("google-chrome-stable")) {
-                launch_browser_command({"google-chrome-stable"}, "Browser:Chrome");
-            } else if (has_executable("chromium")) {
-                launch_browser_command({"chromium"}, "Browser:Chromium");
-            } else if (has_executable("firefox")) {
-                launch_browser_command({"firefox"}, "Browser:Firefox");
-            } else if (a.open_store) {
-                a.open_store(s, "");
-            }
+            if (!launch_default_browser() && a.open_store) a.open_store(s, "");
         }},
         {"games:open", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
             native_shell_set_cc_visible(s, false);
@@ -565,6 +557,12 @@ bool dispatch_ipc_command(AppState *state,
         }},
         {"settings:mic-mute", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             toggle_mic_mute(s);
+        }},
+        {"settings:default-apps-get", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
+            push_default_apps(s);
+        }},
+        {"settings:default-apps-set", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            set_default_app(s, r.param("type"), r.param("app"));
         }},
         {"settings:shortcuts-get", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             push_shortcuts_config(s);
@@ -712,36 +710,23 @@ bool dispatch_ipc_command(AppState *state,
         {"ime:status", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             push_ime_state(s);
         }},
+        {"ime:preferences-set", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            set_ime_preferences(s, r.legacy_raw);
+        }},
         {"ime:mode:en", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             set_ime_active_mode(s, false);
         }},
         {"ime:mode:zh", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             set_ime_active_mode(s, true);
         }},
-        {"ime:trad:simp", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
-            set_ime_traditional(s, false);
-        }},
-        {"ime:trad:trad", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
-            set_ime_traditional(s, true);
-        }},
-        {"ime:toggle-trad", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
-            ImeStatusSnapshot st = query_ime_status();
-            set_ime_traditional(s, !st.traditional);
-        }},
-        {"ime:mode:pinyin", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
-            set_ime_engine(s, "pinyin");
-        }},
-        {"ime:mode:rime", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
-            set_ime_engine(s, "rime");
-        }},
-        {"ime:install-rime-ice", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
-            install_rime_ice_dict(s);
-        }},
         {"ime:restart", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
-            restart_fcitx5_daemon(s);
+            restart_input_daemon(s);
         }},
-        {"ime:config", +[](AppState *, const IpcRequest &, const IpcHostActions &) {
-            spawn_argv_logged({"fcitx5-configtool"}, "IME-Config");
+        {"settings:background-get", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
+            push_background_settings(s);
+        }},
+        {"settings:background-set", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            change_background_setting(s, r.param("kind"), r.param("scope"), r.param("id"), r.param("action"));
         }},
         {"settings:perms-get", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             push_perms_state(s);
@@ -932,7 +917,7 @@ bool dispatch_ipc_command(AppState *state,
                 return;
             }
             if (tab == "wifi" || tab == "bt" || tab == "display" || tab == "devices" || tab == "audio" || tab == "shortcuts" ||
-                tab == "perf" || tab == "appearance" || tab == "perms" || tab == "snapshots" || tab == "updates" || tab == "relay") {
+                tab == "perf" || tab == "default-apps" || tab == "background" || tab == "appearance" || tab == "perms" || tab == "snapshots" || tab == "updates" || tab == "relay") {
                 native_shell_set_cc_visible(s, false);
                 if (a.open_settings) a.open_settings(s, tab);
             }
@@ -1034,6 +1019,11 @@ bool dispatch_ipc_command(AppState *state,
         {"window:quit:", +[](AppState *, const IpcRequest &r, const IpcHostActions &a) {
             uint64_t wid = std::strtoull(arg_or_param(r, "window:quit:", {"id", "wid"}).c_str(), nullptr, 10);
             if (wid > 0 && a.window_quit) a.window_quit(wid);
+        }},
+        {"wallpaper:builtin:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            if (set_builtin_wallpaper(s, arg_or_param(r, "wallpaper:builtin:", {"id"}))) {
+                if (a.notify_webui_sync) a.notify_webui_sync("sync-theme");
+            }
         }},
         {"wallpaper:set:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
             std::string wp = arg_or_param(r, "wallpaper:set:", {"id", "theme"});

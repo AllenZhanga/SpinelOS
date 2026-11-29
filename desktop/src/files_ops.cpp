@@ -1,11 +1,14 @@
 #include "files_ops.hpp"
 #include "common.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <fstream>
 #include <iomanip>
 #include <ios>
+#include <set>
 #include <sstream>
+#include <unordered_set>
 
 namespace fs = std::filesystem;
 
@@ -259,71 +262,6 @@ bool is_same_or_subpath(const fs::path &candidate, const fs::path &base) {
     return cs.size() > bs.size() && cs.compare(0, bs.size(), bs) == 0 && cs[bs.size()] == '/';
 }
 
-bool move_or_copy_paths_to_dir(const std::vector<fs::path> &sources,
-                               const fs::path &target_dir,
-                               bool copy_mode,
-                               std::vector<fs::path> &out_results,
-                               std::string &out_error) {
-    out_results.clear();
-    out_error.clear();
-    std::error_code ec;
-    if (target_dir.empty() || !fs::is_directory(target_dir, ec)) {
-        out_error = "目标文件夹不存在";
-        return false;
-    }
-
-    for (const auto &src : sources) {
-        if (!fs::exists(src, ec)) continue;
-        fs::path parent = fs::weakly_canonical(src.parent_path(), ec);
-        if (ec) {
-            ec.clear();
-            parent = src.parent_path().lexically_normal();
-        }
-        fs::path target_norm = fs::weakly_canonical(target_dir, ec);
-        if (ec) {
-            ec.clear();
-            target_norm = target_dir.lexically_normal();
-        }
-        if (is_same_or_subpath(target_norm, src)) {
-            out_error = "不能将文件夹移动或复制到其自身或子目录中";
-            return false;
-        }
-        if (!copy_mode && parent == target_norm) {
-            continue;
-        }
-
-        std::string stem = src.stem().string();
-        std::string ext = src.extension().string();
-        if (fs::is_directory(src, ec)) {
-            stem = src.filename().string();
-            ext.clear();
-        }
-        fs::path dst = target_dir / src.filename();
-        int idx = 1;
-        while (fs::exists(dst, ec) && idx < 200) {
-            std::string suffix = (idx == 1) ? " (副本)" : (" (副本 " + std::to_string(idx) + ")");
-            dst = target_dir / (stem + suffix + ext);
-            ++idx;
-        }
-
-        if (copy_mode) {
-            fs::copy(src, dst, fs::copy_options::recursive, ec);
-        } else {
-            fs::rename(src, dst, ec);
-            if (ec) {
-                ec.clear();
-                fs::copy(src, dst, fs::copy_options::recursive, ec);
-                if (!ec) fs::remove_all(src, ec);
-            }
-        }
-        if (ec) {
-            out_error = ec.message();
-            return false;
-        }
-        out_results.push_back(dst);
-    }
-    return true;
-}
 
 std::string sanitize_app_slug(const std::string &raw) {
     std::string out;
@@ -366,6 +304,130 @@ std::string sanitize_url_scheme(const std::string &raw) {
         if (std::isalnum(c) || c == '+' || c == '-' || c == '.') out += ch;
     }
     return out;
+}
+
+namespace {
+
+std::string unescape_proc_mount_field(const std::string &raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] == '\\' && i + 3 < raw.size() &&
+            raw[i + 1] >= '0' && raw[i + 1] <= '7' &&
+            raw[i + 2] >= '0' && raw[i + 2] <= '7' &&
+            raw[i + 3] >= '0' && raw[i + 3] <= '7') {
+            int val = (raw[i + 1] - '0') * 64 + (raw[i + 2] - '0') * 8 + (raw[i + 3] - '0');
+            out.push_back(static_cast<char>(val));
+            i += 3;
+        } else {
+            out.push_back(raw[i]);
+        }
+    }
+    return out;
+}
+
+bool is_ignored_fs_type(const std::string &fs_type) {
+    static const char *kPseudoFs[] = {
+        "proc", "sysfs", "devtmpfs", "devpts", "tmpfs", "securityfs", "cgroup", "cgroup2",
+        "pstore", "efivarfs", "bpf", "configfs", "debugfs", "tracefs", "hugetlbfs", "mqueue",
+        "fusectl", "overlay", "squashfs", "ramfs", "autofs", "binfmt_misc", "rpc_pipefs",
+        "fuse.portal", "fuse.gvfsd-fuse", "nsfs", "selinuxfs"
+    };
+    for (const char *p : kPseudoFs) {
+        if (fs_type == p) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+std::vector<DiskVolumeInfo> parse_mounts_text(const std::string &mounts_text) {
+    std::vector<DiskVolumeInfo> out;
+    std::istringstream in(mounts_text);
+    std::set<std::string> seen_mps;
+    std::unordered_set<std::string> seen_devs;
+    std::string line;
+    std::string root_dev;
+
+    struct RawEntry {
+        std::string dev;
+        std::string mp;
+        std::string fs_type;
+    };
+    std::vector<RawEntry> rows;
+    while (std::getline(in, line)) {
+        std::istringstream iss(line);
+        std::string dev, mp, fstype;
+        if (!(iss >> dev >> mp >> fstype)) continue;
+        mp = unescape_proc_mount_field(mp);
+        dev = unescape_proc_mount_field(dev);
+        if (is_ignored_fs_type(fstype)) continue;
+        if (!seen_mps.insert(mp).second) continue;
+        if (mp == "/") root_dev = dev;
+        rows.push_back({std::move(dev), std::move(mp), std::move(fstype)});
+    }
+
+    for (const auto &r : rows) {
+        const bool is_root = (r.mp == "/");
+        const bool is_user_media = (r.mp.rfind("/run/media/", 0) == 0 || r.mp.rfind("/media/", 0) == 0 ||
+                                    r.mp.rfind("/mnt/", 0) == 0);
+        const bool is_boot = (r.mp == "/boot" || r.mp.rfind("/boot/", 0) == 0 || r.mp == "/efi");
+        const bool is_internal_var = (r.mp.rfind("/var/", 0) == 0 || r.mp.rfind("/tmp", 0) == 0 ||
+                                      r.mp.rfind("/run/user", 0) == 0 || r.mp.rfind("/proc", 0) == 0 ||
+                                      r.mp.rfind("/sys", 0) == 0 || r.mp.rfind("/dev", 0) == 0 ||
+                                      r.mp.rfind("/snap/", 0) == 0);
+        if (is_boot || (is_internal_var && !is_user_media)) continue;
+
+        const bool is_block = (r.dev.rfind("/dev/", 0) == 0);
+        const bool is_net = (r.fs_type == "cifs" || r.fs_type == "nfs" || r.fs_type == "nfs4" ||
+                             r.fs_type == "fuse.sshfs" || r.fs_type == "9p" || r.fs_type == "virtiofs");
+        if (!is_root && !is_user_media && !is_block && !is_net) continue;
+
+        // Avoid duplicate Btrfs subvolume cards sharing the same root block device unless explicitly in /mnt or media.
+        if (!is_root && !is_user_media && r.dev == root_dev) continue;
+        if (!is_root && !is_user_media && !seen_devs.insert(r.dev).second) continue;
+        if (is_root) seen_devs.insert(r.dev);
+
+        DiskVolumeInfo v;
+        v.mount_path = fs::path(r.mp);
+        v.device = r.dev;
+        v.fs_type = r.fs_type;
+        v.is_system = is_root;
+        v.removable = (r.mp.rfind("/run/media/", 0) == 0 || r.mp.rfind("/media/", 0) == 0 ||
+                       r.dev.rfind("/dev/sd", 0) == 0);
+        if (is_root) {
+            v.name = "系统盘";
+        } else {
+            std::string fn = v.mount_path.filename().string();
+            v.name = fn.empty() ? r.mp : fn;
+        }
+        out.push_back(std::move(v));
+    }
+
+    std::sort(out.begin(), out.end(), [](const DiskVolumeInfo &a, const DiskVolumeInfo &b) {
+        if (a.is_system != b.is_system) return a.is_system > b.is_system;
+        if (a.removable != b.removable) return a.removable < b.removable;
+        return to_lower_copy(a.name) < to_lower_copy(b.name);
+    });
+    return out;
+}
+
+std::vector<DiskVolumeInfo> list_disk_volumes() {
+    std::ifstream ifs("/proc/mounts");
+    if (!ifs.is_open()) return {};
+    std::ostringstream buf;
+    buf << ifs.rdbuf();
+    auto vols = parse_mounts_text(buf.str());
+    for (auto &v : vols) {
+        std::error_code ec;
+        fs::space_info sp = fs::space(v.mount_path, ec);
+        if (!ec) {
+            v.total_bytes = sp.capacity;
+            v.free_bytes = sp.free;
+            v.available_bytes = sp.available;
+        }
+    }
+    return vols;
 }
 
 }  // namespace spinel::files

@@ -1,0 +1,8 @@
+# Apply only to the GTK3 GUI probe, never to the input service or test driver.
+# GTK/Pango retain process-wide font caches at exit.
+leak:libfontconfig.so
+# GTK 3.24.52's native XIM context finalizer does not release preedit_chars
+# and feedbacks. The two arrays account for 84 + 168 bytes across the three
+# native contexts in this fixture. This does not suppress allocations made
+# directly by the Spinel adapter; keep service/codec checks unsuppressed.
+leak:im-xim.so

@@ -49,7 +49,7 @@ Most Arch derivatives simply bundle themes or pre-installed packages on top of K
 
 ### 2. First-Party Apps & Daily Productivity
 - **Native File Manager (`spinel-files`)**: Fast `GListStore` virtualized list/grid views, asynchronous directory scanning, D-Bus `FileManager1` reveal-in-folder support, and native archive extract/compress actions.
-- **Multi-Tab Terminal (`spinel-terminal`)**: Built on `GTK4 + VTE4` (`Super + Enter` / `Ctrl + T` inheriting working directory / `Ctrl + Shift + C/V` / `Ctrl + F`), synced live with active desktop themes.
+- **Multi-Tab Terminal (`spinel-terminal`)**: Built on `GTK4 + VTE4` (`Super + Enter` / `Ctrl + T` inheriting working directory / `Ctrl + C/V` (also `Ctrl + Shift + C/V`) / `Ctrl + F`), synced live with active desktop themes.
 - **Dedicated System & Utility Apps (`spinel-webui`)**:
   - **App Center**: Host-native software installation via `pacman` and native packages (browsers, office suites, LibreOffice, PDF/note tools, VS Code, containers, local LLM runtimes).
   - **System Monitor & Spinel Doctor**: Independent `PSS`-accurate process monitor, categorized system/service/AI audit logs (`?mode=monitor`), and one-click health diagnostics (`?mode=doctor`).
@@ -70,7 +70,7 @@ Most Arch derivatives simply bundle themes or pre-installed packages on top of K
 - **Games Center & Windows `.exe` Support**: Automatically discovers local Steam libraries and artwork, launches into **Steam** or **Gamescope Big Picture**, configures per-game MangoHud/GameMode/upscaling toggles, and supports on-demand Wine execution (`spinel-wine`, prefix at `~/.local/share/spinelos/wine-prefix/drive_c`).
 
 ### 5. Out-of-the-Box CJK & System Proxy Routing
-- **Fcitx5 Wayland IME**: Pre-configured Pinyin (`fcitx5-chinese-addons`), optional **Rime-Ice**, `Noto Color Emoji` fallback, and matching 9-patch frosted light/dark skins.
+- **Independent Spinel Input Method**: Native Wayland service with full/initial/mixed pinyin, personal learning and offline English candidates. Bundled licensed dictionary; SpinelOS/labwc is the primary supported environment. See [runtime scope](input-method/docs/RUNTIME.md).
 - **Unified Proxy Sync**: HTTP / SOCKS proxy settings (or external `org.gnome.system.proxy` tools like Clash/Monocloud) automatically propagate across Chromium browsers and Steam.
 
 ---
@@ -130,7 +130,7 @@ The bootable image is written to `out/spinelos-*.iso`.
 │   └── ui/                      # Frontend for Settings, App Center, Games, Monitor, Doctor, Installer
 ├── docs/                        # UI_SPEC.md, AI_OS_GUIDE.md, AI_OS_PLAN.md, OTA_RELEASE_GUIDE.md, ROADMAP.md
 ├── archiso/                     # ArchISO overlay
-│   ├── packages.custom.x86_64   # Kernel, GPU drivers, Wayland, Gamescope, Fcitx5, Spinel dependencies
+│   ├── packages.custom.x86_64   # Kernel, GPU drivers, Wayland, Gamescope and Spinel dependencies
 │   └── airootfs/                # Rootfs configs, labwc/portals, spinel-install, spinel-update
 ├── docker/                      # Containerized ISO & C++20 cross-build environment
 ├── server/spinel-relay/         # Go TLS relay server for remote sandbox streaming & OTA hosting
@@ -195,3 +195,5 @@ Issues and Pull Requests are welcome! When filing a bug report, please include:
 
 - First-party **Spinel Shell source code, UI frontend, built-in themes, and build/install scripts** in this repository are licensed under the [MIT License](LICENSE).
 - Built OS images bundle third-party open-source and proprietary components (such as the Linux kernel, `labwc`, Mesa, `VTE4`, NVIDIA drivers, Fcitx5, etc.), each governed by its own upstream or EULA terms; every ISO build generates `spinelos-packages-licenses.tsv` and `NOTICE-THIRD-PARTY.txt`.
+
+Architecture audit and staged acceptance: [ARCHITECTURE_AUDIT.md](docs/ARCHITECTURE_AUDIT.md).

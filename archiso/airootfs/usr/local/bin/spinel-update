@@ -194,28 +194,66 @@ get_local_version() {
   fi
 }
 
+# Commit-count releases are ordered only by their numeric triplet. Equal
+# counts with different provenance (including dirty builds) need an explicit
+# decision; string inequality must never advertise an automatic downgrade.
+release_relation() {
+  local current="$1" latest="$2" pattern='^([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})([-+][A-Za-z0-9._+-]+)?$'
+  if [[ $current == "$latest" ]]; then echo current; return; fi
+  if [[ ! $current =~ $pattern ]]; then echo incomparable; return; fi
+  local -a installed=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+  if [[ ! $latest =~ $pattern ]]; then echo incomparable; return; fi
+  local -a offered=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+  local index
+  for index in 0 1 2; do
+    if ((10#${offered[index]} > 10#${installed[index]})); then echo newer; return; fi
+    if ((10#${offered[index]} < 10#${installed[index]})); then echo older; return; fi
+  done
+  echo incomparable
+}
+
 apply_stage_and_restart() {
   local stage_dir="$1"
   local ver="$2"
   local manifest_path="${3:-}"
 
+  if [[ -x /usr/local/bin/spinel-ime-session && ! -x ${stage_dir}/usr/local/bin/spinel-ime-install ]]; then
+    echo 'This bundle predates the first-party input migration; refusing to restore the removed backend.' >&2
+    return 1
+  fi
+
+  if [[ $MODE == ui && ! -x /usr/local/bin/spinel-ime-session ]]; then
+    echo 'The first-party input migration requires upgrade --full before UI-only updates.' >&2
+    return 1
+  fi
+
   if [[ "${MODE}" != "ui" ]]; then
-    if ! pacman -Qq vte4 >/dev/null 2>&1; then
-      echo "==> Installing vte4 runtime for Spinel Terminal..."
-      pacman -Sy --noconfirm --needed vte4
+    for dependency in vte4 iproute2 umu-launcher; do
+      if ! pacman -Qq "$dependency" >/dev/null 2>&1; then
+        pacman -S --noconfirm --needed "$dependency"
+      fi
+    done
+    if [[ -x ${stage_dir}/usr/local/bin/spinel-ime-install ]]; then
+      bash "${stage_dir}/usr/local/bin/spinel-ime-install" --source "${stage_dir}"
     fi
-    for bin in spinel-wine spinel-shell spinel-webui spinel-terminal spinel-files spinel-sandbox spinel-agent-ctl spinel-os-mcp spinel-update; do
+    for bin in spinel-screenshot spinel-proxy-route spinel-wine spinel-proton spinel-windows spinel-pkg spinel-shell spinel-webui spinel-terminal spinel-files spinel-screenshot-editor spinel-sandbox spinel-agent-ctl spinel-os-mcp spinel-update; do
       if [[ -f "${stage_dir}/bin/${bin}" ]]; then
         install -Dm755 "${stage_dir}/bin/${bin}" "/usr/local/bin/${bin}"
       fi
     done
+    if [[ -f "${stage_dir}/assets/spinel-proxy-route.service" ]]; then
+      install -Dm644 "${stage_dir}/assets/spinel-proxy-route.service" /usr/local/lib/systemd/system/spinel-proxy-route.service
+      systemctl daemon-reload
+      systemctl enable spinel-proxy-route.service
+      systemctl restart spinel-proxy-route.service
+    fi
     for icon_svg in spinel-files.svg org.spinelos.Store.svg org.spinelos.Games.svg org.spinelos.WindowsApps.svg; do
       if [[ -f "${stage_dir}/assets/${icon_svg}" ]]; then
         install -Dm644 "${stage_dir}/assets/${icon_svg}" "/usr/share/icons/hicolor/scalable/apps/${icon_svg}"
       fi
     done
     gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
-    for dfile in org.spinelos.files.desktop org.spinelos.Store.desktop org.spinelos.Games.desktop org.spinelos.WindowsApps.desktop org.spinelos.WineOpen.desktop; do
+    for dfile in org.spinelos.files.desktop org.spinelos.Store.desktop org.spinelos.Games.desktop org.spinelos.WindowsApps.desktop org.spinelos.WineOpen.desktop org.spinelos.PkgInstall.desktop; do
       if [[ -f "${stage_dir}/assets/${dfile}" ]]; then
         install -Dm644 "${stage_dir}/assets/${dfile}" "/usr/share/applications/${dfile}"
       fi
@@ -246,17 +284,19 @@ apply_stage_and_restart() {
     mkdir -p /usr/share/spinel-shell/ui
     rm -rf /usr/share/spinel-shell/ui/*
     cp -a "${stage_dir}/ui/." /usr/share/spinel-shell/ui/
+    # Keep legacy OTA packages consistent with the shared runtime installer.
+    rm -rf -- /usr/local/share/spinel-shell/ui
   fi
 
   if [[ "${MODE}" == "full" ]]; then
     echo "==> Updating system packages, SpinelDark theme, Plymouth splash, labwc & system scripts (--full)..."
     local -a full_pkgs=(
-      flatpak bubblewrap ffmpeg vte4 zstd curl openssl plymouth mako libnotify swaylock swayidle grim slurp brightnessctl power-profiles-daemon
+      flatpak bubblewrap podman distrobox ffmpeg vte4 zstd curl openssl plymouth mako libnotify swaylock swayidle grim slurp brightnessctl power-profiles-daemon
       zram-generator btrfs-progs ntfs-3g exfatprogs snapper reflector
       spice-vdagent file-roller 7zip gvfs mousepad ristretto papers cups cups-pdf system-config-printer
       wlr-randr wl-clipboard wl-clip-persist os-prober
       polkit-gnome xdg-desktop-portal-gtk noto-fonts-cjk noto-fonts-emoji
-      fcitx5 fcitx5-rime fcitx5-gtk
+      wayland libxkbcommon glib2 pango cairo fontconfig util-linux procps-ng
     )
     local -a missing_pkgs=()
     local pkg_item
@@ -274,24 +314,18 @@ apply_stage_and_restart() {
       echo "==> Required Spinel OS system packages are already installed."
     fi
     fc-cache -f >/dev/null 2>&1 || true
-    for legacy_ime in fcitx5-pinyin-zhwiki rime-pinyin-simp fcitx5-chinese-addons fcitx5-configtool fcitx5-qt; do
-      if pacman -Qq "$legacy_ime" >/dev/null 2>&1; then
-        echo "==> Removing legacy/heavy IME package $legacy_ime..."
-        pacman -Rns --noconfirm "$legacy_ime" 2>/dev/null || pacman -Rdd --noconfirm "$legacy_ime" 2>/dev/null || true
-      fi
-    done
+
     if [[ -e /dev/virtio-ports/com.redhat.spice.0 ]]; then
       systemctl enable --now spice-vdagentd.service 2>/dev/null || true
     fi
     systemctl enable --now power-profiles-daemon.service 2>/dev/null || true
     systemctl enable --now cups.service 2>/dev/null || true
 
-    mkdir -p /etc/xdg/labwc /etc/xdg/xdg-desktop-portal /etc/udev/rules.d /etc/polkit-1/rules.d /etc/plymouth /usr/share/themes/SpinelDark /usr/share/themes/SpinelLight /usr/share/fcitx5/themes /usr/share/plymouth/themes/spinelos /usr/share/grub/themes/spinelos /boot/grub/themes/spinelos /usr/share/pixmaps /usr/share/icons/hicolor/256x256/apps /usr/share/icons/hicolor/scalable/apps
+    mkdir -p /etc/xdg/labwc /etc/xdg/xdg-desktop-portal /etc/udev/rules.d /etc/polkit-1/rules.d /etc/plymouth /usr/share/themes/SpinelDark /usr/share/themes/SpinelLight /usr/share/plymouth/themes/spinelos /usr/share/grub/themes/spinelos /boot/grub/themes/spinelos /usr/share/pixmaps /usr/share/icons/hicolor/256x256/apps /usr/share/icons/hicolor/scalable/apps
     [[ -d "${stage_dir}/full/labwc" ]] && cp -a "${stage_dir}/full/labwc/." /etc/xdg/labwc/
     [[ -d "${stage_dir}/full/portals" ]] && cp -a "${stage_dir}/full/portals/." /etc/xdg/xdg-desktop-portal/
     [[ -d "${stage_dir}/full/SpinelDark" ]] && cp -a "${stage_dir}/full/SpinelDark/." /usr/share/themes/SpinelDark/
     [[ -d "${stage_dir}/full/SpinelLight" ]] && cp -a "${stage_dir}/full/SpinelLight/." /usr/share/themes/SpinelLight/
-    [[ -d "${stage_dir}/full/fcitx5-themes" ]] && cp -a "${stage_dir}/full/fcitx5-themes/." /usr/share/fcitx5/themes/
     [[ -d "${stage_dir}/full/plymouth-theme" ]] && cp -a "${stage_dir}/full/plymouth-theme/." /usr/share/plymouth/themes/spinelos/
     if [[ -d "${stage_dir}/full/grub-theme" ]]; then
       cp -a "${stage_dir}/full/grub-theme/." /usr/share/grub/themes/spinelos/
@@ -337,6 +371,15 @@ apply_stage_and_restart() {
     [[ -f "${stage_dir}/full/49-spinelos-udisks.rules" ]] && install -Dm644 "${stage_dir}/full/49-spinelos-udisks.rules" /etc/polkit-1/rules.d/49-spinelos-udisks.rules
     systemctl reload-or-restart polkit.service 2>/dev/null || true
     [[ -f "${stage_dir}/full/75-spinel-fonts.conf" ]] && install -Dm644 "${stage_dir}/full/75-spinel-fonts.conf" /etc/fonts/conf.d/75-spinel-fonts.conf
+    [[ -f "${stage_dir}/full/10-spinel-mirrors.conf" ]] && install -Dm644 "${stage_dir}/full/10-spinel-mirrors.conf" /etc/containers/registries.conf.d/10-spinel-mirrors.conf
+    if [[ -n "${TARGET_USER}" && "${TARGET_USER}" != "root" ]]; then
+      for subf in /etc/subuid /etc/subgid; do
+        touch "${subf}"
+        if ! grep -q "^${TARGET_USER}:" "${subf}" 2>/dev/null; then
+          printf '%s:100000:65536\n' "${TARGET_USER}" >> "${subf}"
+        fi
+      done
+    fi
     if [[ -f /usr/share/fontconfig/conf.avail/70-no-bitmaps-except-emoji.conf ]]; then
       ln -sf /usr/share/fontconfig/conf.avail/70-no-bitmaps-except-emoji.conf /etc/fonts/conf.d/70-no-bitmaps-except-emoji.conf
     fi
@@ -385,16 +428,15 @@ apply_stage_and_restart() {
       GDK_BACKEND="wayland" \
       XDG_CURRENT_DESKTOP="SpinelOS:GNOME" \
       GTK_THEME="Adwaita" \
-      XMODIFIERS="@im=fcitx" \
-      QT_IM_MODULE="fcitx" \
-      SDL_IM_MODULE="fcitx" \
+      GTK_IM_MODULE="wayland" \
+      XMODIFIERS="" \
+      QT_IM_MODULE="" \
+      SDL_IM_MODULE="" \
       SPINEL_OTA_MODE="${MODE}" \
       SPINEL_NO_KILL_WEBUI="${NO_KILL_WEBUI}" \
       bash -s <<'RESTART_EOF'
 set -u
-if command -v xdg-mime >/dev/null 2>&1; then
-  xdg-mime default org.spinelos.files.desktop inode/directory >/dev/null 2>&1 || true
-fi
+# User MIME choices override /etc/xdg/mimeapps.list and survive upgrades.
 WAYLAND_SOCK="$(ls "${XDG_RUNTIME_DIR}"/wayland-* 2>/dev/null | grep -v '\.lock$' | head -n1 || true)"
 if [[ -z "${WAYLAND_SOCK}" ]]; then
   echo "[WARN] 未检测到活跃的 Wayland 桌面会话，文件已更新，下次登录桌面即生效。"
@@ -421,7 +463,7 @@ if [[ -n "${LABWC_PID}" && -r "/proc/${LABWC_PID}/environ" ]]; then
     export LIBGL_ALWAYS_SOFTWARE=1
   fi
 fi
-systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GTK_THEME XMODIFIERS QT_IM_MODULE SDL_IM_MODULE WLR_RENDERER GSK_RENDERER WEBKIT_DISABLE_DMABUF_RENDERER WEBKIT_DISABLE_COMPOSITING_MODE LIBGL_ALWAYS_SOFTWARE 2>/dev/null || true
+systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GTK_THEME GTK_IM_MODULE XMODIFIERS QT_IM_MODULE SDL_IM_MODULE WLR_RENDERER GSK_RENDERER WEBKIT_DISABLE_DMABUF_RENDERER WEBKIT_DISABLE_COMPOSITING_MODE LIBGL_ALWAYS_SOFTWARE 2>/dev/null || true
 
 launch_bg() {
   if command -v systemd-run >/dev/null 2>&1 && systemctl --user is-active default.target >/dev/null 2>&1; then
@@ -459,14 +501,10 @@ if [[ "${SPINEL_OTA_MODE}" == "full" ]]; then
       launch_bg sh -c "exec swayidle -w before-sleep 'spinel-lock' </dev/null >/tmp/spinel-idle.log 2>&1"
     fi
   fi
-  dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP GTK_THEME 2>/dev/null || true
+  dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP GTK_THEME GTK_IM_MODULE XMODIFIERS QT_IM_MODULE SDL_IM_MODULE 2>/dev/null || true
   systemctl --user restart xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr >/dev/null 2>&1 || true
 fi
 
-if command -v fcitx5 >/dev/null 2>&1; then
-  pkill -x fcitx5 2>/dev/null || true
-  sleep 0.15
-fi
 if [[ "${SPINEL_NO_KILL_WEBUI}" != "1" ]]; then
   pkill -x spinel-webui 2>/dev/null || true
 fi
@@ -490,9 +528,8 @@ if command -v wl-clip-persist >/dev/null 2>&1; then
   pkill -u "${USER}" -x wl-clip-persist 2>/dev/null || true
   launch_bg sh -c 'exec wl-clip-persist --clipboard regular </dev/null >/tmp/spinel-clip.log 2>&1'
 fi
-if command -v fcitx5 >/dev/null 2>&1; then
-  sleep 0.35
-  launch_bg sh -c 'exec fcitx5 </dev/null >/tmp/spinel-fcitx5.log 2>&1'
+if [[ ${MODE:-${SPINEL_OTA_MODE:-app}} != ui ]]; then
+  launch_bg /usr/local/bin/spinel-ime-session --restart
 fi
 RESTART_EOF
   fi
@@ -569,6 +606,15 @@ fi
 MANIFEST="${WORK_DIR}/latest.json"
 MANIFEST_SIG="${WORK_DIR}/latest.json.sig"
 
+if [[ ! -r ${OTA_PUBKEY} ]] || ! command -v openssl >/dev/null 2>&1; then
+  if [[ ${JSON_OUT} -eq 1 ]]; then
+    echo '{"ok":false,"error":"signature_verification_unavailable"}'
+  else
+    echo '[ERROR] 缺少可信 OTA 公钥或 OpenSSL，无法验签，已停止在线更新。请从可信安装介质恢复。' >&2
+  fi
+  exit 1
+fi
+
 if ! curl_fetch "${OTA_BASE_URL}/latest.json" "${MANIFEST}" 0; then
   if [[ "${JSON_OUT}" -eq 1 ]]; then
     printf '{"ok":false,"error":"fetch_manifest_failed","current_version":"%s"}\n' "$(json_escape "${CUR_VER}")"
@@ -578,8 +624,7 @@ if ! curl_fetch "${OTA_BASE_URL}/latest.json" "${MANIFEST}" 0; then
   exit 1
 fi
 
-SIG_VERIFIED="unconfigured"
-if [[ -f "${OTA_PUBKEY}" ]] && command -v openssl >/dev/null 2>&1; then
+SIG_VERIFIED="verified"
   if ! curl_fetch "${OTA_BASE_URL}/latest.json.sig" "${MANIFEST_SIG}" 0; then
     if [[ "${JSON_OUT}" -eq 1 ]]; then
       echo '{"ok":false,"error":"fetch_signature_failed"}'
@@ -596,8 +641,6 @@ if [[ -f "${OTA_PUBKEY}" ]] && command -v openssl >/dev/null 2>&1; then
     fi
     exit 1
   fi
-  SIG_VERIFIED="verified"
-fi
 
 LATEST_VER="$(json_field "${MANIFEST}" "version")"
 LATEST_COMMIT="$(json_field "${MANIFEST}" "commit")"
@@ -621,14 +664,13 @@ if [[ "${BUNDLE_NAME}" == *"/"* || "${BUNDLE_NAME}" == *".."* ]]; then
   exit 1
 fi
 
+UPDATE_RELATION=$(release_relation "$CUR_VER" "$LATEST_VER")
 UPD_AVAIL=false
-if [[ "${CUR_VER}" != "${LATEST_VER}" ]]; then
-  UPD_AVAIL=true
-fi
+if [[ $UPDATE_RELATION == newer ]]; then UPD_AVAIL=true; fi
 
 if [[ "${SUBCMD}" == "check" ]]; then
   if [[ "${JSON_OUT}" -eq 1 ]]; then
-    printf '{"ok":true,"current_version":"%s","latest_version":"%s","commit":"%s","built_at":"%s","update_available":%s,"size_bytes":%s,"signature":"%s","notes":"%s","account":"%s"}\n' \
+    printf '{"ok":true,"current_version":"%s","latest_version":"%s","commit":"%s","built_at":"%s","update_available":%s,"size_bytes":%s,"signature":"%s","notes":"%s","account":"%s","update_relation":"%s"}\n' \
       "$(json_escape "${CUR_VER}")" \
       "$(json_escape "${LATEST_VER}")" \
       "$(json_escape "${LATEST_COMMIT}")" \
@@ -637,7 +679,8 @@ if [[ "${SUBCMD}" == "check" ]]; then
       "${BUNDLE_SIZE:-0}" \
       "${SIG_VERIFIED}" \
       "$(json_escape "${NOTES}")" \
-      "$(json_escape "${RELAY_ACCOUNT}")"
+      "$(json_escape "${RELAY_ACCOUNT}")" \
+      "$UPDATE_RELATION"
   else
     echo "账号:       ${RELAY_ACCOUNT:-私有源}"
     echo "当前版本:   ${CUR_VER}"
@@ -647,11 +690,20 @@ if [[ "${SUBCMD}" == "check" ]]; then
     [[ -n "${NOTES}" ]] && echo "更新说明:   ${NOTES}"
     if [[ "${UPD_AVAIL}" == "true" ]]; then
       echo "状态: 发现新版本，可运行 sudo spinel-update --full 升级。"
+    elif [[ $UPDATE_RELATION == older ]]; then
+      echo '状态: 当前本机版本比云端版本更新，保留本机版本。'
+    elif [[ $UPDATE_RELATION == incomparable ]]; then
+      echo '状态: 云端版本与本机来源不同或无法排序，不自动替换。'
     else
       echo "状态: 已是最新版本（如需同步系统包与主题可运行 sudo spinel-update --full）。"
     fi
   fi
   exit 0
+fi
+
+if [[ ( $UPDATE_RELATION == older || $UPDATE_RELATION == incomparable ) && $FORCE -eq 0 ]]; then
+  echo '[ERROR] 云端版本更旧或无法确认更新顺序，拒绝替换当前系统。如确认需要回退，请显式使用 --force。' >&2
+  exit 1
 fi
 
 if [[ "${UPD_AVAIL}" == "false" && "${FORCE}" -eq 0 && "${MODE}" != "full" ]]; then

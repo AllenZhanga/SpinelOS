@@ -50,6 +50,14 @@ ProxyConfig resolve_effective_proxy();
 std::vector<std::pair<std::string, std::string>> build_effective_proxy_envs();
 void launch_browser_command(std::vector<std::string> args, const std::string &tag,
                             const std::string &working_dir = {}, std::size_t program_index = 0);
+bool open_default_uri(const std::string &uri, const std::string &tag = "OpenDefault");
+bool open_path_default(const std::string &path, const std::string &tag = "OpenPath");
+bool launch_default_browser(const std::string &tag = "Browser:Default");
+void push_default_apps(AppState *state);
+void set_default_app(AppState *state, const std::string &type, const std::string &app);
+void push_background_settings(AppState *state);
+void change_background_setting(AppState *state, const std::string &kind, const std::string &scope,
+                               const std::string &id, const std::string &action);
 bool open_url_in_browser(const std::string &url, const std::string &tag = "OpenURL");
 void sync_process_proxy_env();
 void push_proxy_config(AppState *state);
@@ -100,7 +108,7 @@ struct GpuDriverUpdateInfo {
     std::vector<std::string> gpu_updates;
 };
 
-GpuDriverUpdateInfo collect_gpu_driver_update_info();
+GpuDriverUpdateInfo collect_gpu_driver_update_info(GCancellable *cancel = nullptr);
 std::vector<DoctorCheckItem> run_system_health_checks();
 std::string redact_sensitive_text(const std::string &raw);
 std::string build_redacted_diagnostic_report();
@@ -110,25 +118,26 @@ std::string collect_doctor_summary_json();
 std::string collect_redacted_logs_tail(const std::string &source, size_t max_lines = 80);
 
 struct ImeStatusSnapshot {
+    bool native = false;
     bool installed = false;
     bool running = false;
     bool active_zh = false;
     bool traditional = false;
-    bool rime_ice = false;
+    bool shift_switch = true;
+    int page_size = 7;
+    std::uint64_t dictionary_entries = 0;
 };
 
-void ensure_fcitx5_defaults(bool is_light);
-void sync_fcitx5_theme(bool is_light);
+void ensure_input_defaults(bool is_light);
+void sync_input_theme(bool is_light);
 void ensure_terminal_defaults(bool is_light);
 void sync_terminal_theme(bool is_light);
 ImeStatusSnapshot query_ime_status();
 void set_ime_active_mode(AppState *state, bool chinese);
 void toggle_ime_active_mode(AppState *state);
-void set_ime_traditional(AppState *state, bool traditional);
+bool set_ime_preferences(AppState *state, const std::string &payload);
 void push_ime_state(AppState *state);
-void set_ime_engine(AppState *state, const std::string &engine);
-void install_rime_ice_dict(AppState *state);
-void restart_fcitx5_daemon(AppState *state);
+void restart_input_daemon(AppState *state);
 
 void push_perms_state(AppState *state);
 void apply_flatpak_perm(AppState *state, const std::string &payload);

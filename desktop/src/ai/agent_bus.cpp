@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -33,12 +34,87 @@ namespace spinel::ai {
 namespace {
 
 std::mutex g_srv_mu;
+std::mutex g_admin_mu;
+std::string g_admin_token;
 std::atomic<bool> g_srv_running{false};
 std::atomic<int> g_active_workers{0};
 std::thread g_srv_thread;
 int g_listen_fd = -1;
 int g_wake_pipe[2]{-1, -1};
 std::string g_bound_sock;
+
+std::string generate_admin_token_hex() {
+    unsigned char buf[16]{};
+    bool ok = false;
+    int fd = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        ssize_t n = ::read(fd, buf, sizeof(buf));
+        ::close(fd);
+        ok = (n == static_cast<ssize_t>(sizeof(buf)));
+    }
+    if (!ok) {
+        uint64_t t = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+        uint64_t p = static_cast<uint64_t>(::getpid());
+        uint64_t mix = t ^ (p * 0x9e3779b97f4a7c15ULL);
+        for (size_t i = 0; i < sizeof(buf); ++i) {
+            mix = mix * 6364136223846793005ULL + 1442695040888963407ULL;
+            buf[i] = static_cast<unsigned char>((mix >> 24) & 0xff);
+        }
+    }
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(sizeof(buf) * 2);
+    for (unsigned char b : buf) {
+        out.push_back(kHex[(b >> 4) & 0xf]);
+        out.push_back(kHex[b & 0xf]);
+    }
+    return out;
+}
+
+bool constant_time_token_eq(const std::string &a, const std::string &b) {
+    if (a.empty() || a.size() != b.size()) return false;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+    }
+    return diff == 0;
+}
+
+std::string current_server_admin_token() {
+    std::lock_guard<std::mutex> lock(g_admin_mu);
+    return g_admin_token;
+}
+
+bool peer_socket_may_admin(int cfd) {
+    ucred uc{};
+    socklen_t len = sizeof(uc);
+    if (::getsockopt(cfd, SOL_SOCKET, SO_PEERCRED, &uc, &len) != 0) {
+        return false;
+    }
+    if (uc.uid != ::getuid()) return false;
+    if (uc.pid <= 1) return false;
+
+    std::error_code ec;
+    fs::path pdir = fs::path("/proc") / std::to_string(uc.pid);
+    fs::path exe = fs::read_symlink(pdir / "exe", ec);
+    if (!ec && exe.filename() == "spinel-os-mcp") {
+        return false;
+    }
+    std::ifstream efs(pdir / "environ", std::ios::binary);
+    if (efs.is_open()) {
+        std::string env((std::istreambuf_iterator<char>(efs)), std::istreambuf_iterator<char>());
+        if (env.find("SPINEL_IN_SANDBOX=1") != std::string::npos ||
+            env.find("SPINEL_SANDBOX_SHELL=1") != std::string::npos) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string dispatch_agent_bus_json_internal(const std::string &req_json,
+                                             bool enforce_perms,
+                                             bool allow_blocking_approval,
+                                             bool peer_may_admin);
 
 std::string make_envelope(const std::string &id_raw,
                           bool ok,
@@ -70,6 +146,7 @@ struct WorkerGuard {
 
 void handle_client_socket(int cfd) {
     WorkerGuard guard;
+    const bool may_admin = peer_socket_may_admin(cfd);
     std::string req_buf;
     char chunk[4096];
     while (g_srv_running.load()) {
@@ -89,7 +166,7 @@ void handle_client_socket(int cfd) {
         if (nl != std::string::npos) {
             std::string line = req_buf.substr(0, nl);
             if (!line.empty() && line.back() == '\r') line.pop_back();
-            std::string resp = dispatch_agent_bus_json(line, true, true) + "\n";
+            std::string resp = dispatch_agent_bus_json_internal(line, true, true, may_admin) + "\n";
             size_t off = 0;
             while (off < resp.size()) {
                 ssize_t w = ::send(cfd, resp.data() + off, resp.size() - off, MSG_NOSIGNAL);
@@ -134,6 +211,15 @@ void bus_accept_loop() {
 std::string dispatch_agent_bus_json(const std::string &req_json,
                                     bool enforce_perms,
                                     bool allow_blocking_approval) {
+    return dispatch_agent_bus_json_internal(req_json, enforce_perms, allow_blocking_approval, !enforce_perms);
+}
+
+namespace {
+
+std::string dispatch_agent_bus_json_internal(const std::string &req_json,
+                                             bool enforce_perms,
+                                             bool allow_blocking_approval,
+                                             bool peer_may_admin) {
     std::string id_raw;
     std::string method;
     std::string client_id = "local";
@@ -153,6 +239,23 @@ std::string dispatch_agent_bus_json(const std::string &req_json,
 
     std::map<std::string, std::string> p;
     json_parse_flat_object(params_raw, p);
+
+    if (method == "approval.resolve") {
+        if (enforce_perms) {
+            std::string srv_tok = current_server_admin_token();
+            std::string req_tok = param_str(p, "admin_token");
+            if (!peer_may_admin || srv_tok.empty() || !constant_time_token_eq(req_tok, srv_tok)) {
+                append_agent_audit(client_id, method, PermDecision::Deny, "unauthorized_resolve");
+                return make_envelope(id_raw, false, "deny", "",
+                                     "approval.resolve 仅限可信本地桌面端或管理员令牌裁决，禁止 Agent 自行审批");
+            }
+        }
+        std::string aid = param_str(p, "id", param_str(p, "approval_id"));
+        std::string dec = param_str(p, "decision");
+        bool ok = resolve_pending_approval(aid, dec);
+        append_agent_audit(client_id, method, PermDecision::Allow, aid + "=" + dec);
+        return make_envelope(id_raw, ok, "allow", ok ? "{\"resolved\":true}" : "", ok ? "" : "未找到挂起的审批或 decision 无效");
+    }
 
     PermDecision decision = PermDecision::Allow;
     std::string deny_reason;
@@ -415,16 +518,10 @@ std::string dispatch_agent_bus_json(const std::string &req_json,
         return make_envelope(id_raw, true, "allow", serialize_approvals_json(items), "");
     }
 
-    if (method == "approval.resolve") {
-        std::string aid = param_str(p, "id", param_str(p, "approval_id"));
-        std::string dec = param_str(p, "decision");
-        bool ok = resolve_pending_approval(aid, dec);
-        append_agent_audit(client_id, method, PermDecision::Allow, aid + "=" + dec);
-        return make_envelope(id_raw, ok, "allow", ok ? "{\"resolved\":true}" : "", ok ? "" : "未找到挂起的审批或 decision 无效");
-    }
-
     return make_envelope(id_raw, false, "deny", "", "未实现的方法: " + method);
 }
+
+}  // namespace
 
 bool start_agent_bus_server(std::string *bound_path_out) {
     std::lock_guard<std::mutex> lock(g_srv_mu);
@@ -442,8 +539,26 @@ bool start_agent_bus_server(std::string *bound_path_out) {
     fs::create_directories(fs::path(sock_path).parent_path(), ec);
     fs::remove(sock_path, ec);
 
+    std::string admin_tok = generate_admin_token_hex();
+    std::string admin_path = agent_bus_admin_token_path();
+    {
+        std::lock_guard<std::mutex> alock(g_admin_mu);
+        g_admin_token = admin_tok;
+    }
+    int tfd = ::open(admin_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (tfd >= 0) {
+        std::string payload = admin_tok + "\n";
+        ssize_t unused_w = ::write(tfd, payload.data(), payload.size());
+        (void)unused_w;
+        ::fchmod(tfd, 0600);
+        ::close(tfd);
+    }
+
     if (::pipe(g_wake_pipe) != 0) {
         g_wake_pipe[0] = g_wake_pipe[1] = -1;
+        fs::remove(admin_path, ec);
+        std::lock_guard<std::mutex> alock(g_admin_mu);
+        g_admin_token.clear();
         return false;
     }
 
@@ -452,6 +567,9 @@ bool start_agent_bus_server(std::string *bound_path_out) {
         ::close(g_wake_pipe[0]);
         ::close(g_wake_pipe[1]);
         g_wake_pipe[0] = g_wake_pipe[1] = -1;
+        fs::remove(admin_path, ec);
+        std::lock_guard<std::mutex> alock(g_admin_mu);
+        g_admin_token.clear();
         return false;
     }
 
@@ -465,6 +583,9 @@ bool start_agent_bus_server(std::string *bound_path_out) {
         ::close(g_wake_pipe[0]);
         ::close(g_wake_pipe[1]);
         g_wake_pipe[0] = g_wake_pipe[1] = -1;
+        fs::remove(admin_path, ec);
+        std::lock_guard<std::mutex> alock(g_admin_mu);
+        g_admin_token.clear();
         return false;
     }
 
@@ -508,7 +629,12 @@ void stop_agent_bus_server() {
     if (!g_bound_sock.empty()) {
         std::error_code ec;
         fs::remove(g_bound_sock, ec);
+        fs::remove(g_bound_sock + ".admin", ec);
         g_bound_sock.clear();
+    }
+    {
+        std::lock_guard<std::mutex> alock(g_admin_mu);
+        g_admin_token.clear();
     }
 }
 

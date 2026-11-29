@@ -58,7 +58,7 @@ constexpr CapabilityMeta kCapabilityTable[] = {
     {"action.service_control", AgentCapabilityTier::Tier3HostControl, "tier3_policy", "启停宿主机系统/AI 服务"},
     {"action.workspace_focus", AgentCapabilityTier::Tier3HostControl, "tier3_policy", "切换宿主机工作区或激活窗口"},
     {"approval.request", AgentCapabilityTier::Tier3HostControl, "tier3_policy", "发起人工交互审批请求"},
-    {"approval.resolve", AgentCapabilityTier::Tier0Observe, "tier0_observe", "裁决挂起的审批请求"},
+    {"approval.resolve", AgentCapabilityTier::Tier3HostControl, "tier3_policy", "裁决挂起的审批请求（仅限可信本地控制台）"},
 };
 
 bool parse_bool_str(const std::string &v, bool fallback) {
@@ -181,6 +181,10 @@ bool classify_agent_capability(const std::string &capability, CapabilityMeta &ou
 
 PermDecision check_agent_capability(const std::string &capability, std::string &reason_out) {
     reason_out.clear();
+    if (capability == "approval.resolve") {
+        reason_out = "approval.resolve 仅限本地桌面控制台或管理员令牌裁决，禁止 Agent 自行审批。";
+        return PermDecision::Deny;
+    }
     CapabilityMeta meta{};
     if (!classify_agent_capability(capability, meta)) {
         reason_out = "未知能力，默认拒绝: " + capability;

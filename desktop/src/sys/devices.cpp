@@ -886,7 +886,7 @@ void open_mount_folder(AppState *state, const std::string &mount_path) {
         return;
     }
     append_app_log("[Devices] 打开挂载目录: " + mount_path);
-    spawn_argv_detached({"spinel-files", mount_path});
+    if (!open_path_default(mount_path, "MountFolder")) emit_devices_feedback(state, false, "无法打开目录，请检查默认文件夹应用。");
 }
 
 void set_block_fstab_mount(AppState *state, const std::string &payload) {

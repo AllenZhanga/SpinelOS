@@ -207,6 +207,12 @@
           <stop offset="0%" stop-color="#ffffff"/>
           <stop offset="100%" stop-color="#e2e8f0"/>
         </linearGradient>`,
+      clashverge: `
+        <linearGradient id="${uid}_bg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#38bdf8"/>
+          <stop offset="52%" stop-color="#3b82f6"/>
+          <stop offset="100%" stop-color="#1e40af"/>
+        </linearGradient>`,
       chromium: `
         <linearGradient id="${uid}_bg" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0%" stop-color="#93c5fd"/>
@@ -347,6 +353,11 @@
         <path d="M32 32L32 52A20 20 0 0 1 14.7 22z" fill="#34a853"/>
         <circle cx="32" cy="32" r="10.2" fill="#ffffff"/>
         <circle cx="32" cy="32" r="7.4" fill="#1a73e8"/>`,
+      clashverge: `
+        <path d="M18 22l5-6 6 5h6l6-5 5 6v14c0 8.5-6.2 14-14 14s-14-5.5-14-14V22z" fill="rgba(255,255,255,0.22)" stroke="#ffffff" stroke-width="2.6" stroke-linejoin="round"/>
+        <circle cx="26.5" cy="33" r="2.6" fill="#ffffff"/>
+        <circle cx="37.5" cy="33" r="2.6" fill="#ffffff"/>
+        <path d="M29.5 39.5c1.5 1.4 3.5 1.4 5 0" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round"/>`,
       chromium: `
         <circle cx="32" cy="32" r="20" fill="#3b82f6"/>
         <path d="M32 32l17.3-10A20 20 0 0 1 32 52z" fill="#93c5fd"/>
@@ -430,6 +441,7 @@
     const s = (appIdOrTitle || "").toLowerCase();
     if (s.includes("steam")) return "steam";
     if (s.includes("gamescope")) return "gamepad";
+    if (s.includes("clash-verge") || s.includes("clash verge")) return "clashverge";
     if (s.includes("chromium")) return "chromium";
     if (s.includes("chrome")) return "chrome";
     if (s.includes("firefox")) return "firefox";
@@ -556,20 +568,6 @@
       btn.append(icon, label);
       grid.appendChild(btn);
     });
-
-    state.steamGames.slice(0, 6).forEach((g) => {
-      const btn = document.createElement("button");
-      btn.className = "shortcut-item";
-      btn.setAttribute("data-cmd", `steam:launch:${g.appid}`);
-      const icon = document.createElement("div");
-      icon.className = "shortcut-icon is-cover";
-      fillIconContainer(icon, g.cover_uri || findAppIconUri(["steam"]), "steam", g.name);
-      const label = document.createElement("span");
-      label.className = "shortcut-label";
-      label.textContent = g.name;
-      btn.append(icon, label);
-      grid.appendChild(btn);
-    });
   }
 
   document.body.classList.add("theme-light");
@@ -631,6 +629,12 @@
     if (wpClearBtn) {
       wpClearBtn.disabled = !String(data.wallpaper_image || "").trim();
     }
+    const wallpaperPath = String(data.wallpaper_image || "");
+    document.querySelectorAll("[data-wallpaper]").forEach((button) => {
+      const selected = wallpaperPath.endsWith(`/wallpapers/${button.dataset.wallpaper}.png`);
+      button.classList.toggle("active", selected);
+      button.setAttribute("aria-pressed", String(selected));
+    });
     if (!grid || !Array.isArray(state.availableThemes)) return;
     grid.innerHTML = "";
     state.availableThemes.forEach((t) => {
@@ -698,6 +702,7 @@
     const syncLabel = () => {
       const opt = sel.options[sel.selectedIndex] || sel.options[0];
       btn.textContent = opt ? opt.textContent : "请选择";
+      btn.disabled = sel.disabled;
     };
     syncLabel();
 
@@ -707,6 +712,7 @@
 
     btn.addEventListener("click", (ev) => {
       ev.stopPropagation();
+      if (sel.disabled) return;
       if (openSelectOwner === wrap) {
         closeCustomSelectMenu();
         return;
@@ -898,7 +904,9 @@
     document.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") closeLaunchpadMenu(true);
     });
-    document.querySelector("#app-store .app-scroll")?.addEventListener("scroll", () => closeLaunchpadMenu());
+    document.querySelector("#app-store .app-scroll")?.addEventListener("scroll", () => {
+      if (launchpadMenuApp) closeLaunchpadMenu();
+    }, { passive: true });
     window.addEventListener("blur", () => closeLaunchpadMenu());
     window.__spinelLaunchpadFeedback = (ok, message) => showFeedback("launchpad-feedback", message, !ok);
   }

@@ -48,12 +48,14 @@
 - **悬浮 Dock、桌面交互与多主题引擎**：支持 Dock 拖拽排序与右键菜单，遵循统一视觉规范 [docs/UI_SPEC.md](docs/UI_SPEC.md)，内置多套主题（默认 `tahoe-light` 浅色液态玻璃）及自定义本地壁纸图片，搭配原生截图（`spinel-screenshot`）与锁屏（`spinel-lock`）。
 
 ### 2. 全自研日用与生产力组件
-- **原生文件管理器 (`spinel-files`)**：基于 `GtkListView`/`GtkGridView` + `GListStore` 虚拟化视图与异步目录扫描，支持 `FileManager1` 在文件夹中显示，以及右键内置压缩/解压。
-- **多标签终端 (`spinel-terminal`)**：基于 `GTK4 + VTE4`（`Super + Enter` / `Ctrl + T` 继承工作目录 / `Ctrl + Shift + C/V` / `Ctrl + F`），配色与字体随系统主题同步。
+- **原生文件管理器 (`spinel-files`)**：基于 `GtkListView`/`GtkGridView` + `GListStore` 虚拟化视图与异步目录扫描，支持 `FileManager1` 在文件夹中显示、右键内置压缩/解压、[文件传输进度与取消](docs/FILE_TRANSFERS.md)，以及[属性和文件夹大小统计](docs/FILE_PROPERTIES.md)。
+- **[截图与标注](docs/SCREENSHOT.md)**：区域/全屏截图后添加箭头、矩形框、中文文字与马赛克，支持撤销/重做，完成后保存并复制标注结果。
+- **多标签终端 (`spinel-terminal`)**：基于 `GTK4 + VTE4`（`Super + Enter` / `Ctrl + T` 继承工作目录 / `Ctrl + C/V`（兼容 `Ctrl + Shift + C/V`）/ `Ctrl + F`），配色与字体随系统主题同步。
 - **独立拆分的功能窗口 (`spinel-webui`)**：
   - **Spinel 应用中心**：全部采用宿主机原生安装（`pacman` 与官方原生包），覆盖浏览器、LibreOffice、PDF/笔记工具、VS Code、容器工具与本地大模型引擎。
   - **系统监视器 & Spinel Doctor**：独立进程与 `PSS` 内存监控、分类系统/服务/AI 审计日志查看（`?mode=monitor`）以及一键系统体检（`?mode=doctor`）。
   - **精细化系统设置**：Wi-Fi/网络与蓝牙、显示与缩放、声音与电源、交互式全局快捷键录制（自动同步 `labwc`）、Btrfs `snapper` 快照管理与分类「权限与安全」。
+  - **[默认应用](docs/DEFAULT_APPLICATIONS.md)**：按 Linux MIME 标准选择默认浏览器和常见文件类型的打开应用，统一系统打开入口，升级保留账户选择。
 
 ### 3. AI 原生 OS 基础设施与平行沙箱
 > 完整使用与排查说明见 [docs/AI_OS_GUIDE.md](docs/AI_OS_GUIDE.md) · [docs/AI_OS_PLAN.md](docs/AI_OS_PLAN.md)
@@ -70,10 +72,12 @@
 - **游戏中心 & 本地 Windows 程序支持**：自动扫描本地 Steam 游戏库与封面图，支持直达 **Steam** 或 **Gamescope 主机大屏模式**、逐游戏调节 MangoHud/GameMode/缩放，并支持按需安装 Wine（`spinel-wine`，虚拟 C 盘位于 `~/.local/share/spinelos/wine-prefix/drive_c`）。
 
 ### 5. 真正面向中文用户的日用体验
-- **Fcitx5 Wayland 输入法开箱可用**：预置中文拼音（`fcitx5-chinese-addons`）、可选 **Rime 雾凇拼音**、`Noto Color Emoji` 回退及浅/深色 9-patch 磨砂皮肤。
+- **Spinel 自研输入法开箱可用**：独立 Wayland 服务，支持全拼、简拼、简全混拼、个人学习与离线英文候选；默认分发授权词库。当前优先支持 SpinelOS／labwc，其他环境见 [运行范围](input-method/docs/RUNTIME.md)。
 - **系统级代理自动接管**：HTTP / SOCKS 代理设置（或外部 `org.gnome.system.proxy` 工具如 Clash/Monocloud）自动同步至浏览器与 Steam。
 
 ---
+
+架构审计、分阶段验收与本轮模块收敛见 [ARCHITECTURE_AUDIT.md](docs/ARCHITECTURE_AUDIT.md)。
 
 ## 为什么不用传统桌面？
 
@@ -130,7 +134,7 @@ chmod +x scripts/build-iso.sh docker/build-inside-container.sh
 │   └── ui/                      # 设置、应用中心、游戏中心、监视器、Doctor 与安装器界面
 ├── docs/                        # UI_SPEC.md、AI_OS_GUIDE.md、AI_OS_PLAN.md、OTA_RELEASE_GUIDE.md、ROADMAP.md
 ├── archiso/                     # ArchISO 定制覆盖层
-│   ├── packages.custom.x86_64   # 内核、显卡、Wayland、Gamescope、Fcitx5 与 Spinel 依赖包清单
+│   ├── packages.custom.x86_64   # 内核、显卡、Wayland、Gamescope 与 Spinel 依赖包清单
 │   └── airootfs/                # 根文件系统配置、labwc/portals、spinel-install、spinel-update
 ├── docker/                      # 容器化 ISO 与 C++20 交叉构建环境
 ├── server/spinel-relay/         # Go TLS 中继服务端（远程沙箱串流 + 云端 OTA 分发）

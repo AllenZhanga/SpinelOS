@@ -6,14 +6,16 @@
 
 ## 1. 项目架构与核心约束
 
-- **系统底座**：Arch Linux (`archiso`) + `labwc` (wlroots Wayland) + PipeWire / WirePlumber + NetworkManager + Fcitx5 (Wayland IME)。
+- **系统底座**：Arch Linux (`archiso`) + `labwc` (wlroots Wayland) + PipeWire / WirePlumber + NetworkManager + Spinel Input Method（自研 Wayland IME）。
 - **四核心自研原生组件**（定义于 [desktop/CMakeLists.txt](desktop/CMakeLists.txt)）：
   - `spinel-shell` (`SPINEL_HAS_WEBKIT=0`)：常驻 C++20 外壳（纯 `GTK4 + Cairo + gtk4-layer-shell`），负责顶栏、Dock、桌面、控制中心、`Alt+Space` 启动器、OSD 与剪贴板。**严禁在 `spinel-shell` 中引入 WebKitGTK**，保持低内存常驻。
   - `spinel-webui` (`SPINEL_HAS_WEBKIT=1`)：按需拉起的 WebKitGTK 6.0 应用窗口，对应 `desktop/ui/index.html?mode=...`（`settings`、`store`、`games`、`doctor`、`monitor`、`installer`、`welcome`），关闭窗口即销毁并释放内存。
   - `spinel-terminal`：原生 GTK4 + VTE4 多标签终端（支持 `-d/--working-directory` 与 `-e/--`）。
   - `spinel-files`：原生 GTK4 文件管理器（`GtkListView`/`GtkGridView` + `GListStore` 虚拟化 + `opendir`/`fstatat` 异步扫描），同时提供 `--file-manager1`（`org.freedesktop.FileManager1` D-Bus 服务）、内置归档压缩/解压与可执行文件快捷操作。
   - `spinel-tests`：无 WebKit 的 C++ 单元测试目标（CTest `spinel_unit_tests`）。
+- **输入法**：`input-method/` 独立构建自研引擎；SpinelOS 默认通过 `spinel-ime-session` 启动 `spinel-ime --supervise`，分发授权默认词库。禁止重新安装 Fcitx/Rime 后端或引回 yaml-cpp 及旧配置同步分支。ISO、OTA、热部署与本机升级共用 `scripts/stage-ime.sh`，系统迁移使用 `spinel-ime-install`。
 - **模块边界约定**：
+  - **应用启动适配**：具体应用的单实例交接、私有退出码及 profile 规则只放在独立 `app-launch/` 组件与 `adapters/` 配置；禁止编译进 `spinel-shell`／`spinel-webui`。桌面核心只调用通用启动命令并处理标准退出状态，不能因新增应用适配而引入应用专用判断。
   - 全自研优先，不再引回已替换的第三方桌面组件（如 `thunar`、`thunar-archive-plugin`）。
   - **应用商店（[desktop/src/app_store.cpp](desktop/src/app_store.cpp)）全部采用宿主机原生安装**（`pacman` 或 `native` 宿主机解包/官方 `.pacman`/`AppImage --appimage-extract`），不要新增依赖 Flatpak 运行库（如额外 `nvidia-*` 扩展）的目录应用。
   - **监控与诊断独立窗口化**：进程监控与系统日志独立为「系统监视器」（`?mode=monitor`），健康体检独立为「Spinel Doctor」（`?mode=doctor`），不要再塞回系统设置侧边栏（`#app-settings`）。

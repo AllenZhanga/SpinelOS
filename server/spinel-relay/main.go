@@ -110,8 +110,9 @@ func (c *ClientConn) SendFrame(ftype byte, payload []byte) error {
 }
 
 type RelayPair struct {
-	a *ClientConn
-	b *ClientConn
+	account string
+	a       *ClientConn
+	b       *ClientConn
 }
 
 type RelayServer struct {
@@ -823,18 +824,31 @@ func (s *RelayServer) handleControl(cc *ClientConn, msg *ControlMsg) {
 				return
 			}
 		}
+		pair := s.tunnels[msg.SessionID]
+		if pair == nil {
+			pair = &RelayPair{account: d.Account, a: cc}
+			s.tunnels[msg.SessionID] = pair
+		} else {
+			if pair.account != "" && pair.account != d.Account {
+				s.mu.Unlock()
+				s.sendResp(cc, msg.ReqID, false, "无权加入其他账号的中继隧道", nil)
+				return
+			}
+			if pair.a == cc || pair.b == cc {
+				// Idempotent rejoin by an existing tunnel participant.
+			} else if pair.a == nil {
+				pair.a = cc
+			} else if pair.b == nil {
+				pair.b = cc
+			} else {
+				s.mu.Unlock()
+				s.sendResp(cc, msg.ReqID, false, "中继隧道已满", nil)
+				return
+			}
+		}
 		cc.deviceID = d.DeviceID
 		cc.account = d.Account
 		cc.relaySid = msg.SessionID
-		pair := s.tunnels[msg.SessionID]
-		if pair == nil {
-			pair = &RelayPair{a: cc}
-			s.tunnels[msg.SessionID] = pair
-		} else if pair.a == nil || pair.a == cc {
-			pair.a = cc
-		} else {
-			pair.b = cc
-		}
 		paired := (pair.a != nil && pair.b != nil)
 		s.mu.Unlock()
 		s.sendResp(cc, msg.ReqID, true, "", map[string]any{"paired": paired})

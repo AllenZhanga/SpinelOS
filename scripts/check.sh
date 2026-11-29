@@ -41,12 +41,16 @@ for f in \
   "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-install" \
   "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-update" \
   "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-wine" \
+  "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-proton" \
+  "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-pkg" \
   "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-lock" \
   "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-screenshot"; do
   bash -n "${f}"
 done
 
 echo "==> [3/5] Verifying multi-target manifest consistency..."
+python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-windows"
+python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "${ROOT_DIR}/app-launch/src/spinel-app-launch.py"
 consistency_errors=0
 require_token() {
   local file="$1"
@@ -64,10 +68,22 @@ for bin in "${SPINEL_NATIVE_BINS[@]}"; do
   require_token "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-update" "${bin}"
 done
 
-for pkg in "${SPINEL_REQUIRED_IME_PKGS[@]}"; do
+for bin in "${SPINEL_IME_NATIVE_BINS[@]}"; do
+  require_token "${ROOT_DIR}/input-method/CMakeLists.txt" "add_executable(${bin}"
+done
+for file in docker/build-inside-container.sh scripts/dev-deploy.sh scripts/release-ota.sh; do
+  require_token "${ROOT_DIR}/${file}" "stage-ime.sh"
+done
+for file in scripts/dev-deploy.sh archiso/airootfs/usr/local/bin/spinel-update; do
+  require_token "${ROOT_DIR}/${file}" "spinel-ime-install"
+done
+for pkg in "${SPINEL_REQUIRED_IME_PKGS[@]}" podman distrobox; do
   require_token "${ROOT_DIR}/archiso/packages.custom.x86_64" "${pkg}"
   require_token "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-update" "${pkg}"
   require_token "${ROOT_DIR}/scripts/dev-deploy.sh" "${pkg}"
+done
+for file in archiso/packages.custom.x86_64 scripts/dev-deploy.sh archiso/airootfs/usr/local/bin/spinel-update; do
+  require_token "${ROOT_DIR}/${file}" "umu-launcher"
 done
 
 if [[ "${consistency_errors}" -ne 0 ]]; then

@@ -1,6 +1,7 @@
 #include "shell_internal.hpp"
 #include "shell/agent_island.hpp"
 #include "shell/sni_tray.hpp"
+#include "shell/xembed_tray.hpp"
 #include "common.hpp"
 
 #include <gtk4-layer-shell.h>
@@ -349,6 +350,7 @@ void sync_top_bar_workspaces(NativeShellState *ns) {
 void sync_top_bar_tray(NativeShellState *ns) {
     if (!ns || !ns->bar_tray_box) return;
     rebuild_sni_tray_box(ns->bar_tray_box, 16);
+    append_xembed_tray_box(ns->bar_tray_box, 16);
     if (ns->bar_tray_sep) {
         gtk_widget_set_visible(ns->bar_tray_sep, gtk_widget_get_visible(ns->bar_tray_box));
     }
@@ -498,22 +500,6 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
         append_mode_row("中文输入", st.traditional ? "繁" : "中", st.active_zh, "ime:mode:zh");
 
         gtk_box_append(GTK_BOX(n->ime_menu_box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
-
-        GtkWidget *trad_btn = make_cmd_button(n->app_state, nullptr, "spinel-ctx-item", "ime:toggle-trad");
-        GtkWidget *trad_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-        GtkWidget *trad_lbl = gtk_label_new("简繁体切换");
-        gtk_widget_set_hexpand(trad_lbl, TRUE);
-        gtk_widget_set_halign(trad_lbl, GTK_ALIGN_START);
-        GtkWidget *trad_val = gtk_label_new(st.traditional ? "繁体中文" : "简体中文");
-        gtk_widget_add_css_class(trad_val, "spinel-ime-kbd");
-        gtk_box_append(GTK_BOX(trad_row), trad_lbl);
-        gtk_box_append(GTK_BOX(trad_row), trad_val);
-        gtk_button_set_child(GTK_BUTTON(trad_btn), trad_row);
-        g_signal_connect(trad_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
-            auto *st_ns = static_cast<NativeShellState *>(d);
-            if (st_ns && st_ns->ime_popover) gtk_popover_popdown(GTK_POPOVER(st_ns->ime_popover));
-        }), n);
-        gtk_box_append(GTK_BOX(n->ime_menu_box), trad_btn);
 
         GtkWidget *hint_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
         gtk_widget_add_css_class(hint_row, "spinel-ime-hint-row");
@@ -690,6 +676,32 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
             gtk_box_remove(GTK_BOX(n->notif_list_box), c);
         }
 
+        GtkWidget *date_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        g_autoptr(GDateTime) now = g_date_time_new_now_local();
+        g_autofree char *date = g_date_time_format(now, "%Y年%-m月%-d日");
+        GtkWidget *date_label = gtk_label_new(date);
+        gtk_widget_add_css_class(date_label, "spinel-clip-head");
+        gtk_widget_set_hexpand(date_label, TRUE);
+        gtk_widget_set_halign(date_label, GTK_ALIGN_START);
+        gtk_box_append(GTK_BOX(date_row), date_label);
+        GtkWidget *calendar = gtk_calendar_new();
+        gtk_calendar_set_show_week_numbers(GTK_CALENDAR(calendar), TRUE);
+        GtkWidget *today = gtk_button_new_from_icon_name("x-office-calendar-symbolic");
+        gtk_widget_set_tooltip_text(today, "回到今天");
+        gtk_accessible_update_property(GTK_ACCESSIBLE(today), GTK_ACCESSIBLE_PROPERTY_LABEL, "回到今天", -1);
+        g_signal_connect(today, "clicked", G_CALLBACK(+[](GtkButton *, gpointer data) {
+            g_autoptr(GDateTime) current = g_date_time_new_now_local();
+#if GTK_CHECK_VERSION(4, 20, 0)
+            gtk_calendar_set_date(GTK_CALENDAR(data), current);
+#else
+            gtk_calendar_select_day(GTK_CALENDAR(data), current);
+#endif
+        }), calendar);
+        gtk_box_append(GTK_BOX(date_row), today);
+        gtk_box_append(GTK_BOX(n->notif_list_box), date_row);
+        gtk_box_append(GTK_BOX(n->notif_list_box), calendar);
+        gtk_box_append(GTK_BOX(n->notif_list_box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+
         bool dnd = get_dnd_enabled();
         GtkWidget *head = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
         std::string title_txt = dnd ? "通知历史（勿扰已开启）" : "系统通知历史";
@@ -723,6 +735,14 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
         gtk_box_append(GTK_BOX(n->notif_list_box), head);
         gtk_box_append(GTK_BOX(n->notif_list_box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
 
+        GtkWidget *notifications = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
+        GtkWidget *notification_scroll = gtk_scrolled_window_new();
+        gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(notification_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+        gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(notification_scroll), 240);
+        gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(notification_scroll), TRUE);
+        gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(notification_scroll), notifications);
+        gtk_box_append(GTK_BOX(n->notif_list_box), notification_scroll);
+
         auto raw_items = fetch_notification_history();
         std::vector<NotificationHistoryItem> items;
         for (auto &it : raw_items) {
@@ -734,7 +754,7 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
             GtkWidget *empty = gtk_label_new("暂无历史通知\n（系统通知与截图/安装提示会保留在此）");
             gtk_widget_add_css_class(empty, "spinel-clip-empty");
             gtk_label_set_justify(GTK_LABEL(empty), GTK_JUSTIFY_CENTER);
-            gtk_box_append(GTK_BOX(n->notif_list_box), empty);
+            gtk_box_append(GTK_BOX(notifications), empty);
             return;
         }
 
@@ -758,7 +778,7 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
                 gtk_label_set_max_width_chars(GTK_LABEL(b_lbl), 42);
                 gtk_box_append(GTK_BOX(row), b_lbl);
             }
-            gtk_box_append(GTK_BOX(n->notif_list_box), row);
+            gtk_box_append(GTK_BOX(notifications), row);
         }
     };
 

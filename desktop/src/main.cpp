@@ -4,6 +4,7 @@
 #include "ipc_router.hpp"
 #include "native_shell.hpp"
 #include "steam_library.hpp"
+#include "spinel_dialog.hpp"
 #include "system_control.hpp"
 #include "theme_manager.hpp"
 
@@ -19,8 +20,10 @@
 #include <gtk/gtk.h>
 
 #include <algorithm>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -30,6 +33,51 @@ namespace fs = std::filesystem;
 namespace {
 
 GtkApplication *g_app = nullptr;
+AppState *g_active_app_state = nullptr;
+
+struct SpawnEarlyExitMsg {
+    std::string tag;
+    int exit_code = 0;
+    int term_sig = 0;
+    std::string log_tail;
+};
+
+std::string format_spawn_tag_label(const std::string &tag) {
+    if (tag == "Files") return "文件管理";
+    if (tag == "Terminal") return "终端";
+    if (tag == "IME-Config") return "输入法配置";
+    if (tag.rfind("App:", 0) == 0) return tag.substr(4);
+    if (tag.rfind("Store:", 0) == 0) return tag.substr(6);
+    if (tag.rfind("SteamGame:", 0) == 0) return "Steam 游戏 (" + tag.substr(10) + ")";
+    return tag.empty() ? "应用程序" : tag;
+}
+
+void on_spawn_early_exit(const std::string &tag, int exit_code, int term_sig, const std::string &log_tail) {
+    auto *msg = new SpawnEarlyExitMsg{tag, exit_code, term_sig, log_tail};
+    g_idle_add(+[](gpointer d) -> gboolean {
+        std::unique_ptr<SpawnEarlyExitMsg> m(static_cast<SpawnEarlyExitMsg *>(d));
+        AppState *st = g_active_app_state;
+        if (!st || st->shutting_down.load()) return G_SOURCE_REMOVE;
+        native_shell_finish_launching(st, m->tag);
+
+        std::string reason;
+        if (m->term_sig > 0) {
+            const char *sname = strsignal(m->term_sig);
+            reason = "程序异常崩溃退出（信号 " + std::to_string(m->term_sig) +
+                     (sname ? std::string(" / ") + sname : "") + "）";
+        } else if (m->exit_code == 127) {
+            reason = "找不到可执行程序或缺少运行库（退出码 127）";
+        } else {
+            reason = "程序启动后异常退出（退出码 " + std::to_string(m->exit_code) + "）";
+        }
+        if (!m->log_tail.empty()) {
+            reason += "\n" + m->log_tail;
+        }
+        reason += "\n详情日志: ~/.local/state/spinelos/apps.log";
+        notify_app_launch_failure(format_spawn_tag_label(m->tag), reason);
+        return G_SOURCE_REMOVE;
+    }, msg);
+}
 
 void notify_dbus_action(const char *bus_name,
                         const char *obj_path,
@@ -71,12 +119,26 @@ struct AppWindowSlotCtx {
 };
 
 std::string resolve_ui_uri(const std::string &page_query) {
-    const char *env_dir = std::getenv("SPINEL_UI_DIR");
-    fs::path base = env_dir ? fs::path(env_dir) : fs::path("/usr/share/spinel-shell/ui");
-    if (!fs::exists(base / "index.html")) {
-        base = fs::current_path() / "ui";
+    std::error_code ec;
+    if (const char *env_dir = std::getenv("SPINEL_UI_DIR"); env_dir && *env_dir) {
+        fs::path p(env_dir);
+        if (fs::exists(p / "index.html", ec)) {
+            return "file://" + fs::absolute(p / "index.html").string() + page_query;
+        }
     }
-    return "file://" + fs::absolute(base / "index.html").string() + page_query;
+    std::vector<fs::path> candidates;
+    if (fs::path exe = fs::read_symlink("/proc/self/exe", ec); !ec && !exe.empty()) {
+        candidates.push_back(exe.parent_path().parent_path() / "share/spinel-shell/ui");
+    }
+    candidates.emplace_back("/usr/local/share/spinel-shell/ui");
+    candidates.emplace_back("/usr/share/spinel-shell/ui");
+    candidates.push_back(fs::current_path() / "ui");
+    for (const fs::path &cand : candidates) {
+        if (fs::exists(cand / "index.html", ec)) {
+            return "file://" + fs::absolute(cand / "index.html").string() + page_query;
+        }
+    }
+    return "file://" + fs::absolute(fs::path("/usr/share/spinel-shell/ui/index.html")).string() + page_query;
 }
 
 void on_script_message(WebKitUserContentManager *, JSCValue *value, gpointer user_data);
@@ -92,6 +154,12 @@ void on_web_process_terminated(WebKitWebView *, WebKitWebProcessTerminationReaso
     std::string msg = "WebKitWebProcess 渲染进程异常终止 (reason=" + std::to_string(static_cast<int>(reason)) + ")";
     std::fprintf(stderr, "[spinel-webui] %s\n", msg.c_str());
     append_app_log("[WebKit] " + msg);
+    if (reason == WEBKIT_WEB_PROCESS_CRASHED && !std::getenv("WEBKIT_DISABLE_DMABUF_RENDERER")) {
+        fs::path cache_dir = fs::path(home_dir()) / ".cache/spinelos";
+        std::error_code ec;
+        fs::create_directories(cache_dir, ec);
+        write_text_file((cache_dir / "webkit-no-dmabuf").string(), "1\n");
+    }
     if (state && !state->shutting_down.load()) {
         open_native_log_window(state, msg + "。可查看下方日志与环境参数定位原因。");
     }
@@ -119,10 +187,8 @@ WebKitWebView *create_configured_webview(AppState *state) {
     webkit_settings_set_allow_file_access_from_file_urls(settings, TRUE);
 
     const char *wlr_renderer = std::getenv("WLR_RENDERER");
-    const char *no_dmabuf = std::getenv("WEBKIT_DISABLE_DMABUF_RENDERER");
     bool sw_mode = collect_telemetry().low_fx ||
-                   (wlr_renderer && std::string(wlr_renderer) == "pixman") ||
-                   (no_dmabuf && std::string(no_dmabuf) == "1");
+                   (wlr_renderer && std::string(wlr_renderer) == "pixman");
     webkit_settings_set_hardware_acceleration_policy(
         settings,
         sw_mode ? WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER
@@ -142,10 +208,9 @@ WebKitWebView *create_configured_webview(AppState *state) {
 gboolean on_app_window_close_request(GtkWindow *win, gpointer user_data) {
     auto *ctx = static_cast<AppWindowSlotCtx *>(user_data);
     if (ctx && ctx->state) {
-        if ((win == ctx->state->installer_win && ctx->state->install_running.load()) ||
-            (win == ctx->state->store_win && ctx->state->store_busy.load())) {
+        if (win == ctx->state->installer_win && ctx->state->install_running.load()) {
             gtk_widget_set_visible(GTK_WIDGET(win), FALSE);
-            return TRUE;  // Keep alive while disk install / package install runs
+            return TRUE;  // Keep alive while disk installation runs
         }
     }
     return FALSE;  // Destroy window & reclaim RAM
@@ -159,6 +224,7 @@ void on_app_window_destroy(GtkWidget *, gpointer user_data) {
         }
         if (ctx->win_slot) *ctx->win_slot = nullptr;
         if (ctx->view_slot) *ctx->view_slot = nullptr;
+        store_views_changed(ctx->state);
         delete ctx;
     }
     malloc_trim(0);
@@ -349,30 +415,19 @@ void push_all_telemetry(AppState *state) {
 #endif
 }
 
-void on_power_confirm_reply(GObject *source, GAsyncResult *res, gpointer user_data) {
-    bool is_shutdown = (user_data != nullptr);
-    int choice = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source), res, nullptr);
-    if (choice == 1) {
-        append_app_log(is_shutdown ? "[Power] 用户确认关机 (systemctl poweroff)" : "[Power] 用户确认重启 (systemctl reboot)");
-        spawn_argv_detached({"systemctl", is_shutdown ? "poweroff" : "reboot"});
-    }
-}
-
 void confirm_power_action(AppState *state, bool is_shutdown) {
     native_shell_set_cc_visible(state, false);
-    GtkAlertDialog *dlg = gtk_alert_dialog_new(
-        "%s", is_shutdown ? "确定要关闭 Spinel OS 电源吗？" : "确定要立即重启系统吗？"
-    );
-    gtk_alert_dialog_set_detail(
-        dlg, is_shutdown ? "关机前请确认正在运行的游戏或文档已保存。" : "重启会关闭所有打开的窗口与应用。"
-    );
-    const char *buttons[] = {"取消", is_shutdown ? "确定关机" : "确定重启", nullptr};
-    gtk_alert_dialog_set_buttons(dlg, buttons);
-    gtk_alert_dialog_set_cancel_button(dlg, 0);
-    gtk_alert_dialog_set_default_button(dlg, 0);
-    gtk_alert_dialog_choose(dlg, nullptr, nullptr, on_power_confirm_reply,
-                            is_shutdown ? GINT_TO_POINTER(1) : nullptr);
-    g_object_unref(dlg);
+    spinel_show_confirm(
+        nullptr,
+        is_shutdown ? "确定要关闭 Spinel OS 电源吗？" : "确定要立即重启系统吗？",
+        is_shutdown ? "关机前请确认正在运行的游戏或文档已保存。" : "重启会关闭所有打开的窗口与应用。",
+        is_shutdown ? "确定关机" : "确定重启",
+        SpinelDialogTone::Danger,
+        [is_shutdown](bool confirmed) {
+            if (!confirmed) return;
+            append_app_log(is_shutdown ? "[Power] 用户确认关机 (systemctl poweroff)" : "[Power] 用户确认重启 (systemctl reboot)");
+            spawn_argv_detached({"systemctl", is_shutdown ? "poweroff" : "reboot"});
+        });
 }
 
 gboolean on_telemetry_tick(gpointer user_data) {
@@ -542,6 +597,8 @@ void native_shell_step_switcher(AppState *, bool prev) {
     notify_dbus_action("org.spinelos.shell", "/org/spinelos/shell", "switcher", false, prev ? "prev" : "next");
 }
 void native_shell_show_osd(AppState *, const std::string &, int, bool) {}
+void native_shell_notify_launching(AppState *, const std::string &) {}
+void native_shell_finish_launching(AppState *, const std::string &) {}
 #endif
 
 void handle_shell_command(AppState *state, const std::string &cmd) {
@@ -710,9 +767,15 @@ int main(int argc, char **argv) {
     const char *wlr = std::getenv("WLR_RENDERER");
     bool is_pixman = (wlr && std::string(wlr) == "pixman");
 #if !SPINEL_HAS_WEBKIT
-    // Native GTK4/Cairo shell avoids Mesa/LLVMpipe/GL shader bloat entirely
+    // Native GTK4/Cairo shell avoids Mesa/LLVMpipe/GL shader bloat for layer-shell surfaces,
+    // without leaking GSK_RENDERER=cairo into child GPU-accelerated apps (WebUI, Files, games).
+    const char *prev_gsk = std::getenv("GSK_RENDERER");
+    const bool had_gsk = (prev_gsk && *prev_gsk);
     setenv("GSK_RENDERER", "cairo", 0);
-    (void)is_pixman;
+    gtk_init();
+    if (!had_gsk && !is_pixman && !collect_telemetry().low_fx) {
+        unsetenv("GSK_RENDERER");
+    }
 #else
     if (is_pixman) {
         setenv("GSK_RENDERER", "cairo", 0);
@@ -723,6 +786,17 @@ int main(int argc, char **argv) {
         setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", 0);
         setenv("WEBKIT_DISABLE_COMPOSITING_MODE", "1", 0);
         setenv("LIBGL_ALWAYS_SOFTWARE", "1", 0);
+    } else {
+        const char *cur_gsk = std::getenv("GSK_RENDERER");
+        if (!cur_gsk || !*cur_gsk || std::string(cur_gsk) == "cairo") {
+            setenv("GSK_RENDERER", "gl", 1);
+        }
+        std::error_code dmabuf_ec;
+        const bool dmabuf_fallback = fs::exists(fs::path(home_dir()) / ".cache/spinelos/webkit-no-dmabuf", dmabuf_ec);
+        const char *force_no_dmabuf = std::getenv("SPINEL_FORCE_NO_DMABUF");
+        if (!dmabuf_fallback && !(force_no_dmabuf && std::string(force_no_dmabuf) == "1")) {
+            unsetenv("WEBKIT_DISABLE_DMABUF_RENDERER");
+        }
     }
 #endif
 
@@ -735,21 +809,20 @@ int main(int argc, char **argv) {
 
 #if SPINEL_HAS_WEBKIT
     AppState state;
+    g_active_app_state = &state;
+    set_spawn_early_exit_handler(on_spawn_early_exit);
     GtkApplication *app = gtk_application_new("org.spinelos.webui", G_APPLICATION_HANDLES_COMMAND_LINE);
     g_signal_connect(app, "command-line", G_CALLBACK(on_webui_command_line), &state);
     g_signal_connect(app, "activate", G_CALLBACK(on_webui_activate), &state);
     int status = g_application_run(G_APPLICATION(app), argc, argv);
     state.shutting_down.store(true);
+    set_spawn_early_exit_handler(nullptr);
+    g_active_app_state = nullptr;
     stop_audio_tests(&state);
     if (state.install_thread.joinable()) {
         state.install_thread.join();
     }
-    if (state.store_thread.joinable()) {
-        state.store_thread.join();
-    }
-    if (state.store_refresh_thread.joinable()) {
-        state.store_refresh_thread.join();
-    }
+    shutdown_store_tasks(&state);
     wait_all_async_tasks(2000);
     g_object_unref(app);
     return status;
@@ -757,18 +830,22 @@ int main(int argc, char **argv) {
     ThemeSpec startup_theme = get_active_theme();
     if (!sandbox_mode) {
         sync_labwc_window_theme(startup_theme.is_light);
-        ensure_fcitx5_defaults(startup_theme.is_light);
+        ensure_input_defaults(startup_theme.is_light);
     }
     ensure_terminal_defaults(startup_theme.is_light);
     sync_notification_theme(startup_theme.is_light);
 
     AppState state;
     state.sandbox_shell_mode = sandbox_mode;
+    g_active_app_state = &state;
+    set_spawn_early_exit_handler(on_spawn_early_exit);
     const char *app_id = sandbox_mode ? "org.spinelos.shell.sandbox" : "org.spinelos.shell";
     GtkApplication *app = gtk_application_new(app_id, G_APPLICATION_DEFAULT_FLAGS);
     g_signal_connect(app, "activate", G_CALLBACK(on_activate), &state);
     int status = g_application_run(G_APPLICATION(app), 1, argv);
     state.shutting_down.store(true);
+    set_spawn_early_exit_handler(nullptr);
+    g_active_app_state = nullptr;
     if (!sandbox_mode) {
         stop_clipboard_watcher();
         stop_gamepad_hotkey_listener();

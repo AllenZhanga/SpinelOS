@@ -1,3 +1,4 @@
+#include "process_task.hpp"
 #include "system_control.hpp"
 #include "sys_internal.hpp"
 #include "ai/agent_perms.hpp"
@@ -7,6 +8,7 @@
 #include "relay_client.hpp"
 #include "sandbox_manager.hpp"
 #include "temp_memory.hpp"
+#include "ime/control.hpp"
 
 #include <algorithm>
 #include <array>
@@ -517,7 +519,13 @@ std::string redact_sensitive_text(const std::string &raw) {
     return out;
 }
 
-GpuDriverUpdateInfo collect_gpu_driver_update_info() {
+GpuDriverUpdateInfo collect_gpu_driver_update_info(GCancellable *cancel) {
+    const auto query = [cancel](const std::vector<std::string> &argv, std::string &out, int &rc) {
+        spinel::process::Options options; options.argv = argv; options.cancel = cancel;
+        options.output_limit = 4 * 1024 * 1024; options.own_process_group = true;
+        auto result = spinel::process::run(options); out = std::move(result.out); rc = result.exit_code;
+        return result.outcome == spinel::process::Outcome::Success || result.outcome == spinel::process::Outcome::Failed;
+    };
     GpuDriverUpdateInfo info;
     std::error_code ec;
     info.kernel_running = trim_copy(read_first_line("/proc/sys/kernel/osrelease", "Linux"));
@@ -529,7 +537,7 @@ GpuDriverUpdateInfo collect_gpu_driver_update_info() {
     if (has_executable("pacman")) {
         std::string q_out;
         int q_rc = 1;
-        run_argv_capture({"pacman", "-Q", "linux", "nvidia-open", "nvidia", "nvidia-utils", "mesa", "vulkan-radeon", "vulkan-intel"}, q_out, q_rc);
+        query({"pacman", "-Q", "linux", "nvidia-open", "nvidia", "nvidia-utils", "mesa", "vulkan-radeon", "vulkan-intel"}, q_out, q_rc);
         for (const auto &line : split_lines(q_out)) {
             std::istringstream iss(line);
             std::string pkg, ver;
@@ -541,7 +549,7 @@ GpuDriverUpdateInfo collect_gpu_driver_update_info() {
 
         std::string qu_out;
         int qu_rc = 1;
-        if (run_argv_capture({"pacman", "-Qu"}, qu_out, qu_rc) && qu_rc == 0) {
+        if (query({"pacman", "-Qu"}, qu_out, qu_rc) && qu_rc == 0) {
             for (const auto &line : split_lines(qu_out)) {
                 std::string t = trim_copy(line);
                 if (t.empty()) continue;
@@ -747,21 +755,21 @@ std::vector<DoctorCheckItem> run_system_health_checks() {
         checks.push_back(std::move(it));
     }
 
-    // 5. Fcitx5 IME & Mako Notifications
+    // 5. First-party IME readiness and notification service
     {
-        bool ime_up = proc_running_name("fcitx5");
+        bool ime_up = spinel::ime::query_native_input().running;
         bool mako_up = proc_running_name("mako");
         DoctorCheckItem it;
         it.id = "ime_notify";
         it.name = "中文输入法与通知服务";
         if (ime_up && mako_up) {
             it.status = "ok";
-            it.detail = "Fcitx5 Wayland 与 Mako 通知守护均在运行";
+            it.detail = "Spinel 输入法 与 Mako 通知守护均在运行";
         } else {
             it.status = "warn";
-            it.detail = std::string(ime_up ? "Fcitx5 正常" : "Fcitx5 未运行") + " · " +
+            it.detail = std::string(ime_up ? "Spinel 输入法正常" : "Spinel 输入法未运行") + " · " +
                         (mako_up ? "Mako 正常" : "Mako 未运行");
-            it.fix_hint = "可在「外观与输入法」点重启输入法，或执行 ./scripts/dev-deploy.sh --full";
+            it.fix_hint = "可在「外观与输入法」点重启输入法，或执行 spinel-ime-session --restart";
         }
         checks.push_back(std::move(it));
     }

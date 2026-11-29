@@ -1,23 +1,10 @@
 #include "files_theme.hpp"
-#include "common.hpp"
+#include "spinel_dialog.hpp"
 
-#include <filesystem>
-#include <fstream>
 #include <sstream>
 #include <string>
 
-namespace fs = std::filesystem;
-
 namespace {
-
-struct FilesTheme {
-    std::string id;
-    bool is_light = false;
-    std::string fg = "#f1f5f9";
-    std::string muted = "#94a3b8";
-    std::string accent = "#38bdf8";
-    bool operator==(const FilesTheme &) const = default;
-};
 
 struct FilesThemeBinding {
     explicit FilesThemeBinding(GdkDisplay *owner)
@@ -35,74 +22,15 @@ struct FilesThemeBinding {
 
     GdkDisplay *display;
     GtkCssProvider *css;
-    FilesTheme applied;
+    SpinelThemeColors applied;
     guint timer = 0;
 };
 
-FilesTheme load_active_files_theme() {
-    std::string id = trim_copy(read_first_line(
-        (fs::path(home_dir()) / ".config/spinelos/theme.conf").string(), ""
-    ));
-    if (id.empty()) {
-        std::string legacy = trim_copy(read_first_line(
-            (fs::path(home_dir()) / ".config/spinelos/wallpaper.conf").string(), ""
-        ));
-        if (legacy == "obsidian-purple") id = "obsidian-neon";
-        else if (legacy == "emerald-aurora") id = "emerald-nordic";
-        else id = "tahoe-light";
-    }
-
-    FilesTheme th;
-    th.id = id;
-    if (id == "tahoe-light") {
-        th.is_light = true;
-        th.fg = "#0f172a";
-        th.muted = "#64748b";
-        th.accent = "#0a84ff";
-    } else if (id == "emerald-nordic") {
-        th.fg = "#ecfdf5";
-        th.muted = "#6ee7b7";
-        th.accent = "#10b981";
-    } else if (id == "obsidian-neon") {
-        th.fg = "#f5f3ff";
-        th.muted = "#c4b5fd";
-        th.accent = "#a855f7";
-    } else if (id != "crystal-aurora") {
-        fs::path custom = fs::path(home_dir()) / ".config/spinelos/themes" / (id + ".theme");
-        std::ifstream ifs(custom);
-        std::string line;
-        while (std::getline(ifs, line)) {
-            line = trim_copy(line);
-            auto eq = line.find('=');
-            if (eq == std::string::npos) continue;
-            std::string k = trim_copy(line.substr(0, eq));
-            std::string v = trim_copy(line.substr(eq + 1));
-            if (k == "is_light") th.is_light = (v == "true" || v == "1");
-            else if (k == "ui_text") th.fg = v;
-            else if (k == "ui_muted") th.muted = v;
-            else if (k == "ui_accent") th.accent = v;
-        }
-    }
-    return th;
-}
-
-void sync_gtk_color_scheme(GdkDisplay *display, bool is_light) {
-    GtkSettings *settings = gtk_settings_get_for_display(display);
-#if GTK_CHECK_VERSION(4, 20, 0)
-    if (g_object_class_find_property(G_OBJECT_GET_CLASS(settings), "gtk-interface-color-scheme")) {
-        g_object_set(settings, "gtk-interface-color-scheme",
-                     is_light ? GTK_INTERFACE_COLOR_SCHEME_LIGHT : GTK_INTERFACE_COLOR_SCHEME_DARK, nullptr);
-        return;
-    }
-#endif
-    g_object_set(settings, "gtk-application-prefer-dark-theme", !is_light, nullptr);
-}
-
 void update_theme(FilesThemeBinding &binding) {
-    FilesTheme th = load_active_files_theme();
+    SpinelThemeColors th = spinel_load_theme_colors();
     if (binding.applied == th) return;
     if (binding.applied.id.empty() || binding.applied.is_light != th.is_light) {
-        sync_gtk_color_scheme(binding.display, th.is_light);
+        spinel_sync_gtk_color_scheme(binding.display, th.is_light);
     }
     binding.applied = th;
 
@@ -127,8 +55,9 @@ void update_theme(FilesThemeBinding &binding) {
         << ".sf-nav-btn:hover { background: " << hover_bg << "; }\n"
         << ".sf-nav-btn.is-active { background: " << sel_bg << "; color: " << accent << "; font-weight: 600; }\n"
         << ".sf-tool-btn { background: " << card_bg << "; color: " << fg << "; border: 1px solid " << border << "; border-radius: 8px; padding: 4px 10px; min-height: 28px; }\n"
+        << ".sf-toolbar .sf-tool-btn { min-width: 24px; padding: 2px 5px; min-height: 28px; }\n"
         << ".sf-tool-btn:hover { border-color: " << accent << "; }\n"
-        << ".sf-tool-btn.is-on { background: " << sel_bg << "; border-color: " << accent << "; color: " << accent << "; }\n"
+        << ".sf-tool-btn.is-on, .sf-tool-btn:checked { background: " << sel_bg << "; border-color: " << accent << "; color: " << accent << "; }\n"
         << ".sf-tool-danger { background: rgba(244, 63, 94, 0.14); color: " << danger << "; border: 1px solid rgba(244, 63, 94, 0.35); border-radius: 8px; padding: 4px 10px; min-height: 28px; font-weight: 600; }\n"
         << ".sf-tool-danger:hover { background: rgba(244, 63, 94, 0.24); border-color: #f43f5e; }\n"
         << ".sf-crumb-pill { background: " << card_bg << "; color: " << fg << "; border: 1px solid " << border << "; border-radius: 7px; padding: 3px 9px; font-size: 12px; }\n"
@@ -138,6 +67,9 @@ void update_theme(FilesThemeBinding &binding) {
         << "listview.sf-listview > row { border-radius: 8px; margin: 1px 4px; }\n"
         << "listview.sf-listview > row:hover { background: " << hover_bg << "; }\n"
         << "listview.sf-listview > row:selected { background: " << sel_bg << "; }\n"
+        << ".sf-column { border-right: 1px solid " << border << "; background: " << win_bg << "; }\n"
+        << ".sf-column-heading { padding: 10px 14px; font-size: 13px; font-weight: 600; border-bottom: 1px solid " << border << "; }\n"
+        << ".sf-column-message { padding: 10px 14px; }\n"
         << ".sf-row { padding: 6px 10px; }\n"
         << "gridview.sf-gridview > child { border-radius: 10px; margin: 4px; }\n"
         << ".sf-grid-card { background: " << card_bg << "; border: 1px solid " << border << "; border-radius: 10px; padding: 10px 8px; min-width: 118px; }\n"
@@ -145,6 +77,8 @@ void update_theme(FilesThemeBinding &binding) {
         << "gridview.sf-gridview > child:selected .sf-grid-card { background: " << sel_bg << "; border-color: " << accent << "; }\n"
         << ".sf-muted { color: " << muted << "; font-size: 12px; }\n"
         << ".sf-status { background: " << bar_bg << "; border-top: 1px solid " << border << "; padding: 5px 14px; font-size: 12px; color: " << muted << "; }\n"
+        << ".sf-transfer-title, .sf-properties-title { font-size: 14px; font-weight: 600; }\n"
+        << ".sf-properties-close { min-height: 32px; padding: 0 14px; }\n"
         << ".sf-ico-dir { color: #38bdf8; }\n"
         << ".sf-ico-img { color: #f472b6; }\n"
         << ".sf-ico-vid { color: #a78bfa; }\n"
@@ -166,7 +100,18 @@ void update_theme(FilesThemeBinding &binding) {
         << ".sf-ql-title { font-size: 15px; font-weight: 700; }\n"
         << ".sf-ql-body { padding: 16px; }\n"
         << ".sf-ql-frame { background: " << card_bg << "; border: 1px solid " << border << "; border-radius: 12px; padding: 12px; }\n"
-        << ".sf-ql-code { font-family: \"JetBrains Mono\", ui-monospace, monospace; font-size: 12.5px; background: transparent; color: " << fg << "; }\n";
+        << ".sf-ql-code { font-family: \"JetBrains Mono\", ui-monospace, monospace; font-size: 12.5px; background: transparent; color: " << fg << "; }\n"
+        << ".sf-home-wrap { padding: 20px 26px 28px 26px; }\n"
+        << ".sf-home-section { font-size: 14px; font-weight: 700; color: " << fg << "; margin-top: 4px; margin-bottom: 6px; }\n"
+        << ".sf-home-card { background: " << card_bg << "; color: " << fg << "; border: 1px solid " << border << "; border-radius: 12px; padding: 12px 14px; }\n"
+        << ".sf-home-card:hover { border-color: " << accent << "; background: " << hover_bg << "; }\n"
+        << ".sf-drive-card { min-width: 272px; padding: 14px 16px; }\n"
+        << ".sf-drive-title { font-size: 13.5px; font-weight: 700; color: " << fg << "; }\n"
+        << ".sf-drive-fs { font-size: 11px; color: " << muted << "; background: " << hover_bg << "; border-radius: 6px; padding: 2px 7px; }\n"
+        << "progressbar.sf-drive-prog trough { min-height: 7px; border-radius: 4px; background: rgba(128, 128, 128, 0.20); }\n"
+        << "progressbar.sf-drive-prog progress { min-height: 7px; border-radius: 4px; background: " << accent << "; }\n"
+        << "progressbar.sf-drive-prog.is-warn progress { background: #f59e0b; }\n"
+        << "progressbar.sf-drive-prog.is-full progress { background: #ef4444; }\n";
 
     gtk_css_provider_load_from_string(binding.css, css.str().c_str());
 }

@@ -7,10 +7,14 @@
 #include <unistd.h>
 
 #include <array>
+#include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <csignal>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -67,6 +71,14 @@ std::string home_dir() {
 }
 
 void ensure_display_env() {
+    // GTK selects native Wayland text input when its display is Wayland. Do not
+    // force that module into XWayland children (Steam's GTK3 helper crashes).
+    // Also discard removed modules inherited from older login environments.
+    unsetenv("GTK_IM_MODULE");
+    unsetenv("GTK_IM_MODULE_FILE");
+    unsetenv("QT_IM_MODULE");
+    unsetenv("XMODIFIERS");
+    unsetenv("SDL_IM_MODULE");
     const char *xdg_cur = std::getenv("XDG_CURRENT_DESKTOP");
     if (!xdg_cur || !*xdg_cur || std::string(xdg_cur).find("GNOME") == std::string::npos) {
         setenv("XDG_CURRENT_DESKTOP", "SpinelOS:GNOME", 1);
@@ -414,6 +426,44 @@ void spawn_argv_detached(const std::vector<std::string> &args,
     _exit(127);
 }
 
+namespace {
+std::atomic<SpawnEarlyExitHandler> g_early_exit_handler{nullptr};
+}  // namespace
+
+void set_spawn_early_exit_handler(SpawnEarlyExitHandler handler) {
+    g_early_exit_handler.store(handler, std::memory_order_release);
+}
+
+std::string extract_crash_log_tail(const std::string &chunk, size_t max_chars) {
+    std::vector<std::string> meaningful;
+    std::vector<std::string> all_nonempty;
+    for (const auto &raw : split_lines(chunk)) {
+        std::string line = trim_copy(raw);
+        if (line.empty()) continue;
+        if (line.rfind("[", 0) == 0 && line.find("] $ ") != std::string::npos) continue;
+        all_nonempty.push_back(line);
+        if (line.find("vkQueuePresentKHR") != std::string::npos ||
+            line.find("vkAcquireNextImageKHR") != std::string::npos ||
+            line.find("gdk_frame_timings") != std::string::npos) {
+            continue;
+        }
+        meaningful.push_back(line);
+    }
+    const auto &src = !meaningful.empty() ? meaningful : all_nonempty;
+    if (src.empty()) return {};
+    size_t start = src.size() > 2 ? src.size() - 2 : 0;
+    std::string out;
+    for (size_t i = start; i < src.size(); ++i) {
+        if (!out.empty()) out += '\n';
+        out += src[i];
+    }
+    if (out.size() > max_chars && max_chars > 3) {
+        out = out.substr(out.size() - (max_chars - 3));
+        out = "..." + out;
+    }
+    return out;
+}
+
 void spawn_argv_logged(const std::vector<std::string> &args,
                        const std::string &tag,
                        const std::vector<std::pair<std::string, std::string>> &env_overrides,
@@ -429,18 +479,67 @@ void spawn_argv_logged(const std::vector<std::string> &args,
     append_app_log("[" + tag + "] $ " + cmdline.str());
 
     fs::path log_path = fs::path(spinel_state_dir()) / "apps.log";
+    SpawnEarlyExitHandler handler = g_early_exit_handler.load(std::memory_order_acquire);
+    struct stat pre_st{};
+    const off_t pre_off = (handler && ::stat(log_path.c_str(), &pre_st) == 0) ? pre_st.st_size : 0;
+    const auto t0 = std::chrono::steady_clock::now();
 
     pid_t pid = fork();
+    if (pid < 0) return;
     if (pid != 0) {
-        if (pid > 0) {
+        if (!handler) {
             waitpid(pid, nullptr, 0);
+            return;
         }
+        std::thread([pid, tag, log_path, pre_off, t0]() {
+            int status = 0;
+            pid_t r = 0;
+            while ((r = waitpid(pid, &status, 0)) < 0 && errno == EINTR) {}
+            if (r != pid) return;
+            SpawnEarlyExitHandler cb = g_early_exit_handler.load(std::memory_order_acquire);
+            if (!cb) return;
+
+            const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t0).count();
+            int exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+            int term_sig = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
+
+            const bool crash_sig = (term_sig == SIGSEGV || term_sig == SIGABRT || term_sig == SIGILL ||
+                                    term_sig == SIGBUS || term_sig == SIGFPE || term_sig == SIGTRAP ||
+                                    term_sig == SIGSYS);
+            const bool benign_sig = (term_sig == SIGTERM || term_sig == SIGHUP || term_sig == SIGINT);
+            const bool should_report = crash_sig ||
+                (elapsed_ms <= 12000 && !benign_sig && ((exit_code > 0) || term_sig != 0));
+            if (!should_report) return;
+
+            std::string tail;
+            if (int fd = open(log_path.c_str(), O_RDONLY); fd >= 0) {
+                struct stat st2{};
+                if (fstat(fd, &st2) == 0 && st2.st_size > pre_off) {
+                    off_t delta = st2.st_size - pre_off;
+                    off_t read_off = (delta > 4096) ? (st2.st_size - 4096) : pre_off;
+                    size_t to_read = static_cast<size_t>(st2.st_size - read_off);
+                    std::string chunk(to_read, '\0');
+                    if (lseek(fd, read_off, SEEK_SET) >= 0) {
+                        ssize_t n = read(fd, chunk.data(), to_read);
+                        if (n > 0) {
+                            chunk.resize(static_cast<size_t>(n));
+                            tail = extract_crash_log_tail(chunk);
+                        }
+                    }
+                }
+                close(fd);
+            }
+            cb(tag, exit_code, term_sig, tail);
+        }).detach();
         return;
     }
 
-    pid_t grand = fork();
-    if (grand != 0) {
-        _exit(0);
+    if (!handler) {
+        pid_t grand = fork();
+        if (grand != 0) {
+            _exit(0);
+        }
     }
 
     setsid();
@@ -471,7 +570,7 @@ void spawn_argv_logged(const std::vector<std::string> &args,
         _exit(126);
     }
     execvp(args[0].c_str(), argv.data());
-    dprintf(STDERR_FILENO, "[%s] execvp(%s) failed\n", tag.c_str(), args[0].c_str());
+    dprintf(STDERR_FILENO, "[%s] execvp(%s) failed: %s\n", tag.c_str(), args[0].c_str(), strerror(errno));
     _exit(127);
 }
 

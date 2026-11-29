@@ -1,6 +1,9 @@
+#include "steam_runtime.hpp"
+#include "steam_compat_config.hpp"
 #include "steam_library.hpp"
 #include "common.hpp"
 #include "native_shell.hpp"
+#include "spinel_dialog.hpp"
 #include "system_control.hpp"
 
 #include <fcntl.h>
@@ -40,34 +43,11 @@ bool is_digits(const std::string &s) {
     return true;
 }
 
-bool parse_vdf_kv_line(const std::string &line, std::string &key, std::string &val) {
-    std::vector<std::string> tokens;
-    size_t i = 0;
-    while (i < line.size()) {
-        if (line[i] == '"') {
-            ++i;
-            std::string tok;
-            while (i < line.size() && line[i] != '"') {
-                if (line[i] == '\\' && i + 1 < line.size()) {
-                    tok += line[i + 1];
-                    i += 2;
-                } else {
-                    tok += line[i];
-                    ++i;
-                }
-            }
-            tokens.push_back(std::move(tok));
-            if (i < line.size() && line[i] == '"') ++i;
-        } else {
-            ++i;
-        }
-    }
-    if (tokens.size() >= 2) {
-        key = tokens[0];
-        val = tokens[1];
-        return true;
-    }
-    return false;
+using spinel::steam::parse_vdf_kv_line;
+using spinel::steam::discover_library_folders;
+
+std::vector<fs::path> discover_steam_roots() {
+    return spinel::steam::discover_steam_roots(home_dir());
 }
 
 bool is_runtime_or_tool(const std::string &appid, const std::string &name) {
@@ -79,57 +59,6 @@ bool is_runtime_or_tool(const std::string &appid, const std::string &name) {
     return false;
 }
 
-std::vector<fs::path> discover_steam_roots() {
-    std::string h = home_dir();
-    std::vector<fs::path> candidates = {
-        fs::path(h) / ".local/share/Steam",
-        fs::path(h) / ".steam/steam",
-        fs::path(h) / ".var/app/com.valvesoftware.Steam/.local/share/Steam"
-    };
-    std::vector<fs::path> valid;
-    std::set<std::string> seen;
-    for (const auto &p : candidates) {
-        std::error_code ec;
-        if (fs::exists(p / "steamapps", ec)) {
-            fs::path canon = fs::weakly_canonical(p, ec);
-            std::string key = canon.empty() ? p.string() : canon.string();
-            if (seen.insert(key).second) {
-                valid.push_back(p);
-            }
-        }
-    }
-    return valid;
-}
-
-std::vector<fs::path> discover_library_folders(const std::vector<fs::path> &roots) {
-    std::vector<fs::path> libs;
-    std::set<std::string> seen;
-
-    auto add_lib = [&](const fs::path &p) {
-        std::error_code ec;
-        if (!fs::exists(p / "steamapps", ec)) return;
-        fs::path canon = fs::weakly_canonical(p, ec);
-        std::string key = canon.empty() ? p.string() : canon.string();
-        if (seen.insert(key).second) {
-            libs.push_back(p);
-        }
-    };
-
-    for (const auto &root : roots) {
-        add_lib(root);
-        fs::path vdf = root / "steamapps/libraryfolders.vdf";
-        std::ifstream ifs(vdf);
-        if (!ifs.is_open()) continue;
-        std::string line;
-        while (std::getline(ifs, line)) {
-            std::string k, v;
-            if (parse_vdf_kv_line(line, k, v) && k == "path" && !v.empty()) {
-                add_lib(fs::path(v));
-            }
-        }
-    }
-    return libs;
-}
 
 std::string find_local_cover_path(const std::vector<fs::path> &roots, const std::string &appid) {
     for (const auto &root : roots) {
@@ -187,7 +116,7 @@ void ensure_steam_play_preconfig() {
     std::string pgrep_out;
     int pgrep_rc = 1;
     run_argv_capture({"pgrep", "-x", "steam"}, pgrep_out, pgrep_rc);
-    if (pgrep_rc == 0) {
+    if (pgrep_rc != 1) {
         return;  // Never touch config.vdf while Steam is running
     }
 
@@ -196,34 +125,12 @@ void ensure_steam_play_preconfig() {
     fs::path cfg_file = cfg_dir / "config.vdf";
     fs::create_directories(cfg_dir, ec);
 
-    const std::string compat_block =
-        "\t\t\t\t\"CompatToolMapping\"\n"
-        "\t\t\t\t{\n"
-        "\t\t\t\t\t\"0\"\n"
-        "\t\t\t\t\t{\n"
-        "\t\t\t\t\t\t\"name\"\t\t\"proton_experimental\"\n"
-        "\t\t\t\t\t\t\"config\"\t\t\"\"\n"
-        "\t\t\t\t\t\t\"Priority\"\t\t\"75\"\n"
-        "\t\t\t\t\t}\n"
-        "\t\t\t\t}\n";
-
+    if (fs::is_symlink(cfg_file, ec)) return;
     if (!fs::exists(cfg_file, ec)) {
-        std::ofstream ofs(cfg_file);
-        if (ofs.is_open()) {
-            ofs << "\"InstallConfigStore\"\n"
-                << "{\n"
-                << "\t\"Software\"\n"
-                << "\t{\n"
-                << "\t\t\"Valve\"\n"
-                << "\t\t{\n"
-                << "\t\t\t\"Steam\"\n"
-                << "\t\t\t{\n"
-                << compat_block
-                << "\t\t\t}\n"
-                << "\t\t}\n"
-                << "\t}\n"
-                << "}\n";
-        }
+        const std::string initial = "\"InstallConfigStore\" { \"Software\" { \"Valve\" { \"Steam\" {} } } }\n";
+        const auto configured = spinel::steam::normalize_steam_compat_config(initial);
+        if (configured) g_file_set_contents_full(cfg_file.c_str(), configured->data(), configured->size(),
+            G_FILE_SET_CONTENTS_CONSISTENT, 0600, nullptr);
         return;
     }
 
@@ -234,17 +141,21 @@ void ensure_steam_play_preconfig() {
     std::string content = buf.str();
     ifs.close();
 
-    if (content.find("\"CompatToolMapping\"") != std::string::npos) {
-        return;
+    const auto configured = spinel::steam::normalize_steam_compat_config(content);
+    if (!configured || *configured == content) return;
+    // Desktop startup and Steam launch share this migration. Never rewrite a
+    // running client's config, and retain a private original for rollback.
+    run_argv_capture({"pgrep", "-x", "steam"}, pgrep_out, pgrep_rc);
+    if (pgrep_rc != 1) return;
+    const fs::path backup = cfg_file.string() + ".before-spinel-global-compat";
+    if (!fs::exists(backup, ec)) {
+        if (!fs::copy_file(cfg_file, backup, fs::copy_options::none, ec)) return;
+        fs::permissions(backup, fs::perms::owner_read | fs::perms::owner_write, ec);
+        if (ec) return;
     }
-
-    auto steam_pos = content.find("\"Steam\"");
-    if (steam_pos == std::string::npos) return;
-    auto brace_pos = content.find('{', steam_pos);
-    if (brace_pos == std::string::npos) return;
-
-    content.insert(brace_pos + 1, "\n" + compat_block);
-    write_text_file(cfg_file.string(), content);
+    g_file_set_contents_full(cfg_file.c_str(), configured->data(), configured->size(),
+        static_cast<GFileSetContentsFlags>(G_FILE_SET_CONTENTS_CONSISTENT | G_FILE_SET_CONTENTS_DURABLE),
+        0600, nullptr);
 }
 
 std::vector<SteamGameInfo> list_steam_games() {
@@ -353,37 +264,27 @@ void show_steam_alert(AppState *state, const std::string &title, const std::stri
     auto *msg = new AlertPrompt{state, title, detail};
     g_idle_add([](gpointer data) -> gboolean {
         std::unique_ptr<AlertPrompt> prompt(static_cast<AlertPrompt *>(data));
-        GtkAlertDialog *dlg = gtk_alert_dialog_new("%s", prompt->title.c_str());
-        gtk_alert_dialog_set_detail(dlg, prompt->detail.c_str());
-        const char *buttons[] = {"知道了", nullptr};
-        gtk_alert_dialog_set_buttons(dlg, buttons);
-        gtk_alert_dialog_choose(dlg, pick_alert_parent(prompt->state), nullptr, nullptr, nullptr);
-        g_object_unref(dlg);
+        spinel_show_alert(pick_alert_parent(prompt->state), prompt->title, prompt->detail, "知道了");
         return G_SOURCE_REMOVE;
     }, msg);
-}
-
-void on_steam_install_prompt_reply(GObject *source, GAsyncResult *res, gpointer user_data) {
-    auto *state = static_cast<AppState *>(user_data);
-    int choice = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source), res, nullptr);
-    if (choice == 1 && state && !state->shutting_down.load()) {
-        handle_shell_command(state, "store:open:steam");
-    }
 }
 
 void show_steam_install_prompt(AppState *state, const std::string &title, const std::string &detail) {
     auto *msg = new AlertPrompt{state, title, detail};
     g_idle_add([](gpointer data) -> gboolean {
         std::unique_ptr<AlertPrompt> prompt(static_cast<AlertPrompt *>(data));
-        GtkAlertDialog *dlg = gtk_alert_dialog_new("%s", prompt->title.c_str());
-        gtk_alert_dialog_set_detail(dlg, prompt->detail.c_str());
-        const char *buttons[] = {"取消", "去应用商店一键安装", nullptr};
-        gtk_alert_dialog_set_buttons(dlg, buttons);
-        gtk_alert_dialog_set_cancel_button(dlg, 0);
-        gtk_alert_dialog_set_default_button(dlg, 1);
-        gtk_alert_dialog_choose(dlg, pick_alert_parent(prompt->state), nullptr,
-                                on_steam_install_prompt_reply, prompt->state);
-        g_object_unref(dlg);
+        AppState *st = prompt->state;
+        spinel_show_confirm(
+            pick_alert_parent(st),
+            prompt->title,
+            prompt->detail,
+            "去应用商店一键安装",
+            SpinelDialogTone::Primary,
+            [st](bool confirmed) {
+                if (confirmed && st && !st->shutting_down.load()) {
+                    handle_shell_command(st, "store:open:steam");
+                }
+            });
         return G_SOURCE_REMOVE;
     }, msg);
 }
@@ -461,6 +362,9 @@ void append_nvidia_steam_envs(std::vector<std::pair<std::string, std::string>> &
     if (fs::exists("/sys/module/nvidia", ec) || fs::exists("/sys/module/nvidia_drm", ec)) {
         envs.emplace_back("PROTON_ENABLE_NVAPI", "1");
         envs.emplace_back("VKD3D_CONFIG", "dxr,dxr11");
+        // Unity/SDL2 native Vulkan games crash under wlroots + NVIDIA Wayland WSI with
+        // wp_linux_drm_syncobj_surface_v1 duplicate-surface protocol errors; force XWayland.
+        envs.emplace_back("SDL_VIDEODRIVER", "x11");
     }
 }
 
@@ -1064,7 +968,7 @@ void open_steam_compatdata(AppState *state, const std::string &appid) {
         if (fs::is_directory(compat, ec)) {
             fs::path pfx = compat / "pfx/drive_c/users/steamuser";
             fs::path target = fs::is_directory(pfx, ec) ? pfx : compat;
-            spawn_argv_detached({"spinel-files", target.string()});
+            open_path_default(target.string(), "SteamCompatFolder");
             return;
         }
     }

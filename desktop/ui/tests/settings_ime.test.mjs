@@ -1,0 +1,76 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { runInNewContext } from "node:vm";
+
+const require = createRequire(import.meta.url);
+const helpers = require("../js/ui_helpers.js");
+const source = readFileSync(new URL("../js/settings_core.js", import.meta.url), "utf8");
+
+function createSettings() {
+  const commands = [];
+  const elements = new Map();
+  for (const id of ["ime-status-chip", "ime-mode-desc", "ime-dict-status", "ime-dictionary",
+    "ime-page-size", "ime-shift-switch", "btn-ime-ice", "ime-script", "ime-maintenance"]) {
+    const attributes = new Map();
+    const classes = new Set();
+    const events = new Map();
+    const options = (id === "ime-script" ? ["simp", "trad"] : (id === "ime-dictionary" ? ["builtin", "ice", "spinel"] : [])).map(value => ({
+      value, hidden: value === "spinel", toggleAttribute() {}
+    }));
+    elements.set(id, {
+      value: "", textContent: "", disabled: false, hidden: false, events, options,
+      querySelector(selector) { return selector === '[value="spinel"]' ? options.find(option => option.value === "spinel") : null; },
+      toggleAttribute(name, enabled) { if (name === "hidden") this.hidden = enabled; },
+      classList: {
+        toggle(name, enabled) { enabled ? classes.add(name) : classes.delete(name); },
+        contains(name) { return classes.has(name); }
+      },
+      setAttribute(name, value) { attributes.set(name, value); },
+      getAttribute(name) { return attributes.get(name); },
+      addEventListener(name, handler) { events.set(name, handler); }
+    });
+  }
+  const window = {
+    SpinelUI: { state: {}, hooks: {}, helpers, sendCommand: (command) => commands.push(command), showFeedback() {} }
+  };
+  const document = {
+    getElementById: (id) => elements.get(id) || null,
+    querySelectorAll: () => [],
+    addEventListener() {}
+  };
+  runInNewContext(source, { window, document });
+  return { window, elements, commands };
+}
+
+test("IME settings show the self-developed dictionary and offline state", () => {
+  const { window, elements } = createSettings();
+  window.__spinelImeState({ installed: true, running: true, active_zh: true,
+    dictionary_entries: 65125, page_size: 5, shift_switch: false });
+  assert.equal(elements.get("ime-status-chip").textContent, "Spinel 输入法");
+  assert.match(elements.get("ime-dict-status").textContent, /65[,\s]?125/);
+  assert.equal(elements.get("ime-page-size").value, "5");
+  assert.equal(elements.get("ime-shift-switch").getAttribute("aria-checked"), "false");
+  assert.equal(elements.get("ime-mode-desc").textContent.includes("Shift"), false);
+  window.__spinelImeState({ installed: true, running: false });
+  assert.equal(elements.get("ime-status-chip").textContent, "未启动");
+  assert.equal(elements.get("ime-page-size").disabled, true);
+  assert.equal(elements.get("ime-shift-switch").disabled, true);
+});
+
+test("IME controls send preferences through the bridge and wait for confirmed state", () => {
+  const { window, elements, commands } = createSettings();
+  window.__spinelImeState({ installed: true, running: true, rime_installed: true, shift_switch: true });
+  const shift = elements.get("ime-shift-switch");
+  shift.events.get("click")({ currentTarget: shift });
+  assert.equal(commands.pop(), "ime:preferences-set\nshift_switch=false");
+  assert.equal(shift.getAttribute("aria-checked"), "true");
+  const pageSize = elements.get("ime-page-size");
+  pageSize.value = "9";
+  pageSize.events.get("change")({ target: pageSize });
+  assert.equal(commands.pop(), "ime:preferences-set\npage_size=9");
+  window.__spinelImeState({ installed: false });
+  assert.equal(shift.disabled, true);
+  assert.equal(pageSize.disabled, true);
+});

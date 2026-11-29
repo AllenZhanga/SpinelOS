@@ -1,6 +1,17 @@
 #include "test_harness.hpp"
+#include "steam_runtime.hpp"
+#include "windows_runtime.hpp"
+#include "proxy_routes.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <thread>
 
 namespace spinel_test {
+
+void run_steam_compat_tests();
+void run_background_tests();
+void run_store_tests();
 
 namespace {
 
@@ -34,6 +45,9 @@ void test_common_utils() {
     const char *old_xdg = std::getenv("XDG_CURRENT_DESKTOP");
     const std::string saved_xdg = old_xdg ? old_xdg : "";
     const bool had_xdg = old_xdg != nullptr;
+    const char *old_gtk_im = std::getenv("GTK_IM_MODULE");
+    const std::string saved_gtk_im = old_gtk_im ? old_gtk_im : "";
+    const bool had_gtk_im = old_gtk_im != nullptr;
 
     fs::path bus_sock = fs::path(home_dir()) / "bus";
     int sock_fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
@@ -48,6 +62,7 @@ void test_common_utils() {
         unsetenv("DBUS_SESSION_BUS_ADDRESS");
         setenv("DISPLAY", ":99", 1);
         unsetenv("XDG_CURRENT_DESKTOP");
+        setenv("GTK_IM_MODULE", "wayland", 1);
 
         ensure_display_env();
 
@@ -55,6 +70,10 @@ void test_common_utils() {
         EXPECT(got_dbus != nullptr && std::string(got_dbus) == ("unix:path=" + bus_sock.string()));
         const char *got_xdg = std::getenv("XDG_CURRENT_DESKTOP");
         EXPECT(got_xdg != nullptr && std::string(got_xdg).find("GNOME") != std::string::npos);
+        EXPECT(std::getenv("GTK_IM_MODULE") == nullptr);
+        setenv("GTK_IM_MODULE", "fcitx", 1);
+        ensure_display_env();
+        EXPECT(std::getenv("GTK_IM_MODULE") == nullptr);
 
         ::close(sock_fd);
     }
@@ -63,6 +82,7 @@ void test_common_utils() {
     if (had_dbus) setenv("DBUS_SESSION_BUS_ADDRESS", saved_dbus.c_str(), 1); else unsetenv("DBUS_SESSION_BUS_ADDRESS");
     if (had_disp) setenv("DISPLAY", saved_disp.c_str(), 1); else unsetenv("DISPLAY");
     if (had_xdg) setenv("XDG_CURRENT_DESKTOP", saved_xdg.c_str(), 1); else unsetenv("XDG_CURRENT_DESKTOP");
+    if (had_gtk_im) setenv("GTK_IM_MODULE", saved_gtk_im.c_str(), 1); else unsetenv("GTK_IM_MODULE");
 }
 
 void test_wine_launch() {
@@ -80,14 +100,49 @@ void test_wine_launch() {
                            "#!/bin/sh\n"
                            "test -d \"$(dirname -- \"$WINEPREFIX\")\" || exit 1\n"
                            "if [ \"$1\" = 'C:\\windows\\system32\\reg.exe' ]; then\n"
+                           "  test ! -f \"$WINEPREFIX/fail-proxy\" || exit 1\n"
                            "  value=\"$WINEPREFIX/mock-registry/$5\"\n"
                            "  case \"$2\" in\n"
                            "    query) test -f \"$value\";;\n"
-                           "    add) printf '%s\\n' \"$9\" > \"$value\";;\n"
+                           "    add) printf '%s\\n' \"$9\" > \"$value\"; printf '%s\\n' \"$5\" >> \"$WINEPREFIX/proxy.calls\";;\n"
                            "  esac\n"
                            "  exit $?\n"
                            "fi\n"
+                           "printf '%s\\n' \"${http_proxy-}\" \"${SPINEL_WINE_PROXY_ENABLED-}\" > \"$WINEPREFIX/launch.proxy\"\n"
                            "printf '%s\\n' \"$#\" \"$1\" \"$PWD\" \"$WINEPREFIX\" > launch.args\n"));
+    const fs::path managed = fs::path(g_get_user_data_dir()) / "spinelos/windows/runners/umu/test";
+    EXPECT(write_text_file((managed / "proton").string(), "#!/bin/sh\nexec '" + runner.string() + "' \"$@\"\n"));
+    fs::permissions(managed / "proton", fs::perms::owner_exec, fs::perm_options::add);
+    EXPECT(write_text_file((managed / "toolmanifest.vdf").string(), "managed test runtime"));
+    EXPECT(write_text_file((managed / ".spinel-install.json").string(), "{\"engine\":\"umu\",\"version\":\"test\"}"));
+    EXPECT(write_text_file((managed.parent_path() / "current.json").string(), "{\"version\":\"test\"}"));
+    const fs::path umu = base / "bin/umu-run";
+    EXPECT(write_text_file(umu.string(), R"mock(#!/usr/bin/python3
+import json,os,re,sys
+from pathlib import Path
+p=Path(os.environ['WINEPREFIX'])
+(p/'selected-runtime').write_text(os.environ['PROTONPATH'])
+if sys.argv[1:3] == ['regedit','/S']:
+    if (p/'fail-proxy').exists():sys.exit(1)
+    for line in Path(sys.argv[3]).read_text(encoding='utf-16').splitlines():
+        match=re.match(r'^"([^"]+)"=(.*)$',line)
+        if not match or match[2]=='-':continue
+        name,value=match.groups()
+        if value.startswith('dword:'):value=str(int(value[6:],16))
+        elif value.startswith('hex:'):value=value[4:].replace(',','')
+        else:value=json.loads(value)
+        (p/'mock-registry'/name).write_text(value+'\n')
+        with (p/'proxy.calls').open('a') as output:output.write(name+'\n')
+    sys.exit(0)
+os.execv(os.environ['PROTONPATH']+'/proton',[os.environ['PROTONPATH']+'/proton',*sys.argv[1:]])
+)mock"));
+    EXPECT(write_text_file((prefix / "user.reg").string(),
+        "WINE REGISTRY Version 2\n[Software\\\\Wine\\\\Fonts\\\\Replacements]\n\"SimSun\"=\"User-picked font\"\n"));
+    fs::permissions(umu, fs::perms::owner_exec, fs::perm_options::add);
+    g_autofree char *identity = g_compute_checksum_for_string(G_CHECKSUM_SHA256, fs::canonical(program).c_str(), -1);
+    EXPECT(write_text_file((fs::path(g_get_user_config_dir()) / "spinelos/windows-apps" / (std::string(identity) + ".json")).string(),
+        "{\"id\":\"" + std::string(identity) + "\",\"name\":\"Installer\",\"target\":\"" + program.string() + "\",\"prefix\":\"" + prefix.string() + "\",\"engine\":\"umu\",\"version\":\"test\"}"));
+    EXPECT(write_text_file((prefix / ".spinel-runtime-ready.json").string(), "{\"engine\":\"umu\",\"version\":\"test\"}"));
     fs::permissions(runner, fs::perms::owner_exec, fs::perm_options::add);
     fs::permissions(font_matcher, fs::perms::owner_exec, fs::perm_options::add);
     fs::create_directory(base / "directory.exe");
@@ -121,21 +176,187 @@ void test_wine_launch() {
     EXPECT(read_first_line((registry / "NSimSun").string(), "") == "Noto Sans CJK SC");
     EXPECT(read_first_line((registry / "Microsoft YaHei UI").string(), "") == "Noto Sans CJK SC");
     EXPECT(fs::is_regular_file(prefix / ".spinelos-cjk-fonts-v1"));
+    EXPECT(read_first_line((registry / "ProxyEnable").string()) == "0");
+
+    fs::path proxy_config = fs::path(home_dir()) / ".config/spinelos/proxy.conf";
+    EXPECT(write_text_file(proxy_config.string(), "enabled=true\nhttp_proxy=http://127.0.0.1:17897\nno_proxy=localhost,192.168.0.0/16\n"));
+    setenv("PATH", (runner.parent_path().string() + ":" SPINEL_TEST_WINE_HELPER_DIR ":/usr/bin").c_str(), 1);
+    auto launch_and_wait = [&]() {
+        g_autoptr(GSubprocess) child = launch_windows_executable(program, nullptr);
+        EXPECT(child != nullptr);
+        if (child) EXPECT(g_subprocess_wait_check(child, nullptr, nullptr));
+    };
+    launch_and_wait();
+    EXPECT(read_first_line((registry / "ProxyEnable").string()) == "1");
+    EXPECT(read_first_line((registry / "ProxyServer").string()) == "http=127.0.0.1:17897;https=127.0.0.1:17897");
+    EXPECT(read_first_line((registry / "ProxyOverride").string()) == "localhost;192.168.*.*");
+    EXPECT(read_first_line((prefix / "launch.proxy").string()) == "http://127.0.0.1:17897");
+    auto calls = fs::file_size(prefix / "proxy.calls");
+    launch_and_wait();
+    EXPECT(fs::file_size(prefix / "proxy.calls") == calls);
+    EXPECT(write_text_file(proxy_config.string(), "enabled=true\nhttp_proxy=http://127.0.0.1:17898\n"));
+    launch_and_wait();
+    EXPECT(read_first_line((registry / "ProxyServer").string()).find(":17898") != std::string::npos);
+    EXPECT(write_text_file(proxy_config.string(), "enabled=false\n"));
+    launch_and_wait();
+    EXPECT(read_first_line((registry / "ProxyEnable").string()) == "0");
+    EXPECT(read_first_line((registry / "ProxyServer").string()).empty());
+    EXPECT(read_first_line((registry / "WinHttpSettings").string()) == "1800000000000000010000000000000000000000");
+    EXPECT(read_first_line((prefix / "launch.proxy").string()).empty());
+
+    // A late background refresh cannot overwrite a newer snapshot; registry
+    // failures must leave the cache untouched so the next launch retries.
+    auto snapshot = wine_proxy_environment({{"http_proxy", "http://127.0.0.1:17899"}});
+    auto sync_snapshot = [&](const std::string &generation) {
+        g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(
+            static_cast<GSubprocessFlags>(G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE));
+        g_subprocess_launcher_setenv(launcher, "WINEPREFIX", prefix.c_str(), TRUE);
+        for (const auto &[key, value] : snapshot) g_subprocess_launcher_setenv(launcher, key.c_str(), value.c_str(), TRUE);
+        g_subprocess_launcher_setenv(launcher, "SPINEL_WINE_PROXY_BOOT", "unit-test-boot", TRUE);
+        g_subprocess_launcher_setenv(launcher, "SPINEL_WINE_PROXY_GENERATION", generation.c_str(), TRUE);
+        const char *argv[] = {SPINEL_TEST_WINE_HELPER_DIR "/spinel-wine", runner.c_str(), "--spinel-sync-proxy", nullptr};
+        g_autoptr(GSubprocess) child = g_subprocess_launcher_spawnv(launcher, argv, nullptr);
+        EXPECT(child != nullptr);
+        return child && g_subprocess_wait_check(child, nullptr, nullptr);
+    };
+    EXPECT(write_text_file((prefix / "fail-proxy").string(), "fail"));
+    EXPECT(!sync_snapshot("2"));
+    fs::remove(prefix / "fail-proxy");
+    EXPECT(sync_snapshot("2"));
+    EXPECT(read_first_line((registry / "ProxyServer").string()).find(":17899") != std::string::npos);
+    calls = fs::file_size(prefix / "proxy.calls");
+    snapshot = wine_proxy_environment({});
+    EXPECT(sync_snapshot("1"));
+    EXPECT(fs::file_size(prefix / "proxy.calls") == calls);
+    EXPECT(read_first_line((registry / "ProxyEnable").string()) == "1");
+    EXPECT(sync_snapshot("3"));
+    EXPECT(read_first_line((registry / "ProxyEnable").string()) == "0");
+    fs::remove(proxy_config);
+    if (had_path) setenv("PATH", original_path.c_str(), 1);
+    else unsetenv("PATH");
 }
 
-void test_fcitx_notification_defaults() {
-    const fs::path path = fs::path(g_get_user_config_dir()) / "fcitx5/conf/notifications.conf";
-    EXPECT(write_text_file(path.string(), "[HiddenNotifications]\n0=existing-tip\n"));
-    ensure_fcitx5_defaults(true);
-    ensure_fcitx5_defaults(true);
+void test_shared_proton_discovery() {
+    const fs::path base = fs::path(home_dir()) / "proton-discovery";
+    const fs::path steam = base / ".local/share/Steam";
+    const fs::path library = base / "外置盘 Game Library";
+    const fs::path common = library / "steamapps/common";
+    auto executable = [](const fs::path &path) {
+        EXPECT(write_text_file(path.string(), "#!/bin/sh\nexit 0\n"));
+        fs::permissions(path, fs::perms::owner_exec, fs::perm_options::add);
+    };
+    EXPECT(write_text_file((steam / "steamapps/libraryfolders.vdf").string(),
+        "\"libraryfolders\"\n{\n\"1\"\n{\n\"path\" \"" + library.string() + "\"\n}\n}\n"));
+    EXPECT(write_text_file((library / "steamapps/appmanifest_4183110.acf").string(),
+        "\"AppState\"\n{\n\"installdir\" \"SteamLinuxRuntime_4\"\n}\n"));
+    const fs::path runtime = common / "SteamLinuxRuntime_4/_v2-entry-point";
+    executable(runtime);
+    const fs::path official = common / "Proton - Experimental";
+    executable(official / "proton");
+    EXPECT(write_text_file((official / "toolmanifest.vdf").string(),
+        "\"manifest\"\n{\n\"require_tool_appid\" \"4183110\"\n}\n"));
+    auto config = [&](const std::string &name) {
+        EXPECT(write_text_file((steam / "config/config.vdf").string(),
+            "\"CompatToolMapping\"\n{\n\"123\"\n{\n\"name\" \"other\"\n}\n\"0\"\n{\n\"name\" \"" + name + "\"\n}\n}\n"));
+    };
+    config("proton_experimental");
+    auto found = spinel::steam::find_proton_runtime(base.string());
+    EXPECT(found && found->proton == official / "proton" && found->runtime_entry == runtime);
+    const fs::path shared = base / "shared-runner";
+    executable(shared / "proton");
+    EXPECT(write_text_file((shared / "toolmanifest.vdf").string(),
+        "\"require_tool_appid\" \"4183110\"\n"));
+    const fs::path registered = steam / "compatibilitytools.d/renamed-tool-directory";
+    EXPECT(write_text_file((shared / "compatibilitytool.vdf").string(),
+        "\"compatibilitytools\" { \"compat_tools\" { \"test-dwproton\" { \"install_path\" \".\" } } }\n"));
+    fs::create_directories(registered.parent_path());
+    fs::create_directory_symlink(shared, registered);
+    config("test-dwproton");
+    found = spinel::steam::find_proton_runtime(base.string());
+    EXPECT(found && fs::canonical(found->proton) == shared / "proton");
+    // A disconnected library must not leave an apparently usable runtime.
+    fs::rename(library, base / "unmounted");
+    EXPECT(!spinel::steam::find_proton_runtime(base.string()));
+    fs::rename(base / "unmounted", library);
+    EXPECT(write_text_file((library / "steamapps/appmanifest_4183110.acf").string(),
+        "\"installdir\" \"../../outside\"\n"));
+    EXPECT(!spinel::steam::find_proton_runtime(base.string()));
+    fs::remove_all(base);
+}
 
-    g_autoptr(GKeyFile) config = g_key_file_new();
-    EXPECT(g_key_file_load_from_file(config, path.c_str(), G_KEY_FILE_NONE, nullptr));
-    g_autofree char *original = g_key_file_get_string(config, "HiddenNotifications", "0", nullptr);
-    g_autofree char *hidden = g_key_file_get_string(config, "HiddenNotifications", "1", nullptr);
-    EXPECT(g_strcmp0(original, "existing-tip") == 0);
-    EXPECT(g_strcmp0(hidden, "wayland-diagnose-gnome") == 0);
-    EXPECT(!g_key_file_has_key(config, "HiddenNotifications", "2", nullptr));
+void test_shared_proton_launch() {
+    const fs::path base = fs::path(home_dir()) / "wine-test";
+    const fs::path program = base / "应用 1 & setup.ExE";
+    const fs::path prefix = spinel_wine_prefix();
+    const fs::path steam = fs::path(home_dir()) / ".local/share/Steam";
+    EXPECT(write_text_file((steam / "config/config.vdf").string(), "Steam settings must remain unchanged\n"));
+    const std::string original_path = std::getenv("PATH") ? std::getenv("PATH") : "";
+    setenv("PATH", (base.string() + "/bin:" SPINEL_TEST_WINE_HELPER_DIR ":/usr/bin").c_str(), 1);
+    WindowsRuntimeProfile profile;
+    EXPECT(windows_runtime_profile(program, profile));
+    EXPECT(profile.engine == "umu" && profile.ready);
+    g_autoptr(GSubprocess) child = launch_windows_executable(program, nullptr);
+    EXPECT(child && g_subprocess_wait_check(child, nullptr, nullptr));
+    EXPECT(read_first_line((prefix / "selected-runtime").string()).find("runners/umu/test") != std::string::npos);
+    EXPECT(read_first_line((steam / "config/config.vdf").string()) == "Steam settings must remain unchanged");
+    // A second, unconfigured application gets an independent environment and
+    // asks for preparation instead of silently reusing Wine or Steam Proton.
+    const fs::path second = base / "downloaded-game.exe";
+    EXPECT(write_text_file(second.string(), "test executable"));
+    EXPECT(windows_runtime_profile(second, profile));
+    EXPECT(profile.engine == "umu" && !profile.ready && profile.prefix != prefix);
+    g_autoptr(GError) error = nullptr;
+    g_autoptr(GSubprocess) missing = launch_windows_executable(second, &error);
+    EXPECT(!missing && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_INITIALIZED));
+    setenv("PATH", original_path.c_str(), 1);
+    fs::remove_all(steam);
+}
+
+void test_wine_proxy_fields() {
+    auto field = [](const auto &values, const std::string &key) {
+        for (const auto &item : values) if (item.first == key) return item.second;
+        return std::string{};
+    };
+    auto values = wine_proxy_environment({{"http_proxy", "http://[::1]:7897"},
+        {"all_proxy", "socks5h://127.0.0.1:1080"}, {"no_proxy", "localhost,192.168.0.0/16,10.0.0.0/8,.local,192.0.2.0/25"}});
+    EXPECT(field(values, "SPINEL_WINE_PROXY_SERVER") == "http=[::1]:7897;https=[::1]:7897;socks=127.0.0.1:1080");
+    EXPECT(field(values, "SPINEL_WINE_PROXY_BYPASS") == "localhost;192.168.*.*;10.*.*.*;*.local");
+    EXPECT(field(values, "SPINEL_WINE_PROXY_WININET").rfind("460000000000000003000000", 0) == 0);
+    EXPECT(field(values, "SPINEL_WINE_PROXY_WINHTTP").rfind("180000000000000002000000", 0) == 0);
+    values = wine_proxy_environment({});
+    EXPECT(field(values, "SPINEL_WINE_PROXY_ENABLED") == "0");
+    EXPECT(field(values, "SPINEL_WINE_PROXY_WINHTTP") == "1800000000000000010000000000000000000000");
+    values = wine_proxy_environment({{"http_proxy", "http://user:password@proxy.example:80"}});
+    EXPECT(field(values, "SPINEL_WINE_PROXY_ENABLED") == "0");
+}
+
+void test_proxy_routes() {
+    using namespace spinel::network;
+    EXPECT(fake_ip_prefix("198.18.0.154") == "198.18.0.0/16");
+    EXPECT(fake_ip_prefix("198.19.255.254") == "198.19.0.0/16");
+    EXPECT(fake_ip_prefix("198.20.0.1").empty());
+    EXPECT(!valid_proxy_interface("Meta;touch bad"));
+    const std::vector<ProxyTunnel> tunnels{{"Meta", "198.18.0.1"}};
+    auto plan = plan_fake_ip_routes(tunnels, {});
+    EXPECT(plan.size() == 1 && plan[0][1] == "add" && plan[0][2] == "198.18.0.0/16");
+    const ProxyRoute owned{"198.18.0.0/16", "Meta", "242", fake_ip_route_metric};
+    EXPECT(plan_fake_ip_routes(tunnels, {owned}).empty());
+    plan = plan_fake_ip_routes({}, {owned, {"0.0.0.0/0", "eno1", "static", 100}});
+    EXPECT(plan.size() == 1 && plan[0][1] == "del");
+    EXPECT(plan_fake_ip_routes({{"vpn0", "10.0.0.1"}}, {}).empty());
+    EXPECT(plan_fake_ip_routes({{"Meta", "198.18.0.1"}, {"Other", "198.18.0.5"}}, {}).empty());
+    EXPECT(plan_fake_ip_routes(tunnels, {{"198.18.0.0/16", "Meta", "static", 42}}).empty());
+    plan = plan_fake_ip_routes({{"NewTun", "198.18.0.1"}}, {owned});
+    EXPECT(plan.size() == 2 && plan[0][1] == "del" && plan[1][1] == "add");
+}
+
+void test_input_defaults() {
+    ensure_input_defaults(true);
+    ensure_input_defaults(true);
+    EXPECT(!fs::exists(fs::path(g_get_user_config_dir()) / "fcitx5"));
+    std::ifstream flags(fs::path(home_dir()) / ".config/chromium-flags.conf");
+    const std::string text{std::istreambuf_iterator<char>(flags), {}};
+    EXPECT(text.find("--enable-wayland-ime") != std::string::npos);
 }
 
 void test_file_associations() {
@@ -144,6 +365,11 @@ void test_file_associations() {
     EXPECT(write_text_file((base / "second.txt").string(), "another document\n"));
     EXPECT(write_text_file((base / "document.PDF").string(), "%PDF-1.4\n"));
     EXPECT(write_text_file((base / "Application.EXE").string(), "fixture with an uppercase extension\n"));
+    for (const char *name : {"Launch.BAT", "Launch.cMd", "Setup.MSI", "Game.LNK"})
+        EXPECT(write_text_file((base / name).string(), "fixture for a Windows shell file\n"));
+    EXPECT(write_text_file((base / "app.DEB").string(), "deb package fixture\n"));
+    EXPECT(write_text_file((base / "tool.rpm").string(), "rpm package fixture\n"));
+    fs::create_directories(base / "dir.deb");
     auto query = [&](const char *name) {
         g_autoptr(GFile) file = g_file_new_for_path((base / name).c_str());
         return query_file_open_type(file, nullptr);
@@ -151,9 +377,24 @@ void test_file_associations() {
     const auto text = query("notes.txt");
     const auto pdf = query("document.PDF");
     const auto exe = query("Application.EXE");
-    EXPECT(text && text->content_type == "text/plain" && !text->windows_exe && text->can_set_default());
-    EXPECT(pdf && pdf->content_type == "application/pdf" && !pdf->windows_exe);
-    EXPECT(exe && exe->content_type == "application/vnd.microsoft.portable-executable" && exe->windows_exe);
+    const auto deb = query("app.DEB");
+    const auto rpm = query("tool.rpm");
+    EXPECT(text && text->content_type == "text/plain" && !text->windows_exe && !text->linux_pkg && text->can_set_default());
+    EXPECT(pdf && pdf->content_type == "application/pdf" && !pdf->windows_exe && !pdf->linux_pkg);
+    EXPECT(exe && exe->content_type == "application/vnd.microsoft.portable-executable" && exe->windows_exe && !exe->linux_pkg);
+    for (const auto &[name, mime] : std::vector<std::pair<const char *, const char *>>{
+             {"Launch.BAT", "application/x-bat"}, {"Launch.cMd", "application/x-bat"},
+             {"Setup.MSI", "application/x-msi"}, {"Game.LNK", "application/x-ms-shortcut"}}) {
+        const auto shell_file = query(name);
+        EXPECT(is_windows_executable(base / name));
+        EXPECT(shell_file && shell_file->windows_exe && shell_file->content_type == mime && shell_file->can_set_default());
+    }
+    EXPECT(deb && deb->content_type == "application/vnd.debian.binary-package" && deb->linux_pkg && !deb->windows_exe);
+    EXPECT(rpm && rpm->content_type == "application/x-rpm" && rpm->linux_pkg && !rpm->windows_exe);
+    EXPECT(detect_linux_package_kind(base / "app.DEB") == LinuxPackageKind::Deb);
+    EXPECT(detect_linux_package_kind(base / "tool.rpm") == LinuxPackageKind::Rpm);
+    EXPECT(detect_linux_package_kind(base / "dir.deb") == LinuxPackageKind::None);
+    EXPECT(!is_linux_package_file(base / "notes.txt"));
     EXPECT(!query("."));
     if (!text) return;
 
@@ -222,6 +463,55 @@ void test_trash_restore() {
 }
 
 void test_theme_and_wallpaper() {
+    const fs::path gtk3 = fs::path(std::getenv("XDG_CONFIG_HOME")) / "gtk-3.0";
+    const fs::path gtk4 = gtk3.parent_path() / "gtk-4.0";
+    const std::string user_rules = "/* User rules remain last. */\nbutton { padding: 7px; }\n";
+    EXPECT(write_text_file((gtk3 / "gtk.css").string(), user_rules));
+    auto contents = [](const fs::path &path) {
+        std::ifstream input(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    g_autoptr(GSettingsSchema) schema = g_settings_schema_source_lookup(
+        g_settings_schema_source_get_default(), "org.gnome.desktop.wm.preferences", TRUE);
+    EXPECT(schema != nullptr);
+    if (schema) {
+        g_autoptr(GSettings) settings = g_settings_new_full(schema, nullptr, nullptr);
+        EXPECT(g_settings_set_string(settings, "button-layout", "appmenu:close"));
+        sync_labwc_window_theme(true);
+        g_autofree char *light_layout = g_settings_get_string(settings, "button-layout");
+        EXPECT(g_strcmp0(light_layout, ":minimize,maximize,close") == 0);
+        // Migrate the previous leading layout that collided with Electron menus.
+        EXPECT(g_settings_set_string(settings, "button-layout", "close,minimize,maximize:"));
+        sync_labwc_window_theme(false);
+        g_autofree char *dark_layout = g_settings_get_string(settings, "button-layout");
+        EXPECT(g_strcmp0(dark_layout, ":minimize,maximize,close") == 0);
+    }
+    const std::string import = "@import url(\"spinel-window-controls.css\");\n";
+    EXPECT(contents(gtk3 / "gtk.css") == import + user_rules);
+    EXPECT(contents(gtk3 / "gtk.css.before-spinel") == user_rules);
+    EXPECT(contents(gtk4 / "gtk.css") == import);
+    const auto css_time = fs::last_write_time(gtk3 / "gtk.css");
+    sync_labwc_window_theme(true);
+    EXPECT(contents(gtk3 / "gtk.css") == import + user_rules);
+    EXPECT(fs::last_write_time(gtk3 / "gtk.css") == css_time);
+    bool invalid_css = false;
+    g_autoptr(GtkCssProvider) provider = gtk_css_provider_new();
+    g_signal_connect(provider, "parsing-error", G_CALLBACK(+[](GtkCssProvider *, GtkCssSection *,
+                                                           GError *, gpointer invalid) {
+        *static_cast<bool *>(invalid) = true;
+    }), &invalid_css);
+    gtk_css_provider_load_from_path(provider, (gtk4 / "gtk.css").c_str());
+    EXPECT(!invalid_css);
+
+    // Respect external theme managers instead of replacing their symlinks.
+    const fs::path external = gtk4.parent_path() / "external-theme.css";
+    EXPECT(write_text_file(external.string(), user_rules));
+    fs::remove(gtk4 / "gtk.css");
+    fs::create_symlink(external, gtk4 / "gtk.css");
+    sync_labwc_window_theme(false);
+    EXPECT(fs::is_symlink(gtk4 / "gtk.css"));
+    EXPECT(contents(external) == user_rules);
+
     auto themes = list_available_themes();
     EXPECT(themes.size() >= 4);
     EXPECT(get_active_theme_id() == "tahoe-light");
@@ -297,6 +587,27 @@ void test_desktop_apps() {
     }
     EXPECT(saw_demo);
     EXPECT(!saw_hidden);
+
+    EXPECT(write_text_file((app_dir / "exported-container-feishu.desktop").string(),
+        "[Desktop Entry]\nType=Application\nName=Feishu (on test-container)\n"
+        "Name[zh_CN]=飞书 (on test-container)\nStartupWMClass=bytedance-feishu\nExec=/usr/bin/true\n"));
+    apps = list_desktop_apps();
+    const auto *feishu = find_desktop_app_for_window(apps, "", "飞书");
+    EXPECT(feishu && feishu->id == "exported-container-feishu");
+    EXPECT(feishu && feishu->startup_wm_class == "bytedance-feishu");
+    EXPECT(find_desktop_app_for_window(apps, "BYTEDANCE-FEISHU", "a conversation") == feishu);
+    EXPECT(find_desktop_app_for_window(apps, "exported-container-feishu.desktop", "a conversation") == feishu);
+    EXPECT(!find_desktop_app_for_window(apps, "", "unrelated window"));
+    if (feishu) {
+        auto ambiguous = apps;
+        auto second = *feishu;
+        second.id = "another-container-feishu";
+        ambiguous.push_back(second);
+        EXPECT(!find_desktop_app_for_window(ambiguous, "", "飞书"));
+        const auto *exact = find_desktop_app_for_window(ambiguous, "exported-container-feishu", "飞书");
+        EXPECT(exact && exact->id == "exported-container-feishu");
+    }
+    fs::remove(app_dir / "exported-container-feishu.desktop");
 
     const fs::path portable = fs::path(home_dir()) / "Mono Cloud & 中文.AppImage";
     const fs::path shortcut = app_dir / "spinel-portable-demo.desktop";
@@ -402,6 +713,70 @@ void test_desktop_apps() {
     EXPECT(argv.empty() && error.find("找不到应用快捷方式") != std::string::npos);
 }
 
+void test_electron_ime_launch() {
+    const fs::path base = fs::path(home_dir()) / "ime-launch";
+    const fs::path command = base / "bin/portable-editor";
+    const fs::path executable = base / "application/editor";
+    const fs::path entry = fs::path(home_dir()) / ".local/share/applications/spinel-ime-editor.desktop";
+    EXPECT(write_text_file(executable.string(), "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/ime-launch/args\"\n"));
+    fs::permissions(executable, fs::perms::owner_all);
+    EXPECT(write_text_file((executable.parent_path() / "resources/app.asar").string(), "test Electron application"));
+    fs::create_directories(command.parent_path());
+    fs::create_symlink(executable, command);
+    const std::string prefix = "[Desktop Entry]\nType=Application\nName=IME editor\nExec=env PATH=" +
+                               command.parent_path().string() + " portable-editor ";
+    EXPECT(write_text_file(entry.string(), prefix + "-- %U\n"));
+    std::vector<std::string> args;
+    std::string error;
+    EXPECT(resolve_desktop_app_argv("spinel-ime-editor", args, error));
+    EXPECT((args == std::vector<std::string>{"env", "PATH=" + command.parent_path().string(), "portable-editor",
+                                            "--ozone-platform=wayland", "--enable-wayland-ime",
+                                            "--wayland-text-input-version=3", "--"}));
+    launch_desktop_app_file(entry.string());
+    std::string captured;
+    for (int i = 0; i < 100; ++i) {
+        std::ifstream input(base / "args");
+        captured.assign(std::istreambuf_iterator<char>(input), {});
+        if (captured.ends_with("--\n")) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT(captured == "--ozone-platform=wayland\n--enable-wayland-ime\n--wayland-text-input-version=3\n--\n");
+
+    EXPECT(write_text_file(entry.string(), prefix + "--ozone-platform x11 -- %U\n"));
+    EXPECT(resolve_desktop_app_argv("spinel-ime-editor", args, error));
+    EXPECT((args == std::vector<std::string>{"env", "PATH=" + command.parent_path().string(), "portable-editor",
+                                            "--ozone-platform", "x11", "--"}));
+    EXPECT(write_text_file(entry.string(), prefix + "--ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=1\n"));
+    EXPECT(resolve_desktop_app_argv("spinel-ime-editor", args, error));
+    EXPECT(std::count(args.begin(), args.end(), "--enable-wayland-ime") == 1);
+    EXPECT(std::find(args.begin(), args.end(), "--wayland-text-input-version=1") != args.end());
+    EXPECT(std::find(args.begin(), args.end(), "--wayland-text-input-version=3") == args.end());
+
+    // Recognizing ChatGPT by name covers launchers whose runtime is in a container.
+    const fs::path chatgpt = base / "bin/ChatGPT";
+    fs::copy_file(executable, chatgpt);
+    EXPECT(write_text_file(entry.string(), "[Desktop Entry]\nType=Application\nName=Codex\nExec=" + chatgpt.string() + "\n"));
+    EXPECT(resolve_desktop_app_argv("spinel-ime-editor", args, error));
+    EXPECT(std::find(args.begin(), args.end(), "--enable-wayland-ime") != args.end());
+
+    const fs::path distrobox = base / "bin/distrobox-enter";
+    fs::copy_file(executable, distrobox);
+    EXPECT(write_text_file(entry.string(), "[Desktop Entry]\nType=Application\nName=Codex container\nExec=" +
+                           distrobox.string() + " -n spinel-ubuntu -- chatgpt %U\n"));
+    EXPECT(resolve_desktop_app_argv("spinel-ime-editor", args, error));
+    EXPECT((args == std::vector<std::string>{distrobox.string(), "-n", "spinel-ubuntu", "--", "chatgpt",
+                                            "--ozone-platform=wayland", "--enable-wayland-ime",
+                                            "--wayland-text-input-version=3"}));
+
+    // The Codex CLI remains an ordinary terminal command.
+    const fs::path cli = base / "bin/codex";
+    fs::copy_file(executable, cli);
+    EXPECT(write_text_file(entry.string(), "[Desktop Entry]\nType=Application\nName=Codex CLI\nExec=" + cli.string() + "\n"));
+    EXPECT(resolve_desktop_app_argv("spinel-ime-editor", args, error));
+    EXPECT((args == std::vector<std::string>{cli.string()}));
+    fs::remove(entry);
+}
+
 void test_wine_app_catalog() {
     const auto prefix = spinel_wine_prefix();
     const auto drive = prefix / "drive_c";
@@ -431,23 +806,53 @@ void test_wine_app_catalog() {
 "WindowsInstaller"=dword:00000001
 "SystemComponent"=dword:00000001
 
+[HKEY_LOCAL_MACHINE\Software\Uninstall\EscapedChinese]
+"DisplayName"="\x5d29\x574f\xff1a\x661f\x7a79\x94c1\x9053\xd83d\xde00"
+"UninstallString"="uninstall.exe"
+
+[HKEY_LOCAL_MACHINE\Software\Uninstall\MonoRuntime]
+"DisplayName"="Wine Mono Runtime"
+"WindowsInstaller"=dword:00000001
+
+[HKEY_LOCAL_MACHINE\Software\Uninstall\MonoSupport]
+"DisplayName"="Wine Mono Windows Support"
+"WindowsInstaller"=dword:00000001
+
+[HKEY_LOCAL_MACHINE\Software\Uninstall\Gecko]
+"DisplayName"="Wine Gecko (64-bit)"
+"UninstallString"="uninstall.exe"
+
 [HKEY_LOCAL_MACHINE\Software\Uninstall\7-Zip\Features]
 "DisplayName"="Not an installed application"
 "UninstallString"="uninstall.exe"
 )registry", R"(HKEY_LOCAL_MACHINE\Software\Uninstall)");
-    EXPECT(installed.size() == 2);
-    if (installed.size() != 2) return;
+    EXPECT(installed.size() == 3);
+    if (installed.size() != 3) return;
     EXPECT(installed[1].name == "示例应用");
     EXPECT(installed[1].key == "应用");
+    EXPECT(installed[2].name == "崩坏：星穹铁道😀");
     const auto shortcuts = list_wine_shortcuts();
     EXPECT(shortcuts.size() == 1);
     if (shortcuts.size() != 1) return;
     EXPECT(shortcuts[0].link == fs::canonical(link));
     EXPECT(find_wine_app_shortcut(installed[0], shortcuts) == &shortcuts[0]);
     EXPECT(find_wine_app_shortcut(installed[1], shortcuts) == nullptr);
+    EXPECT(write_text_file((prefix / "system.reg").string(),
+        "WINE REGISTRY Version 2\n\n[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\TestApp] 1234\n"
+        "\"DisplayName\"=\"示例应用\"\n\"UninstallString\"=\"uninstall.exe\"\n"));
+    std::vector<WineInstalledApp> native_apps;
+    EXPECT(list_wine_installed_apps(native_apps, nullptr));
+    EXPECT(std::ranges::any_of(native_apps, [](const auto &app) { return app.name == "示例应用" && app.key == "TestApp"; }));
     EXPECT(std::ranges::any_of(list_desktop_apps(), [&](const auto &app) {
         return app.id == shortcuts[0].id && app.name == "7-Zip File Manager";
     }));
+    const fs::path native_link = drive / "ProgramData/Microsoft/Windows/Start Menu/Programs/独立游戏.lnk";
+    EXPECT(write_text_file(native_link.string(), "installer-created link without winemenubuilder"));
+    const auto native_shortcuts = list_wine_shortcuts();
+    EXPECT(std::ranges::any_of(native_shortcuts, [&](const auto &app) {
+        return app.link == native_link && app.name == "独立游戏" && app.id.starts_with("wine:windows/");
+    }));
+    fs::remove(native_link);
     fs::remove(link);
     EXPECT(list_wine_shortcuts().empty());
 }
@@ -651,6 +1056,70 @@ void test_async_tasks_and_files_ops() {
     EXPECT(spinel::files::move_or_copy_paths_to_dir({moved_out[0]}, dst_dir, false, moved_out, move_err));
     EXPECT(moved_out.size() == 1 && fs::exists(dst_dir / "sample (副本).txt"));
     EXPECT(!fs::exists(ops_root / "sample (副本).txt"));
+
+    // Crash log extraction and early-exit handler verification
+    const std::string raw_log =
+        "[App:demo] $ demo-bin --start\n"
+        "vkQueuePresentKHR(): VK_SUBOPTIMAL_KHR\n"
+        "error while loading shared libraries: libfoo.so: cannot open shared object file\n"
+        "Fatal startup failure\n";
+    const std::string tail = extract_crash_log_tail(raw_log);
+    EXPECT(tail.find("vkQueuePresentKHR") == std::string::npos);
+    EXPECT(tail.find("libfoo.so") != std::string::npos);
+    EXPECT(tail.find("Fatal startup failure") != std::string::npos);
+
+    struct EarlyState {
+        std::atomic<bool> called{false};
+        std::atomic<int> code{-1};
+        std::string tag;
+    };
+    static EarlyState *g_early_ptr = nullptr;
+    EarlyState early;
+    g_early_ptr = &early;
+    set_spawn_early_exit_handler(+[](const std::string &t, int c, int, const std::string &) {
+        if (g_early_ptr) {
+            g_early_ptr->tag = t;
+            g_early_ptr->code.store(c);
+            g_early_ptr->called.store(true);
+        }
+    });
+    spawn_argv_logged({"sh", "-c", "echo boom >&2; exit 42"}, "App:crash-test");
+    for (int i = 0; i < 60 && !early.called.load(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    set_spawn_early_exit_handler(nullptr);
+    g_early_ptr = nullptr;
+    EXPECT(early.called.load());
+    EXPECT(early.code.load() == 42);
+    EXPECT(early.tag == "App:crash-test");
+
+    // The core treats every nonzero application exit identically.
+    g_early_ptr = &early; early.called.store(false);
+    set_spawn_early_exit_handler(+[](const std::string &, int code, int, const std::string &) {
+        if (g_early_ptr) { g_early_ptr->code.store(code); g_early_ptr->called.store(true); }
+    });
+    spawn_argv_logged({"sh", "-c", "exit 34"}, "App:generic-34");
+    for (int i = 0; i < 60 && !early.called.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT(early.called.load() && early.code.load() == 34);
+    set_spawn_early_exit_handler(nullptr); g_early_ptr = nullptr;
+
+    // Disk volume mount parsing ("此电脑" drive & space summary)
+    const std::string sample_mounts =
+        "proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\n"
+        "/dev/nvme0n1p3 / btrfs rw,relatime,ssd 0 0\n"
+        "/dev/nvme0n1p3 /home btrfs rw,relatime,ssd,subvol=/@home 0 0\n"
+        "/dev/nvme0n1p1 /boot vfat rw,relatime 0 0\n"
+        "/dev/nvme0n1p2 /mnt/ssd3000 ntfs3 rw,relatime 0 0\n"
+        "/dev/sda1 /run/media/allen/My\\040USB exfat rw,nosuid,nodev 0 0\n";
+    auto vols = spinel::files::parse_mounts_text(sample_mounts);
+    EXPECT(vols.size() == 3);
+    EXPECT(vols[0].mount_path == fs::path("/") && vols[0].name == "系统盘" && vols[0].is_system);
+    EXPECT(vols[1].mount_path == fs::path("/mnt/ssd3000") && vols[1].name == "ssd3000");
+    EXPECT(vols[2].mount_path == fs::path("/run/media/allen/My USB") && vols[2].name == "My USB" && vols[2].removable);
+
+    auto live_vols = spinel::files::list_disk_volumes();
+    EXPECT(!live_vols.empty());
+    EXPECT(live_vols[0].total_bytes > 0);
 }
 
 
@@ -658,15 +1127,23 @@ void test_async_tasks_and_files_ops() {
 
 void run_core_tests() {
     test_common_utils();
+    run_steam_compat_tests();
+    run_background_tests();
     test_wine_launch();
-    test_fcitx_notification_defaults();
+    test_wine_proxy_fields();
+    test_shared_proton_discovery();
+    test_shared_proton_launch();
+    test_proxy_routes();
+    test_input_defaults();
     test_file_associations();
     test_trash_restore();
     test_theme_and_wallpaper();
     test_desktop_apps();
+    test_electron_ime_launch();
     test_wine_app_catalog();
     test_steam_library();
     test_async_tasks_and_files_ops();
+    run_store_tests();
 }
 
 }  // namespace spinel_test

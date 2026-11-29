@@ -357,6 +357,25 @@ void select_tab(TermWin *w, uint64_t tab_id) {
     if (tab->vte) gtk_widget_grab_focus(GTK_WIDGET(tab->vte));
 }
 
+void detach_tab_signals(TermTab *tab) {
+    if (!tab || !tab->vte) return;
+    tab->closing = true;
+    for (const char *key : {"vte-exit-ref", "vte-prop-ref", "vte-rclick-ref"}) {
+        if (gpointer ref = g_object_get_data(G_OBJECT(tab->vte), key)) {
+            g_signal_handlers_disconnect_by_data(tab->vte, ref);
+        }
+    }
+}
+
+void cleanup_terminal_popover(TermWin *w) {
+    if (!w || !w->ctx_popover) return;
+    gtk_popover_popdown(GTK_POPOVER(w->ctx_popover));
+    if (gtk_widget_get_parent(w->ctx_popover)) {
+        gtk_widget_unparent(w->ctx_popover);
+    }
+    w->ctx_popover = nullptr;
+}
+
 void close_tab(TermWin *w, uint64_t tab_id) {
     if (!w) return;
     auto it = std::find_if(w->tabs.begin(), w->tabs.end(), [tab_id](const std::unique_ptr<TermTab> &t) {
@@ -364,8 +383,7 @@ void close_tab(TermWin *w, uint64_t tab_id) {
     });
     if (it == w->tabs.end()) return;
     TermTab *tab = it->get();
-    if (tab->closing) return;
-    tab->closing = true;
+    if (tab->closing && tab->page == nullptr) return;
 
     std::size_t idx = static_cast<std::size_t>(std::distance(w->tabs.begin(), it));
     bool was_active = (w->active_tab_id == tab_id);
@@ -376,11 +394,7 @@ void close_tab(TermWin *w, uint64_t tab_id) {
     }
     tab->tab_btn = nullptr;
     if (tab->page && w->stack && GTK_IS_STACK(w->stack)) {
-        if (tab->vte) {
-            g_signal_handlers_disconnect_by_data(tab->vte, g_object_get_data(G_OBJECT(tab->vte), "vte-exit-ref"));
-            g_signal_handlers_disconnect_by_data(tab->vte, g_object_get_data(G_OBJECT(tab->vte), "vte-prop-ref"));
-            g_signal_handlers_disconnect_by_data(tab->vte, g_object_get_data(G_OBJECT(tab->vte), "vte-rclick-ref"));
-        }
+        detach_tab_signals(tab);
         if (gtk_widget_get_parent(tab->page) == w->stack) {
             gtk_stack_remove(GTK_STACK(w->stack), tab->page);
         }
@@ -390,6 +404,7 @@ void close_tab(TermWin *w, uint64_t tab_id) {
     w->tabs.erase(it);
 
     if (w->tabs.empty()) {
+        cleanup_terminal_popover(w);
         gtk_window_close(w->window);
         return;
     }
@@ -429,7 +444,8 @@ void run_search(TermWin *w, bool forward) {
     gchar *escaped = g_regex_escape_string(q, -1);
     GError *err = nullptr;
     constexpr guint32 kPcre2Caseless = 0x00000008u;
-    VteRegex *rx = vte_regex_new_for_search(escaped, -1, VTE_REGEX_FLAGS_DEFAULT | kPcre2Caseless, &err);
+    constexpr guint32 kPcre2Multiline = 0x00000400u; // Required by VTE's search API.
+    VteRegex *rx = vte_regex_new_for_search(escaped, -1, VTE_REGEX_FLAGS_DEFAULT | kPcre2Caseless | kPcre2Multiline, &err);
     g_free(escaped);
     if (err) g_error_free(err);
 
@@ -485,9 +501,34 @@ void on_vte_spawned(VteTerminal *, GPid pid, GError *err, gpointer user_data) {
     tab->child_pid = pid;
 }
 
+struct IdleCloseTab {
+    GWeakRef win_ref;
+    uint64_t tab_id = 0;
+
+    explicit IdleCloseTab(GtkWindow *win, uint64_t id) : tab_id(id) {
+        g_weak_ref_init(&win_ref, win);
+    }
+    ~IdleCloseTab() {
+        g_weak_ref_clear(&win_ref);
+    }
+};
+
 void on_vte_child_exited(VteTerminal *, gint, gpointer user_data) {
     auto *ref = static_cast<TabRef *>(user_data);
-    if (ref) close_tab(ref->win, ref->tab_id);
+    if (!ref || !ref->win || !ref->win->window) return;
+    if (TermTab *tab = find_tab(ref->win, ref->tab_id)) {
+        if (tab->closing) return;
+        tab->closing = true;
+    }
+    auto *idle_ctx = new IdleCloseTab(ref->win->window, ref->tab_id);
+    g_idle_add([](gpointer d) -> gboolean {
+        std::unique_ptr<IdleCloseTab> ctx(static_cast<IdleCloseTab *>(d));
+        g_autoptr(GtkWindow) win = GTK_WINDOW(g_weak_ref_get(&ctx->win_ref));
+        if (!win) return G_SOURCE_REMOVE;
+        auto *tw = static_cast<TermWin *>(g_object_get_data(G_OBJECT(win), "spinel-term-win"));
+        if (tw) close_tab(tw, ctx->tab_id);
+        return G_SOURCE_REMOVE;
+    }, idle_ctx);
 }
 
 void on_vte_termprop_changed(VteTerminal *vte, const char *prop_name, gpointer user_data) {
@@ -561,8 +602,8 @@ void on_vte_right_click(GtkGestureClick *gesture, int, double x, double y, gpoin
             g_signal_connect(b, "clicked", cb, w);
             gtk_box_append(GTK_BOX(box), b);
         };
-        add_btn("复制  (Ctrl+Shift+C)", "copy", G_CALLBACK(on_vte_ctx_action));
-        add_btn("粘贴  (Ctrl+Shift+V)", "paste", G_CALLBACK(on_vte_ctx_action));
+        add_btn("复制  (Ctrl+C)", "copy", G_CALLBACK(on_vte_ctx_action));
+        add_btn("粘贴  (Ctrl+V)", "paste", G_CALLBACK(on_vte_ctx_action));
         add_btn("全选  (Ctrl+Shift+A)", "select-all", G_CALLBACK(on_vte_ctx_action));
         add_btn("清空缓冲", "clear", G_CALLBACK(on_vte_ctx_action));
         gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
@@ -756,17 +797,22 @@ gboolean on_win_key_pressed(GtkEventControllerKey *, guint keyval, guint, GdkMod
         }
         return TRUE;
     }
-    // Copy / Paste / Select All
-    if (shift && (keyval == GDK_KEY_C || keyval == GDK_KEY_c)) {
-        if (TermTab *cur = active_tab(w); cur && cur->vte) {
+    // Clipboard shortcuts belong to the focused terminal; search entries keep
+    // their own GTK editing shortcuts. Keep Shift variants as optional aliases.
+    TermTab *cur = active_tab(w);
+    const bool clipboard = !alt && !(state & (GDK_SUPER_MASK | GDK_META_MASK | GDK_HYPER_MASK));
+    if (clipboard && cur && cur->vte && gtk_widget_has_focus(GTK_WIDGET(cur->vte)) &&
+        (keyval == GDK_KEY_C || keyval == GDK_KEY_c)) {
+        if (vte_terminal_get_has_selection(cur->vte)) {
             vte_terminal_copy_clipboard_format(cur->vte, VTE_FORMAT_TEXT);
+            return TRUE;
         }
-        return TRUE;
+        // With no selection Ctrl+C must still reach the PTY as an interrupt.
+        return shift ? TRUE : FALSE;
     }
-    if (shift && (keyval == GDK_KEY_V || keyval == GDK_KEY_v)) {
-        if (TermTab *cur = active_tab(w); cur && cur->vte) {
-            vte_terminal_paste_clipboard(cur->vte);
-        }
+    if (clipboard && cur && cur->vte && gtk_widget_has_focus(GTK_WIDGET(cur->vte)) &&
+        (keyval == GDK_KEY_V || keyval == GDK_KEY_v)) {
+        vte_terminal_paste_clipboard(cur->vte);
         return TRUE;
     }
     if (shift && (keyval == GDK_KEY_A || keyval == GDK_KEY_a)) {
@@ -922,35 +968,38 @@ void build_terminal_window(GtkApplication *app, const LaunchOptions &opts) {
     g_signal_connect(key_ctl, "key-pressed", G_CALLBACK(on_win_key_pressed), w);
     gtk_widget_add_controller(GTK_WIDGET(win), key_ctl);
 
+    g_object_set_data(G_OBJECT(win), "spinel-term-win", w);
     w->theme_timer = g_timeout_add(1200, on_theme_poll, w);
     g_signal_connect(win, "close-request", G_CALLBACK(+[](GtkWindow *, gpointer data) -> gboolean {
         auto *tw = static_cast<TermWin *>(data);
+        cleanup_terminal_popover(tw);
         for (auto &t : tw->tabs) {
-            if (t && t->vte) {
-                t->closing = true;
-                g_signal_handlers_disconnect_by_data(t->vte, g_object_get_data(G_OBJECT(t->vte), "vte-exit-ref"));
-                g_signal_handlers_disconnect_by_data(t->vte, g_object_get_data(G_OBJECT(t->vte), "vte-prop-ref"));
-            }
+            detach_tab_signals(t.get());
         }
         return FALSE;
     }), w);
-    g_signal_connect(win, "destroy", G_CALLBACK(+[](GtkWidget *, gpointer data) {
+    g_signal_connect(win, "destroy", G_CALLBACK(+[](GtkWidget *wid, gpointer data) {
         auto *tw = static_cast<TermWin *>(data);
+        g_object_set_data(G_OBJECT(wid), "spinel-term-win", nullptr);
+        cleanup_terminal_popover(tw);
         for (auto &t : tw->tabs) {
-            if (t && t->vte) {
-                t->closing = true;
-                g_signal_handlers_disconnect_by_data(t->vte, g_object_get_data(G_OBJECT(t->vte), "vte-exit-ref"));
-                g_signal_handlers_disconnect_by_data(t->vte, g_object_get_data(G_OBJECT(t->vte), "vte-prop-ref"));
-            }
+            detach_tab_signals(t.get());
         }
-        if (tw->theme_timer) g_source_remove(tw->theme_timer);
+        tw->tabs.clear();
+        if (tw->theme_timer) {
+            g_source_remove(tw->theme_timer);
+            tw->theme_timer = 0;
+        }
         if (tw->css) {
             if (GdkDisplay *d = gdk_display_get_default()) {
                 gtk_style_context_remove_provider_for_display(d, GTK_STYLE_PROVIDER(tw->css));
             }
             g_object_unref(tw->css);
+            tw->css = nullptr;
         }
+        GtkApplication *app = tw->app;
         delete tw;
+        if (app) g_application_quit(G_APPLICATION(app));
     }), w);
 
     add_tab(w, opts.cwd.empty() ? home_dir() : opts.cwd, opts.argv);
@@ -982,6 +1031,8 @@ int main(int argc, char **argv) {
     const char *wlr = std::getenv("WLR_RENDERER");
     if (wlr && std::string(wlr) == "pixman") {
         setenv("GSK_RENDERER", "cairo", 0);
+    } else if (const char *gsk = std::getenv("GSK_RENDERER"); gsk && std::string(gsk) == "cairo") {
+        unsetenv("GSK_RENDERER");
     }
 
     LaunchOptions opts = parse_launch_args(argc, argv);

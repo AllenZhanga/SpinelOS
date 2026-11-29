@@ -1,4 +1,6 @@
+#include "default_apps.hpp"
 #include "desktop_apps.hpp"
+#include "window_identity.hpp"
 #include "common.hpp"
 #include "native_shell.hpp"
 #include "sandbox_manager.hpp"
@@ -39,6 +41,7 @@ struct DesktopApp {
     std::string icon_path;
     std::string icon_uri;
     std::string category;
+    std::string startup_wm_class;
     fs::path desktop_file;
     std::string working_dir;
     std::string try_exec;
@@ -129,8 +132,11 @@ std::string resolve_icon_path(const std::string &icon_raw) {
                     break;
                 }
             }
+            // This lookup only extracts a filename. Preloading needlessly starts
+            // SVG decoding on GTK workers before the shell's first CSS/window
+            // initialization (observed to race in GTK 4.24 Live sessions).
             GtkIconPaintable *paintable = gtk_icon_theme_lookup_icon(
-                theme, lookup_name.c_str(), nullptr, 128, 1, GTK_TEXT_DIR_NONE, GTK_ICON_LOOKUP_PRELOAD);
+                theme, lookup_name.c_str(), nullptr, 128, 1, GTK_TEXT_DIR_NONE, static_cast<GtkIconLookupFlags>(0));
             if (paintable) {
                 std::string resolved;
                 if (GFile *gf = gtk_icon_paintable_get_file(paintable)) {
@@ -235,6 +241,55 @@ bool validate_launch_program(const std::string &program, const std::string &cwd,
     return false;
 }
 
+bool is_electron_program(const std::string &program, const std::string &cwd,
+                         std::optional<std::string_view> search_path) {
+    std::string name = fs::path(program).filename().string();
+    std::transform(name.begin(), name.end(), name.begin(), g_ascii_tolower);
+    static const std::set<std::string> known_apps = {
+        "chatgpt", "antigravity", "code", "code-oss", "vscode", "cursor",
+        "obsidian", "discord", "slack", "electron"
+    };
+    if (known_apps.contains(name)) return true;
+    for (const char *alias : {"antigravity", "vscode", "cursor", "obsidian", "discord", "slack", "electron"}) {
+        if (name.find(alias) != std::string::npos) return true;
+    }
+
+    // Desktop entries often use a PATH command or a symlink in /usr/bin.
+    // Inspect the resolved application directory, where Electron keeps app.asar.
+    std::error_code ec;
+    fs::path executable = find_launch_program(program, cwd, search_path);
+    executable = fs::canonical(executable, ec);
+    return !ec && fs::is_regular_file(executable.parent_path() / "resources/app.asar", ec);
+}
+
+void configure_electron_ime(std::vector<std::string> &args, size_t program_index) {
+    // A bare -- ends option parsing. Place our options before application URLs/files.
+    auto option_end = std::find(args.begin() + program_index + 1, args.end(), "--");
+    const auto has_option = [&](std::string_view option) {
+        return std::any_of(args.begin() + program_index + 1, option_end,
+                           [&](const std::string &arg) {
+                               return arg == option || arg.starts_with(std::string(option) + "=");
+                           });
+    };
+    const auto option_value = [&](const std::string &option) -> std::string {
+        for (auto it = args.begin() + program_index + 1; it != option_end; ++it) {
+            if (it->starts_with(option + "=")) return it->substr(option.size() + 1);
+            if (*it == option && std::next(it) != option_end) return *std::next(it);
+        }
+        return {};
+    };
+    if (option_value("--ozone-platform") == "x11" ||
+        (!has_option("--ozone-platform") && option_value("--ozone-platform-hint") == "x11")) return;
+
+    std::vector<std::string> options;
+    if (!has_option("--ozone-platform")) {
+        options.emplace_back("--ozone-platform=wayland");
+    }
+    if (!has_option("--enable-wayland-ime")) options.emplace_back("--enable-wayland-ime");
+    if (!has_option("--wayland-text-input-version")) options.emplace_back("--wayland-text-input-version=3");
+    args.insert(args.begin() + program_index + 1, options.begin(), options.end());
+}
+
 bool build_desktop_app_argv(const DesktopApp &app, std::vector<std::string> &out_argv, std::string &error,
                             size_t *program_index = nullptr) {
     out_argv.clear();
@@ -256,6 +311,17 @@ bool build_desktop_app_argv(const DesktopApp &app, std::vector<std::string> &out
     if (!app.try_exec.empty() && !validate_launch_program(app.try_exec, app.working_dir, std::nullopt, error)) return false;
     if (!validate_launch_program(args.front(), app.working_dir, std::nullopt, error)) return false;
     if (target.index && !validate_launch_program(args[target.index], app.working_dir, target.search_path, error)) return false;
+    size_t ime_program_index = target.index;
+    const std::string launcher = fs::path(args[target.index]).filename().string();
+    if (launcher == "distrobox-enter") {
+        const auto separator = std::find(args.begin() + target.index + 1, args.end(), "--");
+        if (separator != args.end() && std::next(separator) != args.end()) {
+            ime_program_index = static_cast<size_t>(std::next(separator) - args.begin());
+        }
+    }
+    if (!app.terminal && is_electron_program(args[ime_program_index], app.working_dir, target.search_path)) {
+        configure_electron_ime(args, ime_program_index);
+    }
     const size_t command_size = args.size();
     if (app.terminal) {
         if (has_executable("spinel-terminal")) {
@@ -284,13 +350,6 @@ bool is_hidden_utility_app(const std::string &id, bool is_terminal) {
         "foot-server",
         "thunar-settings",
         "thunar-bulk-rename",
-        "org.fcitx.fcitx5-migrator",
-        "org.fcitx.Fcitx5",
-        "org.fcitx.fcitx5-config-qt",
-        "org.fcitx.fcitx5-qt5-gui-wrapper",
-        "org.fcitx.fcitx5-qt6-gui-wrapper",
-        "fcitx5-wayland-launcher",
-        "kcm_fcitx5",
         "kbd-layout-viewer5",
         "qv4l2",
         "qvidcap",
@@ -349,6 +408,7 @@ bool parse_desktop_file(const fs::path &path, DesktopApp &app, bool for_catalog 
         else if (k == "DBusActivatable") app.dbus_activatable = (v == "true");
         else if (k == "Icon") app.icon_name = v;
         else if (k == "Categories") app.category = v;
+        else if (k == "StartupWMClass") app.startup_wm_class = v;
         else if (k == "Terminal") app.terminal = (v == "true");
         else if (k == "OnlyShowIn") only_show_in = v;
     }
@@ -371,7 +431,6 @@ bool parse_desktop_file(const fs::path &path, DesktopApp &app, bool for_catalog 
     else if (app.id == "foot" || app.id == "ptyxis" || app.id == "org.gnome.Ptyxis" || app.id == "app.devsuite.Ptyxis") {
         app.name = "终端";
     }
-    else if (app.id == "fcitx5-configtool") app.name = "输入法设置";
     else app.name = !name_zh.empty() ? name_zh : name_en;
 
     if (app.name.empty()) app.name = app.id;
@@ -403,7 +462,8 @@ std::string reveal_app_path(const DesktopApp &app) {
         const auto target = desktop_exec_target(argv);
         const fs::path program = argv[target.index];
         const fs::path name = program.filename();
-        if (name == "env" || name == "sh" || name == "bash" || name == "xdg-open" || name == "flatpak") {
+        if (name == "env" || name == "sh" || name == "bash" || name == "xdg-open" ||
+            name == "flatpak" || name == "distrobox-enter" || name == "distrobox") {
             return app.desktop_file.string();
         }
         std::error_code ec;
@@ -488,10 +548,41 @@ std::vector<DesktopAppInfo> list_desktop_apps() {
     for (auto &a : apps) {
         out.push_back(DesktopAppInfo{
             std::move(a.id), std::move(a.name), std::move(a.icon_name),
-            std::move(a.icon_path), std::move(a.icon_uri), std::move(a.category)
+            std::move(a.icon_path), std::move(a.icon_uri), std::move(a.category), std::move(a.startup_wm_class)
         });
     }
     return out;
+}
+
+const DesktopAppInfo *find_desktop_app_for_window(const std::vector<DesktopAppInfo> &apps,
+                                                 const std::string &app_id, const std::string &title) {
+    auto normalize = [](const std::string &value) {
+        g_autofree char *folded = g_utf8_casefold(value.c_str(), -1);
+        std::string result = trim_copy(folded ? folded : "");
+        if (result.ends_with(".desktop")) result.resize(result.size() - 8);
+        return result;
+    };
+    const auto id = spinel::window_identity::is_generic_proton_app_id(app_id) ? std::string{} : normalize(app_id);
+    const auto label = normalize(title);
+    const DesktopAppInfo *best = nullptr;
+    int best_score = 0;
+    bool ambiguous = false;
+    for (const auto &app : apps) {
+        const auto desktop_id = normalize(app.id), name = normalize(app.name);
+        std::string base_name = name;
+        // Distrobox app exports qualify the visible name with the container.
+        // Match the unqualified name, but keep the qualified desktop ID to launch.
+        const auto qualifier = base_name.rfind(" (on ");
+        if (qualifier != std::string::npos && base_name.ends_with(')')) base_name.resize(qualifier);
+        int score = 0;
+        if (!id.empty() && id == desktop_id) score = 120;
+        else if (!id.empty() && id == normalize(app.startup_wm_class)) score = 110;
+        else if (!label.empty() && (label == name || label == base_name)) score = 100;
+        else if (id.size() >= 3 && desktop_id.find(id) != std::string::npos) score = 70;
+        if (score > best_score) { best = &app; best_score = score; ambiguous = false; }
+        else if (score > 0 && score == best_score) ambiguous = true;
+    }
+    return ambiguous ? nullptr : best;
 }
 
 void push_desktop_apps(AppState *state) {
@@ -665,9 +756,24 @@ namespace {
 
 void launch_desktop_entry(const DesktopApp &app) {
     if (app.wine_shortcut) {
-        g_autoptr(GError) error = nullptr;
-        g_autoptr(GSubprocess) process = launch_wine_shortcut(*app.wine_shortcut, &error);
-        if (!process) notify_app_launch_failure(app.name, error ? error->message : "无法启动 Wine 快捷方式。");
+        struct Launch { WineShortcut shortcut; std::string id, name; };
+        g_autoptr(GTask) task = g_task_new(nullptr, nullptr, +[](GObject *, GAsyncResult *result, gpointer) {
+            const auto &launch = *static_cast<Launch *>(g_task_get_task_data(G_TASK(result)));
+            g_autoptr(GError) error = nullptr;
+            g_autoptr(GSubprocess) process = G_SUBPROCESS(g_task_propagate_pointer(G_TASK(result), &error));
+            if (!process && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_INITIALIZED)) {
+                spawn_argv_logged({"spinel-files", "--windows-runtime-run", launch.shortcut.link.string()}, "App:" + launch.id);
+            } else if (!process) notify_app_launch_failure(launch.name, error ? error->message : "无法启动 Windows 快捷方式。");
+        }, nullptr);
+        g_task_set_task_data(task, new Launch{*app.wine_shortcut, app.id, app.name}, +[](gpointer data) { delete static_cast<Launch *>(data); });
+        g_task_run_in_thread(task, +[](GTask *task, gpointer, gpointer data, GCancellable *cancel) {
+            const auto &launch = *static_cast<Launch *>(data); GError *error = nullptr;
+            GSubprocess *process = nullptr;
+            try { process = launch_wine_shortcut(launch.shortcut, &error, cancel); }
+            catch (const std::exception &failure) { g_set_error(&error, G_IO_ERROR, G_IO_ERROR_FAILED, "%s", failure.what()); }
+            if (process) g_task_return_pointer(task, process, g_object_unref);
+            else g_task_return_error(task, error ? error : g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED, "无法启动 Windows 快捷方式。"));
+        });
         return;
     }
     std::vector<std::string> args;
@@ -689,23 +795,6 @@ void launch_desktop_entry(const DesktopApp &app) {
         launch_browser_command(std::move(args), tag, app.working_dir, program_index);
         return;
     }
-    std::error_code ec;
-    const bool is_electron_app =
-        bin.find("antigravity") != std::string::npos || bin == "code" || bin.find("vscode") != std::string::npos ||
-        bin.find("cursor") != std::string::npos || bin.find("obsidian") != std::string::npos ||
-        bin.find("discord") != std::string::npos || bin.find("slack") != std::string::npos ||
-        bin.find("electron") != std::string::npos ||
-        fs::exists(fs::path(args[program_index]).parent_path() / "resources" / "app.asar", ec);
-    if (is_electron_app) {
-        auto has_flag = [&](const std::string &prefix) {
-            return std::any_of(args.begin(), args.end(), [&](const std::string &a) {
-                return a == prefix || a.rfind(prefix, 0) == 0;
-            });
-        };
-        if (!has_flag("--ozone-platform")) args.push_back("--ozone-platform=wayland");
-        if (!has_flag("--enable-wayland-ime")) args.push_back("--enable-wayland-ime");
-        if (!has_flag("--wayland-text-input-version=")) args.push_back("--wayland-text-input-version=3");
-    }
     const std::string category = lower(app.category + " " + app.id + " " + bin);
     const bool is_game_or_bench =
         (category.find("game") != std::string::npos || category.find("benchmark") != std::string::npos ||
@@ -724,6 +813,9 @@ void launch_desktop_entry(const DesktopApp &app) {
     }
     auto envs = build_effective_proxy_envs();
     envs.emplace_back("XDG_CURRENT_DESKTOP", "SpinelOS:GNOME");
+    // Optional standalone adapters own application-specific launch semantics.
+    g_autofree char *adapter = g_find_program_in_path("spinel-app-launch");
+    if (adapter) args.insert(args.begin(), {adapter, "--auto", "--"});
     spawn_argv_logged(args, tag, envs, app.working_dir);
 }
 
@@ -789,16 +881,14 @@ bool launch_cmd_in_sandbox(const std::string &cmd, std::string &error_out) {
     std::vector<std::string> argv;
     if (c == "launch:terminal") {
         argv = {has_executable("spinel-terminal") ? "spinel-terminal" : (has_executable("ptyxis") ? "ptyxis" : "foot")};
-    } else if (c == "launch:files") {
-        argv = {"spinel-files"};
-    } else if (c == "launch:browser") {
-        if (has_executable("google-chrome-stable")) argv = {"google-chrome-stable"};
-        else if (has_executable("chromium")) argv = {"chromium"};
-        else if (has_executable("firefox")) argv = {"firefox"};
-        else {
-            error_out = "未找到可用浏览器";
-            return false;
-        }
+    } else if (c == "launch:browser" || c == "launch:files") {
+        g_autoptr(GAppInfo) app = c == "launch:browser" ? spinel::defaults::browser()
+            : g_app_info_get_default_for_type("inode/directory", false);
+        const char *id = app ? g_app_info_get_id(app) : nullptr;
+        if (!id) { error_out = "未找到可用的默认应用。"; return false; }
+        std::string desktop_id(id);
+        if (desktop_id.ends_with(".desktop")) desktop_id.resize(desktop_id.size() - 8);
+        if (!resolve_desktop_app_argv(desktop_id, argv, error_out)) return false;
     } else if (c.rfind("app:launch:", 0) == 0) {
         std::string id = c.substr(11);
         if (!resolve_desktop_app_argv(id, argv, error_out)) return false;
@@ -951,7 +1041,7 @@ bool is_protected_system_process(const std::string &proc_name) {
     if (l.empty()) return true;
     static const char *kProtected[] = {
         "spinel-shell", "labwc", "xwayland", "systemd", "dbus-daemon", "dbus-broker",
-        "pipewire", "pipewire-pulse", "wireplumber", "fcitx5", "mako", "wl-clip-persist",
+        "pipewire", "pipewire-pulse", "wireplumber", "spinel-ime", "mako", "wl-clip-persist",
         "swayidle", "swaylock", "sshd", "sshd-session", "networkmanager", "bluetoothd",
         "bash", "zsh", "sh", "login", "agetty", "polkitd",
         "polkit-gnome-authentication-agent-1"
@@ -986,7 +1076,7 @@ std::vector<std::string> derive_app_quit_process_names(const std::string &app_id
         }
     }
 
-    std::string hay = to_lower_str(app_id + " " + title);
+    std::string hay = to_lower_str(spinel::window_identity::app_match_text(app_id, title));
     struct FamilyMap {
         const char *needle;
         const char *bins[4];
@@ -1039,6 +1129,11 @@ bool quit_app_processes(const std::string &app_id, const std::string &title) {
     std::string laid = to_lower_str(trim_copy(app_id));
     if (laid == "spinel-webui" || laid == "org.spinelos.webui") {
         return true;  // Individual WebUI window already closed cleanly; keeps other WebUI tabs safe
+    }
+    if (spinel::window_identity::is_generic_proton_app_id(laid)) {
+        // The compositor has closed this window. Generic UMU IDs are shared by
+        // unrelated applications; never use one to terminate Steam or a prefix.
+        return true;
     }
 
     if (laid.rfind("steam_app_", 0) == 0) {

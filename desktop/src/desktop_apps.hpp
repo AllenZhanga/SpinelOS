@@ -12,9 +12,12 @@ struct DesktopAppInfo {
     std::string icon_path;
     std::string icon_uri;
     std::string category;
+    std::string startup_wm_class;
 };
 
 std::vector<DesktopAppInfo> list_desktop_apps();
+const DesktopAppInfo *find_desktop_app_for_window(const std::vector<DesktopAppInfo> &apps,
+                                                 const std::string &app_id, const std::string &title);
 void push_desktop_apps(AppState *state);
 void launch_desktop_app_id(const std::string &desktop_id);
 void launch_desktop_app_file(const std::string &path);

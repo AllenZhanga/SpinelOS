@@ -7,6 +7,65 @@ prefix="${WINEPREFIX:?缺少 SpinelOS Wine 环境路径}"
 marker="$prefix/.spinelos-cjk-fonts-v1"
 family='Noto Sans CJK SC'
 
+# Import registry changes in one UMU invocation, instead of starting a complete
+# container for every individual reg.exe operation.
+if [[ "${SPINEL_COMPAT_BACKEND:-}" == proton ]]; then
+  exec "$(dirname -- "$(readlink -f -- "$0")")/spinel-windows" launch -- "$@"
+fi
+
+# Proxy snapshots are supplied by the native launcher, including explicit off
+# snapshots so an older file manager cannot retain obsolete inherited settings.
+configure_proxy() (
+  [[ -n "${SPINEL_WINE_PROXY_ENABLED+x}" ]] || exit 0
+  flock -x 8 || exit 1
+  mkdir -p -- "$prefix" || exit 1
+  local enabled="${SPINEL_WINE_PROXY_ENABLED}" server="${SPINEL_WINE_PROXY_SERVER:-}"
+  local bypass="${SPINEL_WINE_PROXY_BYPASS:-}" boot="${SPINEL_WINE_PROXY_BOOT:-}"
+  local generation="${SPINEL_WINE_PROXY_GENERATION:-0}" state="$prefix/.spinelos-proxy-state"
+  local signature cached_boot="" cached_generation="0" cached_signature="" temporary
+  [[ "$enabled" == 0 || "$enabled" == 1 ]] || exit 1
+  [[ "$generation" =~ ^[0-9]{1,18}$ ]] || exit 1
+  [[ "${SPINEL_WINE_PROXY_WININET:-}" =~ ^[0-9a-f]+$ ]] || exit 1
+  [[ "${SPINEL_WINE_PROXY_WINHTTP:-}" =~ ^[0-9a-f]+$ ]] || exit 1
+  signature="$(printf '%s\n' "$enabled" "$server" "$bypass" "$SPINEL_WINE_PROXY_WININET" "$SPINEL_WINE_PROXY_WINHTTP")"
+  if [[ -f "$state" ]]; then
+    { IFS= read -r cached_boot; IFS= read -r cached_generation; cached_signature="$(cat)"; } < "$state"
+  fi
+  if [[ "$boot" == "$cached_boot" && "$cached_generation" =~ ^[0-9]{1,18}$ ]] &&
+     (( generation < cached_generation )); then
+    exit 0
+  fi
+  if [[ "$signature" != "$cached_signature" ]]; then
+    local reg='C:\windows\system32\reg.exe'
+    local key='HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+    export WINEDEBUG=-all
+    "$wine" "$reg" add "$key" /v ProxyEnable /t REG_DWORD /d "$enabled" /f 8>&- >/dev/null || exit 1
+    "$wine" "$reg" add "$key" /v ProxyServer /t REG_SZ /d "$server" /f 8>&- >/dev/null || exit 1
+    "$wine" "$reg" add "$key" /v ProxyOverride /t REG_SZ /d "$bypass" /f 8>&- >/dev/null || exit 1
+    "$wine" "$reg" delete "$key" /v AutoConfigURL /f 8>&- >/dev/null 2>&1 || true
+    "$wine" "$reg" add "$key\Connections" /v DefaultConnectionSettings /t REG_BINARY \
+      /d "$SPINEL_WINE_PROXY_WININET" /f 8>&- >/dev/null || exit 1
+    for view in 32 64; do
+      "$wine" "$reg" add 'HKLM\Software\Microsoft\Windows\CurrentVersion\Internet Settings\Connections' \
+        /v WinHttpSettings /t REG_BINARY /d "$SPINEL_WINE_PROXY_WINHTTP" /f "/reg:$view" 8>&- >/dev/null || exit 1
+    done
+  fi
+  umask 077
+  temporary="$(mktemp "$prefix/.spinelos-proxy-state.XXXXXX")" || exit 1
+  trap 'rm -f -- "$temporary"' EXIT
+  printf '%s\n%s\n%s\n' "$boot" "$generation" "$signature" > "$temporary" || exit 1
+  mv -f -- "$temporary" "$state"
+) 8>"$prefix.spinel-proxy.lock"
+
+proxy_result=0
+configure_proxy || proxy_result=$?
+if [[ "$proxy_result" != 0 ]]; then
+  printf '%s\n' '无法同步 SpinelOS 的 Wine 代理设置；下次启动时会重试。' >&2
+fi
+if [[ "${1:-}" == --spinel-sync-proxy ]]; then
+  exit "$proxy_result"
+fi
+
 configure_fonts() (
   flock -x 9 || exit 1
   [[ ! -f "$marker" ]] || exit 0
@@ -26,4 +85,46 @@ configure_fonts() (
 if [[ ! -f "$marker" ]] && ! configure_fonts; then
   printf '%s\n' '无法为 SpinelOS Wine 环境设置中文字体。' >&2
 fi
+
+# ---- GPU 加速：DXVK (D3D9/10/11) + vkd3d-proton (D3D12) ----
+gpu_dir="${XDG_DATA_HOME:-$HOME/.local/share}/spinelos/gpu"
+
+# NVIDIA 闭源驱动下，避免 glvnd 把 EGL/GL 交给 Mesa（会退回软件渲染）
+if [[ -d /sys/module/nvidia ]]; then
+  export __EGL_VENDOR_LIBRARY_FILENAMES="${__EGL_VENDOR_LIBRARY_FILENAMES:-/usr/share/glvnd/egl_vendor.d/10_nvidia.json}"
+  export __GLX_VENDOR_LIBRARY_NAME="${__GLX_VENDOR_LIBRARY_NAME:-nvidia}"
+fi
+export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-warn}"
+
+install_gpu_dlls() (
+  flock -x 9 || exit 1
+  local dxvk vkd3d tag sys32 sys64 d dll
+  dxvk="$(ls -d "$gpu_dir"/dxvk-*/ 2>/dev/null | sort -V | tail -n1)"
+  vkd3d="$(ls -d "$gpu_dir"/vkd3d-proton-*/ 2>/dev/null | sort -V | tail -n1)"
+  [[ -n "$dxvk$vkd3d" ]] || exit 0
+  tag="$(basename "${dxvk:-none}")+$(basename "${vkd3d:-none}")"
+  [[ "$(cat "$prefix/.spinelos-gpu" 2>/dev/null)" != "$tag" ]] || exit 0
+
+  sys64="$prefix/drive_c/windows/system32"
+  sys32="$prefix/drive_c/windows/syswow64"
+  [[ -d "$sys64" ]] || exit 0
+  export WINEDEBUG=-all
+  key='HKCU\Software\Wine\DllOverrides'
+  reg='C:\windows\system32\reg.exe'
+
+  copy_set() {  # <src64> <src32> <dll...>
+    local s64="$1" s32="$2"; shift 2
+    for dll in "$@"; do
+      [[ -f "$s64/$dll.dll" ]] && cp -f "$s64/$dll.dll" "$sys64/$dll.dll"
+      [[ -d "$sys32" && -f "$s32/$dll.dll" ]] && cp -f "$s32/$dll.dll" "$sys32/$dll.dll"
+      "$wine" "$reg" add "$key" /v "$dll" /t REG_SZ /d native /f 9>&- >/dev/null 2>&1
+    done
+  }
+  [[ -z "$dxvk" ]] || copy_set "${dxvk}x64" "${dxvk}x32" d3d9 d3d10core d3d11 dxgi
+  [[ -z "$vkd3d" ]] || copy_set "${vkd3d}x64" "${vkd3d}x86" d3d12 d3d12core
+  printf '%s' "$tag" > "$prefix/.spinelos-gpu"
+) 9>"$prefix.spinel-gpu.lock"
+
+install_gpu_dlls || printf '%s\n' '无法为 SpinelOS Wine 环境安装 DXVK / vkd3d-proton。' >&2
+
 exec "$wine" "$@"

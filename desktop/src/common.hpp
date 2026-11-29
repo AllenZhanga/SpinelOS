@@ -35,6 +35,9 @@ void spawn_argv_logged(const std::vector<std::string> &args,
                        const std::string &tag,
                        const std::vector<std::pair<std::string, std::string>> &env_overrides = {},
                        const std::string &working_dir = {});
+using SpawnEarlyExitHandler = void (*)(const std::string &tag, int exit_code, int term_sig, const std::string &log_tail);
+void set_spawn_early_exit_handler(SpawnEarlyExitHandler handler);
+std::string extract_crash_log_tail(const std::string &chunk, size_t max_chars = 220);
 bool is_live_iso_env();
 std::vector<std::string> split_lines(const std::string &text);
 

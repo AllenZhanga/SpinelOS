@@ -1,0 +1,503 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/spinelos/linux-pkgs"
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/spinel-pkg"
+UBUNTU_CTR="spinel-ubuntu"
+FEDORA_CTR="spinel-fedora"
+UBUNTU_IMAGE="docker.io/library/ubuntu:24.04"
+FEDORA_IMAGE="quay.io/fedora/fedora:41"
+
+usage() {
+  cat <<'EOF'
+SpinelOS 兼容容器软件包工具 (spinel-pkg)
+
+用法:
+  spinel-pkg install <file.deb|file.rpm>   安装 .deb / .rpm 到兼容容器并导出桌面图标
+  spinel-pkg uninstall <ubuntu|fedora> <pkg> 卸载容器应用并移除桌面快捷方式
+  spinel-pkg list                          列出已安装的 .deb / .rpm 容器应用
+  spinel-pkg status                        查看容器环境与工具状态
+EOF
+}
+
+log() {
+  printf '%s\n' "$*"
+}
+
+err() {
+  printf '[ERROR] %s\n' "$*" >&2
+}
+
+load_spinel_proxy() {
+  if [[ -n "${http_proxy:-}${https_proxy:-}${HTTP_PROXY:-}${HTTPS_PROXY:-}" ]]; then
+    return 0
+  fi
+  local conf="${XDG_CONFIG_HOME:-$HOME/.config}/spinelos/proxy.conf"
+  local enabled="" http_host="" http_port="" socks_host="" socks_port="" no_proxy_v=""
+  if [[ -f "$conf" ]]; then
+    while IFS='=' read -r k v; do
+      k="$(printf '%s' "$k" | tr -d ' \t\r\n')"
+      v="$(printf '%s' "$v" | tr -d '\r\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+      case "$k" in
+        enabled) enabled="$v" ;;
+        http_host) http_host="$v" ;;
+        http_port) http_port="$v" ;;
+        socks_host) socks_host="$v" ;;
+        socks_port) socks_port="$v" ;;
+        no_proxy) no_proxy_v="$v" ;;
+      esac
+    done < "$conf"
+  fi
+  if [[ "$enabled" == "true" || "$enabled" == "1" ]]; then
+    if [[ -n "$http_host" && -n "$http_port" ]]; then
+      export http_proxy="http://${http_host}:${http_port}"
+      export https_proxy="http://${http_host}:${http_port}"
+      export HTTP_PROXY="$http_proxy"
+      export HTTPS_PROXY="$https_proxy"
+    fi
+    if [[ -n "$socks_host" && -n "$socks_port" ]]; then
+      export all_proxy="socks5h://${socks_host}:${socks_port}"
+      export ALL_PROXY="$all_proxy"
+    fi
+    if [[ -n "$no_proxy_v" ]]; then
+      export no_proxy="$no_proxy_v"
+      export NO_PROXY="$no_proxy_v"
+    fi
+    return 0
+  fi
+
+  # Fallback to GSettings (e.g. Clash Verge / MonoCloud managing GNOME proxy settings)
+  if command -v gsettings >/dev/null 2>&1; then
+    local gmode="" gh="" gp="" shost="" sport=""
+    gmode="$(gsettings get org.gnome.system.proxy mode 2>/dev/null | tr -d "' \r\n" || true)"
+    if [[ "$gmode" == "manual" ]]; then
+      gh="$(gsettings get org.gnome.system.proxy.http host 2>/dev/null | tr -d "' \r\n" || true)"
+      gp="$(gsettings get org.gnome.system.proxy.http port 2>/dev/null | tr -d "' \r\n" || true)"
+      shost="$(gsettings get org.gnome.system.proxy.socks host 2>/dev/null | tr -d "' \r\n" || true)"
+      sport="$(gsettings get org.gnome.system.proxy.socks port 2>/dev/null | tr -d "' \r\n" || true)"
+      if [[ -n "$gh" && -n "$gp" && "$gp" != "0" ]]; then
+        export http_proxy="http://${gh}:${gp}"
+        export https_proxy="http://${gh}:${gp}"
+        export HTTP_PROXY="$http_proxy"
+        export HTTPS_PROXY="$https_proxy"
+      fi
+      if [[ -n "$shost" && -n "$sport" && "$sport" != "0" ]]; then
+        export all_proxy="socks5h://${shost}:${sport}"
+        export ALL_PROXY="$all_proxy"
+      fi
+    fi
+  fi
+}
+
+check_runtime_deps() {
+  if ! command -v podman >/dev/null 2>&1; then
+    err "未检测到 podman。请先运行 sudo pacman -Sy --needed podman distrobox 或执行系统完整更新 (--full)。"
+    return 1
+  fi
+  if ! command -v distrobox >/dev/null 2>&1; then
+    err "未检测到 distrobox。请先运行 sudo pacman -Sy --needed podman distrobox 或执行系统完整更新 (--full)。"
+    return 1
+  fi
+  local uname
+  uname="$(id -un)"
+  if ! grep -q "^${uname}:" /etc/subuid 2>/dev/null || ! grep -q "^${uname}:" /etc/subgid 2>/dev/null; then
+    err "当前用户 ${uname} 缺少 /etc/subuid 或 /etc/subgid 映射，无法运行无根容器。可执行: sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 ${uname}"
+    return 1
+  fi
+  return 0
+}
+
+pull_image_fast() {
+  local canon="$1"
+  shift
+  local candidates=("$@")
+  if podman image exists "$canon" >/dev/null 2>&1; then
+    log "==> 容器基础镜像已缓存: ${canon}"
+    return 0
+  fi
+
+  local ref
+  for ref in "${candidates[@]}"; do
+    log "==> 正在从镜像源拉取基础环境 (${ref})..."
+    if podman pull "$ref"; then
+      if [[ "$ref" != "$canon" ]]; then
+        podman tag "$ref" "$canon" >/dev/null 2>&1 || true
+      fi
+      return 0
+    fi
+    log "==> 镜像源 ${ref} 拉取失败，尝试下一个备用源..."
+  done
+
+  err "无法拉取容器基础镜像 (${canon})。请检查网络连接，或在「系统设置 → 网络」开启代理后重试。"
+  return 1
+}
+
+ensure_container() {
+  local distro="$1"
+  local ctr image pre_hook
+  local -a pull_list=()
+
+  if [[ "$distro" == "ubuntu" ]]; then
+    ctr="$UBUNTU_CTR"
+    image="$UBUNTU_IMAGE"
+    pull_list=(
+      "docker.m.daocloud.io/library/ubuntu:24.04"
+      "docker.1ms.run/library/ubuntu:24.04"
+      "docker.io/library/ubuntu:24.04"
+    )
+    pre_hook='if timeout 2 bash -c "</dev/tcp/mirrors.aliyun.com/80" 2>/dev/null; then
+      for f in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
+        [ -f "$f" ] && sed -i "s|http://archive.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g; s|http://security.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g" "$f" || true
+      done
+    fi
+    printf "Acquire::Retries \"3\";\nAcquire::http::Timeout \"20\";\n" > /etc/apt/apt.conf.d/99spinel-fast'
+  elif [[ "$distro" == "fedora" ]]; then
+    ctr="$FEDORA_CTR"
+    image="$FEDORA_IMAGE"
+    pull_list=(
+      "quay.m.daocloud.io/fedora/fedora:41"
+      "docker.m.daocloud.io/library/fedora:41"
+      "quay.io/fedora/fedora:41"
+    )
+    pre_hook='printf "\nmax_parallel_downloads=10\nfastestmirror=True\n" >> /etc/dnf/dnf.conf
+    if timeout 2 bash -c "</dev/tcp/mirrors.aliyun.com/80" 2>/dev/null; then
+      for f in /etc/yum.repos.d/fedora.repo /etc/yum.repos.d/fedora-updates.repo; do
+        if [ -f "$f" ]; then
+          sed -i "s|^metalink=|#metalink=|g; s|^#baseurl=http://download.example/pub/fedora/linux|baseurl=https://mirrors.aliyun.com/fedora|g" "$f" || true
+        fi
+      done
+    fi'
+  else
+    err "不支持的容器类型: $distro"
+    return 1
+  fi
+
+  if podman container exists "$ctr" >/dev/null 2>&1; then
+    return 0
+  fi
+
+  pull_image_fast "$image" "${pull_list[@]}"
+
+  # distrobox-create double-quotes --pre-init-hooks and runs `eval ${cmd}`, then
+  # distrobox-init runs `eval ${pre_init_hook}`. Encoding the hook script with base64
+  # keeps only [A-Za-z0-9+/= %|] characters so quotes, newlines, `$var` and `;`
+  # survive both `eval` passes intact without requiring a host temp file.
+  local pre_hook_b64 pre_hook_cmd
+  pre_hook_b64="$(printf '%s\n' "$pre_hook" | (base64 -w0 2>/dev/null || base64 | tr -d '\n'))"
+  pre_hook_cmd="printf %s ${pre_hook_b64} | base64 -d | sh"
+
+  local -a create_args=(
+    distrobox create
+    --yes
+    --name "$ctr"
+    --image "$image"
+    --pre-init-hooks "$pre_hook_cmd"
+    --additional-packages "xdg-utils desktop-file-utils"
+  )
+  if [[ -d /sys/module/nvidia || -e /dev/nvidia0 ]]; then
+    create_args+=(--nvidia)
+  fi
+
+  log "==> 正在创建并初始化 ${ctr} 兼容环境（仅首次需要，请稍候）..."
+  "${create_args[@]}"
+}
+
+meta_path_for() {
+  local distro="$1" pkg="$2"
+  local safe_pkg="${pkg//[^a-zA-Z0-9._+-]/_}"
+  printf '%s/%s--%s.meta' "$DATA_DIR" "$distro" "$safe_pkg"
+}
+
+write_meta() {
+  local distro="$1" pkg="$2" desktops="$3" source_name="$4"
+  mkdir -p "$DATA_DIR"
+  local mf
+  mf="$(meta_path_for "$distro" "$pkg")"
+  cat > "$mf" <<EOF
+distro=${distro}
+pkg=${pkg}
+desktops=${desktops}
+source=${source_name}
+installed_at=$(date '+%Y-%m-%d %H:%M:%S')
+EOF
+}
+
+cmd_install() {
+  local raw_file="${1:-}"
+  if [[ -z "$raw_file" || ! -f "$raw_file" ]]; then
+    err "找不到安装包文件: ${raw_file}"
+    return 1
+  fi
+
+  local abs_file lower_name distro ext
+  abs_file="$(readlink -f "$raw_file")"
+  lower_name="$(printf '%s' "$abs_file" | tr '[:upper:]' '[:lower:]')"
+  if [[ "$lower_name" == *.deb ]]; then
+    distro="ubuntu"
+    ext="deb"
+  elif [[ "$lower_name" == *.rpm ]]; then
+    distro="fedora"
+    ext="rpm"
+  else
+    err "仅支持 .deb 或 .rpm 软件包: ${raw_file}"
+    return 1
+  fi
+
+  check_runtime_deps
+  load_spinel_proxy
+  ensure_container "$distro"
+
+  local ctr
+  if [[ "$distro" == "ubuntu" ]]; then
+    ctr="$UBUNTU_CTR"
+  else
+    ctr="$FEDORA_CTR"
+  fi
+
+  mkdir -p "$CACHE_DIR"
+  local stage_file="${CACHE_DIR}/stage-$$.${ext}"
+  local res_file="${CACHE_DIR}/res-$$"
+  rm -f "$stage_file" "$res_file"
+  cp -f "$abs_file" "$stage_file"
+  chmod 0644 "$stage_file"
+
+  log "==> 正在进入 ${ctr} 容器安装 $(basename "$abs_file") ..."
+
+  if [[ "$distro" == "ubuntu" ]]; then
+    distrobox enter --yes --no-tty "$ctr" -- bash -euo pipefail -s "$stage_file" "$res_file" <<'INNER_DEB'
+pkg_host="$1"
+res_host="$2"
+tmp_pkg="/tmp/spinel-pkg-$$.deb"
+before_list="$(mktemp)"
+after_list="$(mktemp)"
+trap 'rm -f "$tmp_pkg" "$before_list" "$after_list"' EXIT
+cp -f "$pkg_host" "$tmp_pkg"
+chmod 0644 "$tmp_pkg"
+
+pkg_name="$(dpkg-deb -f "$tmp_pkg" Package | tr -d ' \t\r\n')"
+ls -1 /usr/share/applications/*.desktop 2>/dev/null | sort > "$before_list" || true
+
+apt_proxy_opts=()
+[ -n "${http_proxy:-}" ] && apt_proxy_opts+=(-o "Acquire::http::Proxy=${http_proxy}")
+[ -n "${https_proxy:-}" ] && apt_proxy_opts+=(-o "Acquire::https::Proxy=${https_proxy}")
+
+sudo --preserve-env=http_proxy,https_proxy,HTTP_PROXY,HTTPS_PROXY,all_proxy,ALL_PROXY,no_proxy,NO_PROXY \
+  DEBIAN_FRONTEND=noninteractive apt-get "${apt_proxy_opts[@]}" update -qq || true
+if [ ! -f /var/tmp/.spinel-desktop-deps-v3 ]; then
+  # Pre-install common Electron/GTK desktop libs often omitted by third-party .deb Depends (e.g. libasound2t64 for Feishu),
+  # bridge `gsettings` to the host via distrobox-host-exec, and align container timezone with the host.
+  sudo --preserve-env=http_proxy,https_proxy,HTTP_PROXY,HTTPS_PROXY,all_proxy,ALL_PROXY,no_proxy,NO_PROXY \
+    DEBIAN_FRONTEND=noninteractive apt-get "${apt_proxy_opts[@]}" install -y --no-install-recommends \
+    libasound2t64 libgtk-3-0t64 libgbm1 libdrm2 libcups2t64 libnspr4 libnss3 \
+    libxcomposite1 libxdamage1 libxfixes3 libxkbcommon0 libxrandr2 libxshmfence1 \
+    libxtst6 libxss1 libglib2.0-bin tzdata fonts-noto-cjk >/dev/null 2>&1 || true
+  if [ -x /usr/bin/distrobox-host-exec ] && [ ! -e /usr/local/bin/gsettings ]; then
+    sudo ln -sf /usr/bin/distrobox-host-exec /usr/local/bin/gsettings || true
+  fi
+  # /etc/localtime is bind-mounted by podman/distrobox (not a symlink inside container), so Chromium/Electron falls back to /etc/timezone.
+  host_tz="$(readlink /run/host/etc/localtime 2>/dev/null | sed -n 's|.*/zoneinfo/||p' || true)"
+  if [ -n "$host_tz" ] && [ -e "/usr/share/zoneinfo/${host_tz}" ]; then
+    printf '%s\n' "$host_tz" | sudo tee /etc/timezone >/dev/null 2>&1 || true
+  fi
+  sudo touch /var/tmp/.spinel-desktop-deps-v3 || true
+fi
+if ! sudo --preserve-env=http_proxy,https_proxy,HTTP_PROXY,HTTPS_PROXY,all_proxy,ALL_PROXY,no_proxy,NO_PROXY \
+  DEBIAN_FRONTEND=noninteractive apt-get "${apt_proxy_opts[@]}" install -y --allow-downgrades "$tmp_pkg"; then
+  echo "[ERROR] apt-get 安装 $(basename "$tmp_pkg") 失败，请检查网络连接或代理设置。" >&2
+  exit 1
+fi
+if [ -n "$pkg_name" ]; then
+  pkg_status="$(dpkg-query -W -f='${Status}\n' "$pkg_name" 2>/dev/null || true)"
+  if [ "$pkg_status" != "install ok installed" ]; then
+    echo "[ERROR] 软件包 ${pkg_name} 未完成安装（当前状态: ${pkg_status:-未安装}）。" >&2
+    exit 1
+  fi
+fi
+
+ls -1 /usr/share/applications/*.desktop 2>/dev/null | sort > "$after_list" || true
+new_desktops="$(comm -13 "$before_list" "$after_list" || true)"
+if [ -z "$new_desktops" ] && [ -n "$pkg_name" ]; then
+  new_desktops="$(dpkg -L "$pkg_name" 2>/dev/null | grep -E '^/usr/share/applications/[^/]+\.desktop$' || true)"
+fi
+
+exported=""
+while IFS= read -r df; do
+  [ -f "$df" ] || continue
+  if grep -qiE '^NoDisplay[[:space:]]*=[[:space:]]*true' "$df"; then
+    continue
+  fi
+  app_stem="$(basename "$df" .desktop)"
+  if distrobox-export --app "$app_stem" >/dev/null 2>&1; then
+    exported="${exported:+${exported},}${app_stem}"
+  fi
+done <<< "$new_desktops"
+
+printf '%s\n%s\n' "$pkg_name" "$exported" > "$res_host"
+INNER_DEB
+  else
+    distrobox enter --yes --no-tty "$ctr" -- bash -euo pipefail -s "$stage_file" "$res_file" <<'INNER_RPM'
+pkg_host="$1"
+res_host="$2"
+tmp_pkg="/tmp/spinel-pkg-$$.rpm"
+before_list="$(mktemp)"
+after_list="$(mktemp)"
+trap 'rm -f "$tmp_pkg" "$before_list" "$after_list"' EXIT
+cp -f "$pkg_host" "$tmp_pkg"
+chmod 0644 "$tmp_pkg"
+
+pkg_name="$(rpm -qp --queryformat '%{NAME}' "$tmp_pkg" 2>/dev/null | tr -d ' \t\r\n')"
+ls -1 /usr/share/applications/*.desktop 2>/dev/null | sort > "$before_list" || true
+
+if [ ! -f /var/tmp/.spinel-desktop-deps-v3 ]; then
+  sudo --preserve-env=http_proxy,https_proxy,HTTP_PROXY,HTTPS_PROXY,all_proxy,ALL_PROXY,no_proxy,NO_PROXY \
+    dnf install -y alsa-lib gtk3 mesa-libgbm libdrm cups-libs nspr nss \
+    libXcomposite libXdamage libXfixes libxkbcommon libXrandr libxshmfence \
+    libXtst libXScrnSaver glib2 tzdata google-noto-sans-cjk-fonts >/dev/null 2>&1 || true
+  if [ -x /usr/bin/distrobox-host-exec ] && [ ! -e /usr/local/bin/gsettings ]; then
+    sudo ln -sf /usr/bin/distrobox-host-exec /usr/local/bin/gsettings || true
+  fi
+  sudo touch /var/tmp/.spinel-desktop-deps-v3 || true
+fi
+sudo --preserve-env=http_proxy,https_proxy,HTTP_PROXY,HTTPS_PROXY,all_proxy,ALL_PROXY,no_proxy,NO_PROXY \
+  dnf install -y "$tmp_pkg"
+if [ -n "$pkg_name" ] && ! rpm -q "$pkg_name" >/dev/null 2>&1; then
+  echo "[ERROR] 软件包 ${pkg_name} 未完成安装。" >&2
+  exit 1
+fi
+
+ls -1 /usr/share/applications/*.desktop 2>/dev/null | sort > "$after_list" || true
+new_desktops="$(comm -13 "$before_list" "$after_list" || true)"
+if [ -z "$new_desktops" ] && [ -n "$pkg_name" ]; then
+  new_desktops="$(rpm -ql "$pkg_name" 2>/dev/null | grep -E '^/usr/share/applications/[^/]+\.desktop$' || true)"
+fi
+
+exported=""
+while IFS= read -r df; do
+  [ -f "$df" ] || continue
+  if grep -qiE '^NoDisplay[[:space:]]*=[[:space:]]*true' "$df"; then
+    continue
+  fi
+  app_stem="$(basename "$df" .desktop)"
+  if distrobox-export --app "$app_stem" >/dev/null 2>&1; then
+    exported="${exported:+${exported},}${app_stem}"
+  fi
+done <<< "$new_desktops"
+
+printf '%s\n%s\n' "$pkg_name" "$exported" > "$res_host"
+INNER_RPM
+  fi
+
+  local pkg_name="" exported=""
+  if [[ -f "$res_file" ]]; then
+    pkg_name="$(sed -n '1p' "$res_file" || true)"
+    exported="$(sed -n '2p' "$res_file" || true)"
+  fi
+  rm -f "$stage_file" "$res_file"
+  [[ -n "$pkg_name" ]] || pkg_name="$(basename "$abs_file")"
+
+  write_meta "$distro" "$pkg_name" "$exported" "$(basename "$abs_file")"
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "${XDG_DATA_HOME:-$HOME/.local/share}/applications" >/dev/null 2>&1 || true
+  fi
+
+  if [[ -n "$exported" ]]; then
+    log "==> 安装完成！已导出桌面快捷方式 (${exported})，现在可在启动器或桌面直接打开。"
+  else
+    log "==> 安装完成！软件包 ${pkg_name} 已安装到 ${ctr} 容器（该包未提供桌面 GUI 入口，可通过 distrobox enter ${ctr} 调用）。"
+  fi
+}
+
+cmd_list() {
+  [[ -d "$DATA_DIR" ]] || return 0
+  local f distro pkg desktops source installed_at
+  shopt -s nullglob
+  for f in "$DATA_DIR"/*.meta; do
+    distro="" pkg="" desktops="" source="" installed_at=""
+    while IFS='=' read -r k v; do
+      case "$k" in
+        distro) distro="$v" ;;
+        pkg) pkg="$v" ;;
+        desktops) desktops="$v" ;;
+        source) source="$v" ;;
+        installed_at) installed_at="$v" ;;
+      esac
+    done < "$f"
+    [[ -n "$distro" && -n "$pkg" ]] || continue
+    printf '%s\t%s\t%s\t%s\t%s\n' "$distro" "$pkg" "$desktops" "$source" "$installed_at"
+  done
+  shopt -u nullglob
+}
+
+cmd_uninstall() {
+  local distro="${1:-}" pkg="${2:-}"
+  if [[ ( "$distro" != "ubuntu" && "$distro" != "fedora" ) || -z "$pkg" ]]; then
+    err "用法: spinel-pkg uninstall <ubuntu|fedora> <package_name>"
+    return 1
+  fi
+  check_runtime_deps
+  local ctr mf desktops=""
+  ctr="$([[ "$distro" == "ubuntu" ]] && echo "$UBUNTU_CTR" || echo "$FEDORA_CTR")"
+  mf="$(meta_path_for "$distro" "$pkg")"
+  if [[ -f "$mf" ]]; then
+    desktops="$(sed -n 's/^desktops=//p' "$mf" | head -n1 || true)"
+  fi
+
+  if podman container exists "$ctr" >/dev/null 2>&1; then
+    local d
+    IFS=',' read -ra arr <<< "$desktops"
+    for d in "${arr[@]}"; do
+      [[ -n "$d" ]] || continue
+      distrobox enter --yes --no-tty "$ctr" -- distrobox-export --app "$d" --delete >/dev/null 2>&1 || true
+    done
+    log "==> 正在从 ${ctr} 容器卸载 ${pkg} ..."
+    if [[ "$distro" == "ubuntu" ]]; then
+      distrobox enter --yes --no-tty "$ctr" -- sudo DEBIAN_FRONTEND=noninteractive apt-get remove -y "$pkg"
+    else
+      distrobox enter --yes --no-tty "$ctr" -- sudo dnf remove -y "$pkg"
+    fi
+  fi
+
+  rm -f "$mf"
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "${XDG_DATA_HOME:-$HOME/.local/share}/applications" >/dev/null 2>&1 || true
+  fi
+  log "==> 已卸载 ${pkg} 并清理快捷方式。"
+}
+
+cmd_status() {
+  local has_podman="false" has_distrobox="false" has_ubuntu="false" has_fedora="false"
+  command -v podman >/dev/null 2>&1 && has_podman="true"
+  command -v distrobox >/dev/null 2>&1 && has_distrobox="true"
+  if [[ "$has_podman" == "true" ]]; then
+    podman container exists "$UBUNTU_CTR" >/dev/null 2>&1 && has_ubuntu="true"
+    podman container exists "$FEDORA_CTR" >/dev/null 2>&1 && has_fedora="true"
+  fi
+  printf 'podman=%s\ndistrobox=%s\nubuntu_ready=%s\nfedora_ready=%s\n' \
+    "$has_podman" "$has_distrobox" "$has_ubuntu" "$has_fedora"
+}
+
+sub="${1:-}"
+case "$sub" in
+  install)
+    shift
+    cmd_install "$@"
+    ;;
+  uninstall)
+    shift
+    cmd_uninstall "$@"
+    ;;
+  list)
+    cmd_list
+    ;;
+  status)
+    cmd_status
+    ;;
+  -h|--help|help|"")
+    usage
+    ;;
+  *)
+    err "未知子命令: ${sub}"
+    usage >&2
+    exit 1
+    ;;
+esac

@@ -1,6 +1,7 @@
 #include "shell_internal.hpp"
 #include "common.hpp"
-#include "steam_library.hpp"
+#include "desktop_icon_layout.hpp"
+#include "spinel_dialog.hpp"
 
 #include <gtk4-layer-shell.h>
 #include <unistd.h>
@@ -96,9 +97,9 @@ void draw_desktop_wallpaper(GtkDrawingArea *, cairo_t *cr, int w, int h, gpointe
 }
 
 void clear_desktop_shortcut_selection(NativeShellState *ns) {
-    if (!ns || !ns->desktop_flow) return;
-    for (GtkWidget *fc = gtk_widget_get_first_child(ns->desktop_flow); fc; fc = gtk_widget_get_next_sibling(fc)) {
-        GtkWidget *tile = GTK_IS_FLOW_BOX_CHILD(fc) ? gtk_flow_box_child_get_child(GTK_FLOW_BOX_CHILD(fc)) : fc;
+    if (!ns || !ns->desktop_grid) return;
+    for (GtkWidget *fc = gtk_widget_get_first_child(ns->desktop_grid); fc; fc = gtk_widget_get_next_sibling(fc)) {
+        GtkWidget *tile = fc;
         if (tile) gtk_widget_remove_css_class(tile, "selected");
     }
 }
@@ -106,15 +107,13 @@ void clear_desktop_shortcut_selection(NativeShellState *ns) {
 void open_desktop_entry(const std::string &path, bool is_dir, bool is_exec, bool is_desktop_file) {
     if (path.empty()) return;
     if (is_dir) {
-        spawn_argv_detached({"spinel-files", path});
+        open_path_default(path, "DesktopEntry");
     } else if (is_desktop_file) {
         launch_desktop_app_file(path);
     } else if (is_exec && ::access(path.c_str(), X_OK) == 0) {
         spawn_argv_detached({path});
-    } else if (has_executable("xdg-open")) {
-        spawn_argv_detached({"xdg-open", path});
     } else {
-        spawn_argv_detached({"spinel-files", path});
+        open_path_default(path, "DesktopEntry");
     }
 }
 
@@ -127,9 +126,7 @@ void trash_desktop_entry(NativeShellState *ns, const std::string &path) {
         return;
     }
 
-    g_autoptr(GtkAlertDialog) dialog = gtk_alert_dialog_new("无法移到回收站");
-    gtk_alert_dialog_set_detail(dialog, error ? error->message : "无法回收此项目。");
-    gtk_alert_dialog_show(dialog, nullptr);
+    spinel_show_alert(nullptr, "无法移到回收站", error ? error->message : "无法回收此项目。");
 }
 
 void on_desktop_shortcut_pressed(GtkGestureClick *gesture, int n_press, double, double, gpointer user_data) {
@@ -187,11 +184,15 @@ void on_desktop_tile_right_click(GtkGestureClick *gesture, int, double x, double
     gtk_popover_popup(GTK_POPOVER(ns->desktop_entry_popover));
 }
 
-void on_desktop_bg_click(GtkGestureClick *, int, double, double, gpointer user_data) {
+void on_desktop_bg_click(GtkGestureClick *, int, double x, double y, gpointer user_data) {
     auto *ns = static_cast<NativeShellState *>(user_data);
     if (!ns) return;
     if (ns->app_state && ns->cc_win && gtk_widget_get_visible(GTK_WIDGET(ns->cc_win))) {
         native_shell_set_cc_visible(ns->app_state, false);
+    }
+    for (GtkWidget *hit = gtk_widget_pick(ns->desktop_grid, x, y, GTK_PICK_DEFAULT);
+         hit && hit != ns->desktop_grid; hit = gtk_widget_get_parent(hit)) {
+        if (g_object_get_data(G_OBJECT(hit), "desktop-layout-id")) return;
     }
     clear_desktop_shortcut_selection(ns);
 }
@@ -327,6 +328,128 @@ std::string classify_desktop_file_kind(const fs::path &p, bool is_dir, bool &out
     return "desk-file";
 }
 
+fs::path desktop_layout_path(NativeShellState *ns) {
+    bool sandbox = ns->app_state && ns->app_state->sandbox_shell_mode;
+    return fs::path(home_dir()) / ".config/spinelos" /
+           (sandbox ? "desktop-icons-sandbox.ini" : "desktop-icons.ini");
+}
+
+std::pair<int, int> desktop_grid_shape(NativeShellState *ns) {
+    int count = 0;
+    for (GtkWidget *tile = gtk_widget_get_first_child(ns->desktop_grid); tile; tile = gtk_widget_get_next_sibling(tile)) ++count;
+    int columns = std::max(1, ns->desktop_grid_width / spinel::desktop::cell_width);
+    int rows = std::max({1, ns->desktop_grid_height / spinel::desktop::cell_height, (count + columns - 1) / columns});
+    return {columns, rows};
+}
+
+void layout_desktop_shortcuts(NativeShellState *ns) {
+    if (!ns || !ns->desktop_grid || ns->desktop_dragging) return;
+    g_autoptr(GKeyFile) config = g_key_file_new();
+    g_key_file_load_from_file(config, desktop_layout_path(ns).c_str(), G_KEY_FILE_NONE, nullptr);
+    std::vector<GtkWidget *> tiles;
+    std::vector<std::optional<spinel::desktop::Cell>> saved;
+    for (GtkWidget *tile = gtk_widget_get_first_child(ns->desktop_grid); tile; tile = gtk_widget_get_next_sibling(tile)) {
+        tiles.push_back(tile);
+        const char *key = static_cast<const char *>(g_object_get_data(G_OBJECT(tile), "desktop-layout-id"));
+        g_autoptr(GError) column_error = nullptr;
+        g_autoptr(GError) row_error = nullptr;
+        int column = g_key_file_get_integer(config, key, "column", &column_error);
+        int row = g_key_file_get_integer(config, key, "row", &row_error);
+        if (!column_error && !row_error && column >= 0 && row >= 0) saved.push_back(spinel::desktop::Cell{column, row});
+        else saved.push_back(std::nullopt);
+    }
+    auto [columns, rows] = desktop_grid_shape(ns);
+    auto cells = spinel::desktop::arrange_cells(saved, columns, rows);
+    gtk_widget_set_size_request(ns->desktop_grid, -1, rows * spinel::desktop::cell_height);
+    for (size_t i = 0; i < tiles.size(); ++i) {
+        gtk_fixed_move(GTK_FIXED(ns->desktop_grid), tiles[i], cells[i].column * spinel::desktop::cell_width,
+                       cells[i].row * spinel::desktop::cell_height);
+        g_object_set_data_full(G_OBJECT(tiles[i]), "desktop-layout-cell", new spinel::desktop::Cell(cells[i]),
+                              +[](gpointer cell) { delete static_cast<spinel::desktop::Cell *>(cell); });
+    }
+}
+
+void save_desktop_layout(NativeShellState *ns) {
+    g_autoptr(GKeyFile) config = g_key_file_new();
+    // Keep positions for temporarily missing desktop files and applications.
+    fs::path path = desktop_layout_path(ns);
+    g_key_file_load_from_file(config, path.c_str(), G_KEY_FILE_NONE, nullptr);
+    for (GtkWidget *tile = gtk_widget_get_first_child(ns->desktop_grid); tile; tile = gtk_widget_get_next_sibling(tile)) {
+        const char *key = static_cast<const char *>(g_object_get_data(G_OBJECT(tile), "desktop-layout-id"));
+        auto *cell = static_cast<spinel::desktop::Cell *>(g_object_get_data(G_OBJECT(tile), "desktop-layout-cell"));
+        if (!key || !cell) continue;
+        g_key_file_set_integer(config, key, "column", cell->column);
+        g_key_file_set_integer(config, key, "row", cell->row);
+    }
+    std::error_code error;
+    fs::create_directories(path.parent_path(), error);
+    gsize length = 0;
+    g_autofree gchar *data = g_key_file_to_data(config, &length, nullptr);
+    g_autoptr(GError) save_error = nullptr;
+    if (error || !g_file_set_contents_full(path.c_str(), data, static_cast<gssize>(length),
+                                          G_FILE_SET_CONTENTS_CONSISTENT, 0600, &save_error)) {
+        append_app_log("[Desktop] 无法保存图标排列: " + (error ? error.message() : std::string(save_error->message)));
+    }
+}
+
+gboolean on_desktop_icon_drop(GtkDropTarget *, const GValue *value, double x, double y, gpointer data) {
+    auto *ns = static_cast<NativeShellState *>(data);
+    const char *text = g_value_get_string(value);
+    const std::string prefix = "spinel-desktop-icon:";
+    if (!text || std::string(text).rfind(prefix, 0) != 0) return FALSE;
+    std::string identity = std::string(text).substr(prefix.size());
+    GtkWidget *moving = nullptr;
+    for (GtkWidget *tile = gtk_widget_get_first_child(ns->desktop_grid); tile; tile = gtk_widget_get_next_sibling(tile)) {
+        const char *key = static_cast<const char *>(g_object_get_data(G_OBJECT(tile), "desktop-layout-id"));
+        if (key && identity == key) moving = tile;
+    }
+    if (!moving) return FALSE;
+    auto *origin = static_cast<spinel::desktop::Cell *>(g_object_get_data(G_OBJECT(moving), "desktop-layout-cell"));
+    if (!origin) return FALSE;
+    auto [columns, rows] = desktop_grid_shape(ns);
+    auto target = spinel::desktop::snap_cell(x, y, columns, rows);
+    for (GtkWidget *tile = gtk_widget_get_first_child(ns->desktop_grid); tile; tile = gtk_widget_get_next_sibling(tile)) {
+        auto *cell = static_cast<spinel::desktop::Cell *>(g_object_get_data(G_OBJECT(tile), "desktop-layout-cell"));
+        if (tile != moving && cell && *cell == target) {
+            *cell = *origin;
+            gtk_fixed_move(GTK_FIXED(ns->desktop_grid), tile, cell->column * spinel::desktop::cell_width,
+                           cell->row * spinel::desktop::cell_height);
+            break;
+        }
+    }
+    *origin = target;
+    gtk_fixed_move(GTK_FIXED(ns->desktop_grid), moving, target.column * spinel::desktop::cell_width,
+                   target.row * spinel::desktop::cell_height);
+    save_desktop_layout(ns);
+    return TRUE;
+}
+
+void attach_desktop_icon_drag(NativeShellState *ns, GtkWidget *tile) {
+    GtkDragSource *source = gtk_drag_source_new();
+    gtk_drag_source_set_actions(source, GDK_ACTION_MOVE);
+    g_signal_connect(source, "prepare", G_CALLBACK(+[](GtkDragSource *source, double x, double y, gpointer) -> GdkContentProvider * {
+        GtkWidget *tile = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(source));
+        const char *key = static_cast<const char *>(g_object_get_data(G_OBJECT(tile), "desktop-layout-id"));
+        if (!key) return nullptr;
+        GdkPaintable *paintable = gtk_widget_paintable_new(tile);
+        gtk_drag_source_set_icon(source, paintable, static_cast<int>(x), static_cast<int>(y));
+        g_object_unref(paintable);
+        return gdk_content_provider_new_typed(G_TYPE_STRING, ("spinel-desktop-icon:" + std::string(key)).c_str());
+    }), ns);
+    g_signal_connect(source, "drag-begin", G_CALLBACK(+[](GtkDragSource *source, GdkDrag *, gpointer data) {
+        auto *ns = static_cast<NativeShellState *>(data);
+        ns->desktop_dragging = true;
+        clear_desktop_shortcut_selection(ns);
+        gtk_widget_add_css_class(gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(source)), "selected");
+    }), ns);
+    g_signal_connect(source, "drag-end", G_CALLBACK(+[](GtkDragSource *, GdkDrag *, gboolean, gpointer data) {
+        auto *ns = static_cast<NativeShellState *>(data);
+        ns->desktop_dragging = false;
+        layout_desktop_shortcuts(ns);
+    }), ns);
+    gtk_widget_add_controller(tile, GTK_EVENT_CONTROLLER(source));
+}
+
 void on_desktop_dir_changed(GFileMonitor *, GFile *, GFile *, GFileMonitorEvent, gpointer user_data) {
     auto *ns = static_cast<NativeShellState *>(user_data);
     if (!ns) return;
@@ -346,10 +469,14 @@ void on_desktop_dir_changed(GFileMonitor *, GFile *, GFile *, GFileMonitorEvent,
 }  // namespace
 
 void rebuild_desktop_shortcuts(NativeShellState *ns) {
-    if (!ns || !ns->desktop_flow) return;
+    if (!ns || !ns->desktop_grid) return;
+    if (ns->desktop_dragging) {
+        on_desktop_dir_changed(nullptr, nullptr, nullptr, G_FILE_MONITOR_EVENT_CHANGED, ns);
+        return;
+    }
 
-    while (GtkWidget *child = gtk_widget_get_first_child(ns->desktop_flow)) {
-        gtk_flow_box_remove(GTK_FLOW_BOX(ns->desktop_flow), child);
+    while (GtkWidget *child = gtk_widget_get_first_child(ns->desktop_grid)) {
+        gtk_fixed_remove(GTK_FIXED(ns->desktop_grid), child);
     }
 
     struct ShortcutDef {
@@ -400,15 +527,6 @@ void rebuild_desktop_shortcuts(NativeShellState *ns) {
                 }
             }
         }
-
-        auto steam_games = list_steam_games();
-        int added_games = 0;
-        for (const auto &g : steam_games) {
-            if (added_games >= 6) break;
-            push_sc(g.name, "steam:launch:" + g.appid, "steam",
-                    !g.cover_path.empty() ? g.cover_path : find_app_icon_path(ns->desktop_apps, {"steam"}));
-            ++added_games;
-        }
     }
 
     std::error_code ec;
@@ -438,7 +556,7 @@ void rebuild_desktop_shortcuts(NativeShellState *ns) {
     for (const auto &sc : items) {
         GtkWidget *tile = gtk_box_new(GTK_ORIENTATION_VERTICAL, 5);
         gtk_widget_add_css_class(tile, "spinel-shortcut-btn");
-        gtk_widget_set_size_request(tile, 84, 84);
+        gtk_widget_set_size_request(tile, 92, 100);
         gtk_widget_set_halign(tile, GTK_ALIGN_CENTER);
         gtk_widget_set_valign(tile, GTK_ALIGN_START);
         if (!sc.cmd.empty()) {
@@ -477,8 +595,13 @@ void rebuild_desktop_shortcuts(NativeShellState *ns) {
 
         gtk_box_append(GTK_BOX(tile), da);
         gtk_box_append(GTK_BOX(tile), lbl);
-        gtk_flow_box_append(GTK_FLOW_BOX(ns->desktop_flow), tile);
+        std::string identity = sc.entry_path.empty() ? "command:" + sc.cmd : "file:" + sc.entry_path;
+        g_autofree gchar *key = g_base64_encode(reinterpret_cast<const guchar *>(identity.data()), identity.size());
+        g_object_set_data_full(G_OBJECT(tile), "desktop-layout-id", g_strdup(key), g_free);
+        attach_desktop_icon_drag(ns, tile);
+        gtk_fixed_put(GTK_FIXED(ns->desktop_grid), tile, 0, 0);
     }
+    layout_desktop_shortcuts(ns);
 }
 
 void build_native_desktop(GtkApplication *app, NativeShellState *ns) {
@@ -502,25 +625,33 @@ void build_native_desktop(GtkApplication *app, NativeShellState *ns) {
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(ns->desktop_bg_da), draw_desktop_wallpaper, ns, nullptr);
     gtk_overlay_set_child(GTK_OVERLAY(ns->desktop_overlay), ns->desktop_bg_da);
 
-    ns->desktop_flow = gtk_flow_box_new();
-    gtk_orientable_set_orientation(GTK_ORIENTABLE(ns->desktop_flow), GTK_ORIENTATION_VERTICAL);
-    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(ns->desktop_flow), GTK_SELECTION_NONE);
-    gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(ns->desktop_flow), 4);
-    gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(ns->desktop_flow), 6);
-    gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(ns->desktop_flow), TRUE);
-    gtk_widget_set_halign(ns->desktop_flow, GTK_ALIGN_START);
-    gtk_widget_set_valign(ns->desktop_flow, GTK_ALIGN_START);
-    gtk_widget_set_margin_top(ns->desktop_flow, 40);
-    gtk_widget_set_margin_start(ns->desktop_flow, 16);
-    gtk_widget_set_margin_bottom(ns->desktop_flow, 88);
-    gtk_overlay_add_overlay(GTK_OVERLAY(ns->desktop_overlay), ns->desktop_flow);
+    ns->desktop_grid = gtk_fixed_new();
+    gtk_widget_set_hexpand(ns->desktop_grid, TRUE);
+    gtk_widget_set_vexpand(ns->desktop_grid, TRUE);
+    GtkWidget *grid_scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(grid_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_margin_top(grid_scroll, 40);
+    gtk_widget_set_margin_start(grid_scroll, 16);
+    gtk_widget_set_margin_end(grid_scroll, 16);
+    gtk_widget_set_margin_bottom(grid_scroll, 88);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(grid_scroll), ns->desktop_grid);
+    gtk_overlay_add_overlay(GTK_OVERLAY(ns->desktop_overlay), grid_scroll);
+    g_signal_connect(ns->desktop_bg_da, "resize", G_CALLBACK(+[](GtkDrawingArea *, int width, int height, gpointer data) {
+        auto *ns = static_cast<NativeShellState *>(data);
+        ns->desktop_grid_width = std::max(1, width - 32);
+        ns->desktop_grid_height = std::max(1, height - 128);
+        if (!ns->desktop_dragging) layout_desktop_shortcuts(ns);
+    }), ns);
+    GtkDropTarget *drop = gtk_drop_target_new(G_TYPE_STRING, GDK_ACTION_MOVE);
+    g_signal_connect(drop, "drop", G_CALLBACK(on_desktop_icon_drop), ns);
+    gtk_widget_add_controller(ns->desktop_grid, GTK_EVENT_CONTROLLER(drop));
 
     build_desktop_popover(ns);
     build_desktop_entry_popover(ns);
     GtkGesture *bg_click = gtk_gesture_click_new();
     gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(bg_click), GDK_BUTTON_PRIMARY);
     g_signal_connect(bg_click, "pressed", G_CALLBACK(on_desktop_bg_click), ns);
-    gtk_widget_add_controller(ns->desktop_bg_da, GTK_EVENT_CONTROLLER(bg_click));
+    gtk_widget_add_controller(ns->desktop_grid, GTK_EVENT_CONTROLLER(bg_click));
 
     GtkGesture *rclick = gtk_gesture_click_new();
     gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(rclick), GDK_BUTTON_SECONDARY);

@@ -7,6 +7,12 @@ namespace spinel::ai {
 /// Resolve Unix socket path ($SPINEL_AGENT_BUS_SOCK or $XDG_RUNTIME_DIR/spinelos/agent.sock).
 std::string agent_bus_socket_path();
 
+/// Resolve local operator admin token path (`<agent_bus_socket_path>.admin`, 0600).
+std::string agent_bus_admin_token_path();
+
+/// Read local operator admin token issued by the running agent_bus server.
+std::string read_agent_bus_admin_token();
+
 /// Dispatch a single JSON-RPC request (`{"id":...,"method":"...","params":{...},"client":"..."}`)
 /// through the Tier 0-3 permission gate, audit log, and AI OS atomic handlers.
 std::string dispatch_agent_bus_json(const std::string &req_json,

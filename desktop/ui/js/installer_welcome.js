@@ -426,7 +426,7 @@
         const cancelBtn = document.getElementById(cid);
         if (cancelBtn) {
           cancelBtn.disabled = true;
-          cancelBtn.textContent = "正在终止...";
+          cancelBtn.textContent = "正在请求取消…";
         }
       });
       sendCommand("store:cancel");
@@ -476,6 +476,21 @@
     let dirRepeatCount = 0;
     const prevButtons = new Map();
 
+    let rafId = 0;
+
+    function stopRaf() {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    }
+
+    function ensureRaf() {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    }
+
     const updatePadChip = () => {
       const pads = Array.from(navigator.getGamepads() || []).filter(Boolean);
       const chip = document.getElementById("desk-gamepad");
@@ -484,6 +499,8 @@
           ? "未连接"
           : (pads[0].id || "Controller").replace(/\s*\(.*?\)\s*/g, "").slice(0, 22);
       }
+      if (pads.length > 0) ensureRaf();
+      else stopRaf();
     };
 
     window.addEventListener("gamepadconnected", updatePadChip);
@@ -536,8 +553,13 @@
     }
 
     function tick(now) {
+      rafId = 0;
       const pad = Array.from(navigator.getGamepads() || []).find(Boolean);
-      if (pad) {
+      if (!pad) {
+        prevButtons.clear();
+        return;
+      }
+      {
         const pressed = (i) => Boolean(pad.buttons[i] && pad.buttons[i].pressed);
         const just = (i) => {
           const cur = pressed(i);
@@ -575,10 +597,9 @@
         }
         if (just(9)) sendCommand("launch:steam-gamepadui");
       }
-      window.requestAnimationFrame(tick);
+      ensureRaf();
     }
     updatePadChip();
-    window.requestAnimationFrame(tick);
   }
 
   function updateClock() {

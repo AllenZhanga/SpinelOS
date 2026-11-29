@@ -387,3 +387,92 @@ func TestRelayOTAHTTPMultiplex(t *testing.T) {
 		t.Fatalf("expected 404 for /ota/ dir listing, got %d", dirResp.StatusCode)
 	}
 }
+
+func TestRelayJoinRejectsCrossAccountAndFullTunnel(t *testing.T) {
+	srv, err := NewRelayServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dial := func() (net.Conn, *bufio.Reader, *bufio.Writer) {
+		a, b := net.Pipe()
+		go srv.handleConn(a)
+		return b, bufio.NewReader(b), bufio.NewWriter(b)
+	}
+	ensureDev := func(account, devID string, isNewAccount bool) string {
+		c, br, bw := dial()
+		defer c.Close()
+		msgType := "login"
+		if isNewAccount {
+			msgType = "register"
+		}
+		sendCtrl(t, bw, ControlMsg{
+			Type: msgType, ReqID: "reg-" + devID, Account: account, Password: "secret123", DeviceID: devID,
+		})
+		r := readResp(t, br)
+		if r["ok"] != true {
+			t.Fatalf("%s %s failed: %+v", msgType, devID, r)
+		}
+		tok, _ := r["token"].(string)
+		return tok
+	}
+
+	tokA1 := ensureDev("alice", "alice-1", true)
+	tokA2 := ensureDev("alice", "alice-2", false)
+	tokA3 := ensureDev("alice", "alice-3", false)
+	tokMallory := ensureDev("mallory", "mallory-1", true)
+
+	sidHex := "fedcba9876543210fedcba9876543210"
+	sidBytes, _ := hex.DecodeString(sidHex)
+
+	// alice-1 & alice-2 form a paired relay tunnel
+	c1, br1, bw1 := dial()
+	defer c1.Close()
+	sendCtrl(t, bw1, ControlMsg{Type: "relay_join", ReqID: "j1", SessionID: sidHex, DeviceID: "alice-1", Token: tokA1})
+	if r := readResp(t, br1); r["ok"] != true {
+		t.Fatalf("alice-1 join failed: %+v", r)
+	}
+
+	c2, br2, bw2 := dial()
+	defer c2.Close()
+	sendCtrl(t, bw2, ControlMsg{Type: "relay_join", ReqID: "j2", SessionID: sidHex, DeviceID: "alice-2", Token: tokA2})
+	if r := readResp(t, br2); r["ok"] != true || r["paired"] != true {
+		t.Fatalf("alice-2 join failed: %+v", r)
+	}
+
+	// Attacker from another account omitting TargetDeviceID must be rejected, and closing attacker conn must not tear down alice's tunnel
+	cm, brm, bwm := dial()
+	sendCtrl(t, bwm, ControlMsg{Type: "relay_join", ReqID: "jm", SessionID: sidHex, DeviceID: "mallory-1", Token: tokMallory})
+	rm := readResp(t, brm)
+	if rm["ok"] != false {
+		t.Fatalf("expected cross-account relay_join rejection, got %+v", rm)
+	}
+	_ = cm.Close()
+
+	// Third device from same account must also be rejected when tunnel already has 2 peers
+	c3, br3, bw3 := dial()
+	sendCtrl(t, bw3, ControlMsg{Type: "relay_join", ReqID: "j3", SessionID: sidHex, DeviceID: "alice-3", Token: tokA3})
+	r3 := readResp(t, br3)
+	if r3["ok"] != false {
+		t.Fatalf("expected full tunnel rejection, got %+v", r3)
+	}
+	_ = c3.Close()
+
+	// Legitimate alice-1 -> alice-2 relay frame still delivers intact
+	msgPayload := append(append([]byte{}, sidBytes...), []byte("hello-alice")...)
+	var hdr [5]byte
+	hdr[0] = FrameRelay
+	binary.BigEndian.PutUint32(hdr[1:5], uint32(len(msgPayload)))
+	if _, err := bw1.Write(hdr[:]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bw1.Write(msgPayload); err != nil {
+		t.Fatal(err)
+	}
+	if err := bw1.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	ft, pl, err := readFrame(br2)
+	if err != nil || ft != FrameRelay || string(pl[16:]) != "hello-alice" {
+		t.Fatalf("relay delivery broken after rejected joins: err=%v ft=%d pl=%q", err, ft, string(pl))
+	}
+}

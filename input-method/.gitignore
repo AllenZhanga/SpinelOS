@@ -1,0 +1,7 @@
+/build*/
+/packages/
+/*.tar.gz
+/*.pkg.tar.*
+/CMakeUserPresets.json
+__pycache__/
+*.py[cod]

@@ -5,7 +5,9 @@ fi
 
 # Export Wayland environment for systemd user services & Portals, then reload portal gateway
 if command -v dbus-update-activation-environment >/dev/null 2>&1; then
-  dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP GTK_THEME XMODIFIERS QT_IM_MODULE SDL_IM_MODULE PROTON_ENABLE_NVAPI VKD3D_CONFIG 2>/dev/null || true
+  # Explicit empty values clear stale overrides in an already-running bus;
+  # omitting an unset variable would leave the old forced module in place.
+  dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP GTK_THEME GTK_IM_MODULE= GTK_IM_MODULE_FILE= XMODIFIERS= QT_IM_MODULE= SDL_IM_MODULE= PROTON_ENABLE_NVAPI VKD3D_CONFIG 2>/dev/null || true
 fi
 if command -v systemctl >/dev/null 2>&1; then
   systemctl --user restart xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr >/dev/null 2>&1 || true
@@ -35,12 +37,17 @@ if command -v swayidle >/dev/null 2>&1; then
   fi
 fi
 
+# Start the first-party input service independently of shell restarts.
+/usr/local/bin/spinel-ime-session &
+
 # Start our custom C++20 + GTK4/WebKitGTK6 Wayland Desktop Shell (with persistent startup log)
 /usr/local/bin/spinel-shell >/tmp/spinel-shell.log 2>&1 &
 
-# Start Fcitx5 Wayland input method daemon after spinel-shell initializes profile defaults
-if command -v fcitx5 >/dev/null 2>&1; then
-  (sleep 0.8; exec fcitx5 -d >/tmp/spinel-fcitx5.log 2>&1) &
+# Import the actual display first, then let systemd generate and supervise XDG
+# login items. A sandbox must not start the host account's desktop session.
+if [ "${SPINEL_SANDBOX_SHELL:-0}" != 1 ] && command -v systemctl >/dev/null 2>&1; then
+  (systemctl --user daemon-reload && systemctl --user start spinel-session.target) \
+    >"${XDG_RUNTIME_DIR:-/tmp}/spinel-autostart.log" 2>&1 &
 fi
 
 # Start remote parallel sandbox host daemon if user opted in under cloud relay settings

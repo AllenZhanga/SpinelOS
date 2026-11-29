@@ -312,10 +312,9 @@
       const cancelBtn = document.getElementById(cid);
       if (cancelBtn) {
         cancelBtn.classList.toggle("hidden", !ss.busy);
-        if (!ss.busy) {
-          cancelBtn.disabled = false;
-          cancelBtn.textContent = cid === "btn-upd-cancel" ? "停止任务" : "停止下载";
-        }
+        cancelBtn.disabled = Boolean(ss.busy && ss.cancel_requested);
+        cancelBtn.textContent = ss.cancel_requested && ss.busy
+          ? "等待当前步骤完成…" : "取消后续步骤";
       }
     });
     document.querySelectorAll("[data-store-sys]").forEach((b) => {
@@ -480,12 +479,12 @@
         const rmBtn = document.createElement("button");
         rmBtn.className = "btn small danger";
         if (isActiveTarget && ss.active_action === "remove") {
-          rmBtn.textContent = "停止卸载";
-          rmBtn.disabled = false;
+          rmBtn.textContent = ss.cancel_requested ? "等待当前步骤完成…" : "取消后续步骤";
+          rmBtn.disabled = Boolean(ss.cancel_requested);
           rmBtn.addEventListener("click", (ev) => {
             ev.stopPropagation();
             rmBtn.disabled = true;
-            rmBtn.textContent = "正在终止...";
+            rmBtn.textContent = "正在请求取消…";
             sendCommand("store:cancel");
           });
         } else {
@@ -502,12 +501,12 @@
         const instBtn = document.createElement("button");
         if (isActiveTarget) {
           instBtn.className = "btn small danger";
-          instBtn.textContent = "停止下载";
-          instBtn.disabled = false;
+          instBtn.textContent = ss.cancel_requested ? "等待当前步骤完成…" : "取消后续步骤";
+          instBtn.disabled = Boolean(ss.cancel_requested);
           instBtn.addEventListener("click", (ev) => {
             ev.stopPropagation();
             instBtn.disabled = true;
-            instBtn.textContent = "正在终止...";
+            instBtn.textContent = "正在请求取消…";
             sendCommand("store:cancel");
           });
         } else {
@@ -568,6 +567,7 @@
     if (logTitle) logTitle.textContent = `${verbMap[action] || "正在执行"}: ${op.name || op.pkg}`;
     setStoreProgress(action === "install" || action === "sys-update" || action.startsWith("spinel-ota"), 2, `${verbMap[action] || "正在执行"} ${op.name || op.pkg}...`);
     state.storeState.busy = true;
+    state.storeState.cancel_requested = false;
     state.storeState.active_id = op.id || op.pkg || "";
     state.storeState.active_action = action;
     renderStoreApps();
@@ -692,13 +692,40 @@
     const dom = getActiveLogDom();
     if (dom.wrap) dom.wrap.classList.remove("hidden");
     if (dom.box) {
-      dom.box.textContent += `${line}\n`;
+      dom.box.textContent = (dom.box.textContent + `${line}\n`).slice(-65536);
       dom.box.scrollTop = dom.box.scrollHeight;
     }
   };
 
+  // Replay contains only presentation state; never repeat install/reboot actions.
+  window.__spinelStoreTask = (task) => {
+    state.storeState = {
+      ...state.storeState, busy: Boolean(task.busy),
+      cancel_requested: Boolean(task.cancel_requested),
+      active_id: task.busy ? task.id : "",
+      active_action: task.busy ? task.action : ""
+    };
+    const dom = getActiveLogDom();
+    dom.wrap?.classList.remove("hidden");
+    if (dom.box) {
+      dom.box.textContent = String(task.log || "").slice(-65536);
+      dom.box.scrollTop = dom.box.scrollHeight;
+    }
+    const cancelled = task.action === "cancel";
+    const succeeded = !task.busy && task.exit_code === 0;
+    const label = task.cancel_requested && task.busy
+      ? "已请求取消，等待当前步骤安全结束…"
+      : task.label || (task.busy ? "正在处理…" : succeeded ? "操作完成" : cancelled ? "已停止后续步骤" : "操作未完成，请查看输出");
+    setStoreProgress(Boolean(task.busy || succeeded), succeeded ? 100 : task.percent, label);
+    if (dom.title) dom.title.textContent = task.busy
+      ? `正在处理: ${task.id}`
+      : `${cancelled ? "已停止后续步骤" : succeeded ? "操作完成" : "操作未完成"}: ${task.id}`;
+    renderStoreApps();
+  };
+
   window.__spinelStoreDone = (ok, targetId, action) => {
     state.storeState.busy = false;
+    state.storeState.cancel_requested = false;
     state.storeState.active_id = "";
     state.storeState.active_action = "";
     const dom = getActiveLogDom();
@@ -718,7 +745,7 @@
     }
     if (logTitle) {
       if (action === "cancel") {
-        logTitle.textContent = `已终止任务: ${targetId}`;
+        logTitle.textContent = `已停止后续步骤: ${targetId}`;
       } else {
         const doneVerb = action === "install" ? "安装完成" : (action === "remove" ? "卸载完成" : "操作完成");
         logTitle.textContent = ok

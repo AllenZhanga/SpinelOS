@@ -227,6 +227,7 @@ void test_ai_os_stage1_atomics() {
     EXPECT(check_agent_capability("context.clipboard", reason) == PermDecision::Deny);
     EXPECT(check_agent_capability("action.snapshot", reason) == PermDecision::Allow);
     EXPECT(check_agent_capability("action.workspace_focus", reason) == PermDecision::RequireApproval);
+    EXPECT(check_agent_capability("approval.resolve", reason) == PermDecision::Deny);
     EXPECT(check_agent_capability("unknown.evil", reason) == PermDecision::Deny);
 
     AgentPermConfig updated_perms;
@@ -240,10 +241,17 @@ void test_ai_os_stage1_atomics() {
     // 2. Agent command line matching & drop-in lifecycle + window binding
     std::string matched;
     EXPECT(match_known_agent_cmdline("/usr/bin/codex --repo /tmp/demo", matched) && matched == "Codex");
+    EXPECT(match_known_agent_cmdline("npx @openai/codex", matched) && matched == "Codex");
     EXPECT(match_known_agent_cmdline("node /opt/antigravity/cli.js", matched) && matched == "Antigravity");
     EXPECT(match_known_agent_cmdline("python3 /opt/DeepSeekHarness/run.py", matched) && matched == "DeepSeekHarness");
     EXPECT(!match_known_agent_cmdline("spinel-agent-ctl report --agent codex", matched));
     EXPECT(!match_known_agent_cmdline("grep codex /tmp/foo", matched));
+    // ChatGPT / Codex Desktop idle helper daemons must not register as false Codex CLI runs.
+    EXPECT(!match_known_agent_cmdline("/usr/lib/chatgpt/resources/codex -c features.code_mode_host=true app-server --analytics-default-enabled", matched));
+    EXPECT(!match_known_agent_cmdline("/usr/lib/chatgpt/resources/codex -c forced_login_method=chatgpt exec-server --concurrent-requests 32", matched));
+    EXPECT(!match_known_agent_cmdline("/usr/lib/chatgpt/resources/codex-code-mode-host --listen grpc+stdio://", matched));
+    EXPECT(!match_known_agent_cmdline("/home/tester/.config/Codex/artifact-sessions/runtime/bin/node /home/tester/.config/Codex/artifact-sessions/runtime/node_modules/@oai/artifact-tool/dist/artifact-session/host-daemon.mjs", matched));
+    EXPECT(!match_known_agent_cmdline("codex -c model=gpt-5 app-server", matched));
     EXPECT(!match_known_agent_cmdline("/home/gamer/Downloads/Antigravity-x64/antigravity --type=renderer --app-path=/opt/app.asar", matched));
     EXPECT(!match_known_agent_cmdline("/home/gamer/Downloads/Antigravity-x64/antigravity --type=zygote", matched));
     EXPECT(!match_known_agent_cmdline("/home/gamer/Downloads/Antigravity-x64/antigravity --import=file:///home/gamer/.gemini/antigravity/lib/node_modules/sidecar_sdk/register_loader.js main.mjs", matched));
@@ -364,6 +372,67 @@ void test_ai_os_stage1_atomics() {
         }
     }
 
+    // Live Codex Desktop / CLI rollout discovery, Running -> WaitingUser -> Done transition & ChatGPT window binding
+    {
+        fs::path codex_dir = fs::path(home_dir()) / "codex-sessions-test/2026/11/28";
+        std::error_code ec;
+        fs::create_directories(codex_dir, ec);
+        fs::path rollout = codex_dir / "rollout-2026-11-28T14-00-00-thread-codex-1.jsonl";
+        std::string lines =
+            R"({"timestamp":"2026-11-28T06:00:00.000Z","type":"session_meta","payload":{"id":"thread-codex-1","cwd":"/tmp/SpinelOS","originator":"Codex Desktop"}})" "\n"
+            R"({"timestamp":"2026-11-28T06:00:00.100Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1"}})" "\n"
+            R"({"timestamp":"2026-11-28T06:00:00.200Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions\nignored"}]}})" "\n"
+            R"({"timestamp":"2026-11-28T06:00:00.300Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"排查 AI 灵动岛 Codex 识别"}]}})" "\n";
+        EXPECT(write_text_file(rollout.string(), lines));
+
+        setenv("SPINEL_CODEX_SESSIONS_DIR", (fs::path(home_dir()) / "codex-sessions-test").c_str(), 1);
+        reset_agent_tracker_for_tests();
+
+        long long t0 = static_cast<long long>(std::time(nullptr));
+        std::vector<WindowBindingRef> wins = {
+            {5, "antigravity", "Debugging - SpinelOS", false},
+            {11, "Chatgpt", "ChatGPT", true},
+            {13, "chromium", "ChatGPT Web - Chromium", false},
+        };
+        auto r_run = reconcile_agent_sessions(t0, 300, true, wins);
+        bool codex_running = false;
+        for (const auto &s : r_run) {
+            if (s.id == "codex-thread-codex-1") {
+                codex_running = (s.agent == "Codex" &&
+                                 s.status == AgentSessionStatus::Running &&
+                                 s.title == "排查 AI 灵动岛 Codex 识别" &&
+                                 s.win_id == 11);
+            }
+        }
+        EXPECT(codex_running);
+
+        lines += R"({"timestamp":"2026-11-28T06:00:02.000Z","type":"event_msg","payload":{"type":"exec_approval_request","turn_id":"turn-1"}})" "\n";
+        EXPECT(write_text_file(rollout.string(), lines));
+        auto r_wait = reconcile_agent_sessions(t0 + 1, 300, true, wins);
+        bool codex_waiting = false;
+        for (const auto &s : r_wait) {
+            if (s.id == "codex-thread-codex-1" && s.status == AgentSessionStatus::WaitingUser) {
+                codex_waiting = true;
+            }
+        }
+        EXPECT(codex_waiting);
+
+        lines += R"({"timestamp":"2026-11-28T06:00:05.000Z","type":"event_msg","payload":{"type":"task_complete","last_agent_message":"已修复识别逻辑并补充测试"}})" "\n";
+        EXPECT(write_text_file(rollout.string(), lines));
+        auto r_done = reconcile_agent_sessions(t0 + 2, 300, true, wins);
+        bool codex_done = false;
+        for (const auto &s : r_done) {
+            if (s.id == "codex-thread-codex-1") {
+                codex_done = (s.status == AgentSessionStatus::Done &&
+                              s.summary == "已修复识别逻辑并补充测试");
+            }
+        }
+        EXPECT(codex_done);
+
+        unsetenv("SPINEL_CODEX_SESSIONS_DIR");
+        reset_agent_tracker_for_tests();
+    }
+
     // 5. Mocked desktop context + AF_UNIX agent_bus socket + interactive approval gate
     DesktopContextHooks mock_ctx;
     mock_ctx.list_windows = []() -> std::vector<WindowBindingRef> {
@@ -409,16 +478,50 @@ void test_ai_os_stage1_atomics() {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     EXPECT(!pending_id.empty());
+    // Unprivileged agent or spoofed client=ui without admin_token must be denied
+    std::string self_approve_resp;
+    EXPECT(call_agent_bus_socket(
+        bound_sock,
+        "{\"id\":\"r0\",\"client\":\"codex\",\"method\":\"approval.resolve\",\"params\":{\"id\":\"" +
+            pending_id + "\",\"decision\":\"allow\"}}",
+        self_approve_resp, 2000));
+    EXPECT(self_approve_resp.find("\"ok\":false") != std::string::npos);
+    EXPECT(self_approve_resp.find("\"decision\":\"deny\"") != std::string::npos);
+
+    std::string spoof_ui_resp;
+    EXPECT(call_agent_bus_socket(
+        bound_sock,
+        "{\"id\":\"r0b\",\"client\":\"ui\",\"method\":\"approval.resolve\",\"params\":{\"id\":\"" +
+            pending_id + "\",\"decision\":\"allow\",\"admin_token\":\"wrong-token\"}}",
+        spoof_ui_resp, 2000));
+    EXPECT(spoof_ui_resp.find("\"ok\":false") != std::string::npos);
+    EXPECT(!list_pending_approvals().empty());
+
+    std::string admin_tok = read_agent_bus_admin_token();
+    EXPECT(!admin_tok.empty());
     std::string resolve_resp;
     EXPECT(call_agent_bus_socket(
         bound_sock,
         "{\"id\":\"r1\",\"client\":\"ui\",\"method\":\"approval.resolve\",\"params\":{\"id\":\"" +
-            pending_id + "\",\"decision\":\"allow\"}}",
+            pending_id + "\",\"decision\":\"allow\",\"admin_token\":\"" + admin_tok + "\"}}",
         resolve_resp, 2000));
     EXPECT(resolve_resp.find("\"resolved\":true") != std::string::npos);
     requester.join();
     EXPECT(focus_resp.find("\"focused\":true") != std::string::npos);
     EXPECT(focused_ws == 2 && focused_wid == 77);
+
+    // Async approvals must be removed on resolve and capped against unbounded growth
+    ApprovalRequestInfo async_apr = create_pending_approval("codex", "action.service_control", "async test", "{}");
+    EXPECT(!async_apr.id.empty());
+    EXPECT(list_pending_approvals().size() == 1);
+    EXPECT(resolve_pending_approval(async_apr.id, "deny"));
+    EXPECT(list_pending_approvals().empty());
+    EXPECT(!resolve_pending_approval(async_apr.id, "allow"));
+    for (int k = 0; k < 140; ++k) {
+        create_pending_approval("codex", "action.service_control", "flood", "{}");
+    }
+    EXPECT(list_pending_approvals().size() <= 128);
+    cancel_all_pending_approvals();
 
     auto audits = tail_agent_audit(20);
     EXPECT(!audits.empty());

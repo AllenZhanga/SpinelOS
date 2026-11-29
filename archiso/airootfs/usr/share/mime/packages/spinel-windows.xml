@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-bat">
+    <comment>Windows batch script</comment>
+    <comment xml:lang="zh_CN">Windows 批处理脚本</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.bat" weight="80"/>
+    <glob pattern="*.cmd" weight="80"/>
+  </mime-type>
+  <mime-type type="application/x-msi">
+    <comment>Windows installer package</comment>
+    <comment xml:lang="zh_CN">Windows 安装包</comment>
+    <glob pattern="*.msi" weight="80"/>
+  </mime-type>
+  <mime-type type="application/x-ms-shortcut">
+    <comment>Windows shortcut</comment>
+    <comment xml:lang="zh_CN">Windows 快捷方式</comment>
+    <glob pattern="*.lnk" weight="80"/>
+  </mime-type>
+</mime-info>

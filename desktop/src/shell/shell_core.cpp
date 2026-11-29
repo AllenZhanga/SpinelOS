@@ -1,10 +1,12 @@
 #include "shell_internal.hpp"
 #include "shell/agent_island.hpp"
 #include "shell/sni_tray.hpp"
+#include "shell/xembed_tray.hpp"
 #include "shell/sandbox_pip.hpp"
 #include "ai/agent_bus.hpp"
 #include "ai/os_atomics.hpp"
 #include "common.hpp"
+#include "window_identity.hpp"
 
 #include <pango/pangocairo.h>
 
@@ -44,6 +46,8 @@ bool contains_ci(const std::string &hay, const std::string &needle) {
 
 std::string match_app_kind(const std::string &s) {
     std::string l = to_lower_copy(s);
+    // Proton's WM_CLASS describes the compatibility host, not the Steam client.
+    if (spinel::window_identity::is_proton_app_id(l)) return "app";
     if (l.find("steam") != std::string::npos) return "steam";
     if (l.find("gamescope") != std::string::npos || l.find("gravitymark") != std::string::npos ||
         l.find("glmark2") != std::string::npos) return "gamepad";
@@ -69,6 +73,9 @@ std::string find_app_icon_path(const std::vector<DesktopAppInfo> &apps,
     for (const auto &k : keys) {
         std::string lk = to_lower_copy(trim_copy(k));
         if (lk.empty()) continue;
+        if (spinel::window_identity::is_generic_proton_app_id(lk)) continue;
+        if (const auto *app = find_desktop_app_for_window(apps, k, k); app && !app->icon_path.empty())
+            return app->icon_path;
         for (const auto &a : apps) {
             if (a.icon_path.empty()) continue;
             if (to_lower_copy(a.id) == lk || to_lower_copy(a.icon_name) == lk || to_lower_copy(a.name) == lk) {
@@ -79,6 +86,7 @@ std::string find_app_icon_path(const std::vector<DesktopAppInfo> &apps,
     for (const auto &k : keys) {
         std::string lk = to_lower_copy(trim_copy(k));
         if (lk.size() < 2) continue;
+        if (spinel::window_identity::is_proton_app_id(lk)) continue;
         for (const auto &a : apps) {
             if (a.icon_path.empty()) continue;
             std::string lid = to_lower_copy(a.id);
@@ -774,12 +782,14 @@ void trigger_cmd(AppState *state, const std::string &cmd) {
     if (cmd.rfind("dock:exec:", 0) == 0) {
         std::string bin = cmd.substr(10);
         if (!bin.empty() && has_executable(bin)) {
-            spawn_argv_detached({bin});
+            native_shell_notify_launching(state, cmd);
+            spawn_argv_logged({bin}, "App:" + bin);
         } else if (!bin.empty()) {
             notify_app_launch_failure(bin, "找不到可执行文件。应用可能已移动或卸载。");
         }
         return;
     }
+    native_shell_notify_launching(state, cmd);
     handle_shell_command(state, cmd);
 }
 
@@ -1090,6 +1100,13 @@ GtkWidget *make_glyph_icon_btn(AppState *state, BarGlyph kind, const char *toolt
 void sync_bar_ime_ui(NativeShellState *ns) {
     if (!ns || !ns->bar_ime_lbl) return;
     ImeStatusSnapshot st = query_ime_status();
+    if (ns->bar_ime_btn) {
+        const std::string language = !st.running ? "输入法未启动" :
+            (st.active_zh ? (st.traditional ? "中文输入 · 繁体" : "中文输入 · 简体") : "英文输入");
+        const std::string tip = language + (st.shift_switch ? "（点击菜单 · 右键或 Shift / Ctrl+Space 切换）" :
+            "（点击菜单 · 右键或 Ctrl+Space 切换）");
+        gtk_widget_set_tooltip_text(ns->bar_ime_btn, tip.c_str());
+    }
     const char *txt = st.active_zh ? (st.traditional ? "繁" : "中") : "EN";
     const char *cur_txt = gtk_label_get_text(GTK_LABEL(ns->bar_ime_lbl));
     if (g_strcmp0(cur_txt, txt) == 0 &&
@@ -1100,11 +1117,6 @@ void sync_bar_ime_ui(NativeShellState *ns) {
     if (ns->bar_ime_btn) {
         if (st.active_zh) gtk_widget_add_css_class(ns->bar_ime_btn, "zh");
         else gtk_widget_remove_css_class(ns->bar_ime_btn, "zh");
-        gtk_widget_set_tooltip_text(
-            ns->bar_ime_btn,
-            st.active_zh ? (st.traditional ? "中文输入 · 繁体（点击菜单 · 右键或 Shift / Ctrl+Space 切英文）"
-                                           : "中文输入 · 简体（点击菜单 · 右键或 Shift / Ctrl+Space 切英文）")
-                         : "英文输入（点击菜单 · 右键或 Shift / Ctrl+Space 切中文）");
     }
 }
 
@@ -1137,6 +1149,9 @@ void init_native_shell(GtkApplication *app, AppState *state) {
         shell_internal::build_osd_window(app, ns);
         init_sandbox_pip(ns);
         init_sni_tray(+[](void *d) {
+            shell_internal::sync_top_bar_tray(static_cast<NativeShellState *>(d));
+        }, ns);
+        init_xembed_tray(+[](void *d) {
             shell_internal::sync_top_bar_tray(static_cast<NativeShellState *>(d));
         }, ns);
 
@@ -1254,6 +1269,7 @@ void shutdown_native_shell(AppState *state) {
     shutdown_sandbox_pip(ns);
     shell_internal::shutdown_agent_island(ns);
     spinel::ai::stop_agent_bus_server();
+    shutdown_xembed_tray();
     shutdown_sni_tray();
     shell_internal::close_startup_splash(ns);
     if (ns->ime_sync_timer) {
@@ -1263,6 +1279,10 @@ void shutdown_native_shell(AppState *state) {
     if (ns->osd_timer) g_source_remove(ns->osd_timer);
     if (ns->clock_timer_id) g_source_remove(ns->clock_timer_id);
     if (ns->dock_anim_timer) g_source_remove(ns->dock_anim_timer);
+    if (ns->launch_cleanup_timer) {
+        g_source_remove(ns->launch_cleanup_timer);
+        ns->launch_cleanup_timer = 0;
+    }
     if (ns->monitor_model) {
         if (ns->monitor_sig_id) g_signal_handler_disconnect(ns->monitor_model, ns->monitor_sig_id);
         g_object_unref(ns->monitor_model);

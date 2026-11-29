@@ -376,6 +376,10 @@
         </button>
 
         <div class="settings-nav-group">个性化与游戏</div>
+        <button type="button" class="settings-nav-item" role="tab" aria-selected="false" aria-controls="tab-default-apps" data-cmd="settings:tab:default-apps">
+          <span class="settings-nav-ico ico-blue"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="12" height="12" rx="2"/><path d="M2 6h12M6 6v8"/></svg></span>
+          <span>默认应用</span>
+        </button>
         <button type="button" class="settings-nav-item" role="tab" aria-selected="false" aria-controls="tab-appearance" data-cmd="settings:tab:appearance">
           <span class="settings-nav-ico ico-pink"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="6.2" cy="6.4" r="1" fill="currentColor" stroke="none"/><circle cx="9.8" cy="6.4" r="1" fill="currentColor" stroke="none"/><circle cx="8" cy="9.8" r="1" fill="currentColor" stroke="none"/></svg></span>
           <span>外观与输入法</span>
@@ -386,6 +390,10 @@
         </button>
 
         <div class="settings-nav-group">安全与维护</div>
+        <button type="button" class="settings-nav-item" role="tab" aria-selected="false" aria-controls="tab-background" data-cmd="settings:tab:background">
+          <span class="settings-nav-ico ico-slate"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="2" y="2" width="12" height="12" rx="3"/><path d="M5 5v6l5-3z"/></svg></span>
+          <span>后台与启动项</span>
+        </button>
         <button type="button" class="settings-nav-item" role="tab" aria-selected="false" aria-controls="tab-updates" data-cmd="settings:tab:updates">
           <span class="settings-nav-ico ico-blue"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v7.2M5.2 7L8 9.8 10.8 7"/><path d="M3 12.2h10"/></svg></span>
           <span>系统更新</span>
@@ -412,6 +420,38 @@
           <span id="settings-page-sub" class="settings-header-sub">管理网络接口、无线连接与全局代理</span>
         </div>
       </header>
+
+    <div id="tab-background" class="win-body hidden" role="tabpanel">
+      <section class="set-section">
+        <div class="set-head"><div><h3>后台与启动项</h3><p class="muted-hint">运行控制即时生效，自动启动设置用于下次开机或登录，两者互不切换。</p></div>
+          <button type="button" id="background-refresh" class="btn small">刷新状态</button></div>
+        <div class="background-toolbar">
+          <input id="background-search" class="search-input" type="search" placeholder="搜索名称或用途…" aria-label="搜索后台服务与启动项" />
+          <label class="muted-hint"><input id="background-show-core" type="checkbox" /> 显示系统管理的项目</label>
+        </div>
+        <p id="background-feedback" class="muted-hint" role="status" aria-live="polite"></p>
+        <p id="background-warning" class="muted-hint" role="status"></p>
+      </section>
+      <section class="set-section"><div class="set-head"><h3>后台服务</h3><span class="muted-hint">系统服务需要管理员授权</span></div>
+        <div class="background-columns" aria-hidden="true"><span>名称与用途</span><span>内存</span><span>当前运行</span><span>自动启动</span></div>
+        <div id="background-services" class="perf-row-list" role="list"><p class="muted-hint">正在读取服务状态…</p></div>
+      </section>
+      <section class="set-section"><div class="set-head"><h3>登录启动项</h3><span class="muted-hint">仅影响当前账号</span></div>
+        <div class="background-columns" aria-hidden="true"><span>名称与用途</span><span>内存</span><span>当前运行</span><span>登录自启</span></div>
+        <div id="background-autostart" class="perf-row-list" role="list"></div>
+      </section>
+      <p class="muted-hint">网络、桌面、输入法、音频与授权等系统组件受到保护。内存显示服务组占用；未启用内存统计时显示“暂不可用”。</p>
+    </div>
+
+    <div id="tab-default-apps" class="win-body hidden" role="tabpanel">
+      <section class="set-section">
+        <div class="set-head"><h3>默认打开方式</h3>
+          <button type="button" id="btn-default-apps-refresh" class="btn small">刷新应用</button></div>
+        <p class="muted-hint">选择会保存到当前账户，供遵循 Linux 标准的应用使用。系统更新会保留你的选择。列表为空时，可先安装支持对应类型的应用。</p>
+        <p id="default-apps-feedback" class="muted-hint" role="status" aria-live="polite"></p>
+      </section>
+      <div id="default-apps-list"><p class="muted-hint">正在读取默认应用…</p></div>
+    </div>
 
     <div id="tab-wifi" class="win-body" role="tabpanel">
       <section class="set-section">
@@ -1005,6 +1045,21 @@
           </div>
         </div>
         <div class="wallpaper-grid" id="theme-grid"></div>
+        <h4>桌面壁纸</h4>
+        <div class="wallpaper-grid" id="builtin-wallpaper-grid">
+          <button type="button" class="wp-card" data-wallpaper="mist" data-cmd="wallpaper:builtin:mist" aria-pressed="false">
+            <img class="wp-swatch wallpaper-image" src="wallpapers/mist.png" alt="雾蓝山湖壁纸预览" loading="lazy" />
+            <span class="theme-card-meta"><strong>雾蓝山湖</strong></span>
+          </button>
+          <button type="button" class="wp-card" data-wallpaper="dunes" data-cmd="wallpaper:builtin:dunes" aria-pressed="false">
+            <img class="wp-swatch wallpaper-image" src="wallpapers/dunes.png" alt="晨光沙丘壁纸预览" loading="lazy" />
+            <span class="theme-card-meta"><strong>晨光沙丘</strong></span>
+          </button>
+          <button type="button" class="wp-card" data-wallpaper="prism" data-cmd="wallpaper:builtin:prism" aria-pressed="false">
+            <img class="wp-swatch wallpaper-image" src="wallpapers/prism.png" alt="流光玻璃壁纸预览" loading="lazy" />
+            <span class="theme-card-meta"><strong>流光玻璃</strong></span>
+          </button>
+        </div>
         <div class="perf-row-list">
           <div class="perf-row">
             <div class="perf-row-info">
@@ -1032,33 +1087,49 @@
 
       <section class="set-section">
         <div class="set-head">
-          <div>
-            <div class="bt-head-left">
-              <h3>中英文输入法</h3>
-              <span id="ime-status-chip" class="status-chip">检测中</span>
-            </div>
-            <p class="muted-hint">仅保留英文与中文拼音双模式，按 Shift 或 Ctrl + Space 流畅切换；顶部状态栏可快速切换中英与简繁体（Fcitx5）。</p>
-          </div>
-          <div class="footer-actions">
-            <button type="button" class="btn small" data-cmd="ime:restart">重启服务</button>
+          <div class="bt-head-left">
+            <h3>输入法</h3>
+            <span id="ime-status-chip" class="status-chip" role="status">检测中</span>
           </div>
         </div>
-        <div class="set-card">
-          <div class="set-toolbar-split">
-            <div class="footer-actions wrap">
-              <div class="pill-group">
-                <button type="button" class="pill-btn" id="btn-ime-en" data-cmd="ime:mode:en">英文输入 (EN)</button>
-                <button type="button" class="pill-btn active" id="btn-ime-zh" data-cmd="ime:mode:zh">中文输入 (中)</button>
-              </div>
-              <div class="pill-group">
-                <button type="button" class="pill-btn active" id="btn-ime-simp" data-cmd="ime:trad:simp">简体中文</button>
-                <button type="button" class="pill-btn" id="btn-ime-trad" data-cmd="ime:trad:trad">繁体中文</button>
-              </div>
+        <div class="perf-row-list">
+          <div class="perf-row">
+            <div class="perf-row-info">
+              <strong>中英文切换</strong>
+              <span class="muted-hint" id="ime-mode-desc">按 Shift 或 Ctrl + Space 切换，也可使用顶栏输入法菜单。</span>
             </div>
-            <button type="button" class="btn small" id="btn-ime-ice" data-cmd="ime:install-rime-ice">安装雾凇词库</button>
           </div>
-          <div id="ime-feedback" class="feedback-banner hidden" role="status"></div>
+          <div class="perf-row">
+            <div class="perf-row-info"><strong>简体拼音词库</strong><span class="muted-hint" id="ime-dict-status">检测中</span></div>
+          </div>
+          <div class="perf-row">
+            <div class="perf-row-info"><label for="ime-page-size"><strong>每页候选词</strong></label></div>
+            <select id="ime-page-size" class="spinel-select set-select-sm">
+              <option value="3">3 个</option>
+              <option value="4">4 个</option>
+              <option value="5">5 个</option>
+              <option value="6">6 个</option>
+              <option value="7" selected>7 个</option>
+              <option value="8">8 个</option>
+              <option value="9">9 个</option>
+            </select>
+          </div>
+          <div class="perf-row">
+            <div class="perf-row-info"><strong>轻按 Shift 切换中英文</strong><span class="muted-hint">关闭后仍可用 Ctrl + Space 切换</span></div>
+            <button type="button" class="sp-switch is-on" role="switch" aria-checked="true" id="ime-shift-switch" aria-label="轻按 Shift 切换中英文"><span class="sp-switch-thumb"></span></button>
+          </div>
+          <div class="perf-row">
+            <div class="perf-row-info"><label for="ime-test-input"><strong>输入试写</strong></label></div>
+            <input id="ime-test-input" type="text" class="search-input" placeholder="试试输入 shurufa" autocomplete="off" spellcheck="false" />
+          </div>
         </div>
+        <details class="ime-maintenance" id="ime-maintenance">
+          <summary>输入法维护</summary>
+          <div class="footer-actions wrap">
+            <button type="button" class="btn small" data-cmd="ime:restart">重新启动输入法</button>
+          </div>
+        </details>
+        <div id="ime-feedback" class="feedback-banner hidden" role="status"></div>
       </section>
 
       <section class="set-section">
@@ -1070,7 +1141,7 @@
             <img src="spinel-logo.png" alt="Spinel OS Logo" class="set-about-logo" />
             <div>
               <div class="set-about-name">Spinel OS</div>
-              <div class="muted-hint">Wayland · labwc · GTK4 Native Shell · WebKitGTK6</div>
+              <div class="muted-hint">SpinelOS 桌面系统</div>
             </div>
           </div>
           <div class="set-kv-list">
@@ -1078,15 +1149,6 @@
             <div class="set-kv-row"><span class="muted-hint">运行模式</span><strong id="about-mode">--</strong></div>
             <div class="set-kv-row"><span class="muted-hint">图形设备</span><strong id="about-gpu">--</strong></div>
             <div class="set-kv-row"><span class="muted-hint">Linux 内核</span><strong id="about-kernel">--</strong></div>
-          </div>
-          <div class="footer-actions wrap">
-            <button type="button" class="btn small primary" data-cmd="settings:tab:updates">系统更新</button>
-            <button type="button" class="btn small" data-cmd="welcome:open">首次开机向导</button>
-            <button type="button" class="btn small" data-cmd="monitor:open:logs">打开系统监视器</button>
-            <button type="button" class="btn small" data-cmd="doctor:open">Spinel Doctor 体检</button>
-            <button type="button" class="btn small" data-cmd="installer:open">磁盘安装 / 重装工具</button>
-            <button type="button" class="btn small" data-cmd="power:reboot">重启系统</button>
-            <button type="button" class="btn small danger" data-cmd="power:shutdown">关机</button>
           </div>
         </div>
       </section>
@@ -1956,6 +2018,8 @@
   <script defer src="js/bridge.js"></script>
   <script defer src="js/games_store.js"></script>
   <script defer src="js/settings_core.js"></script>
+  <script defer src="js/settings_default_apps.js"></script>
+  <script defer src="js/settings_background.js"></script>
   <script defer src="js/settings_network_devices.js"></script>
   <script defer src="js/settings_security_ops.js"></script>
   <script defer src="js/settings_monitor_doctor.js"></script>

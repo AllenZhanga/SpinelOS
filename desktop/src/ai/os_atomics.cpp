@@ -31,6 +31,7 @@ DesktopContextHooks g_hooks;
 struct PendingApprovalSlot {
     ApprovalRequestInfo info;
     bool resolved = false;
+    bool has_waiter = false;
     std::condition_variable cv;
 };
 
@@ -38,6 +39,63 @@ std::mutex g_approval_mu;
 std::map<std::string, std::shared_ptr<PendingApprovalSlot>> g_approvals;
 std::atomic<unsigned long long> g_approval_seq{0};
 std::function<void()> g_approval_cb;
+
+constexpr long long kPendingApprovalTtlSec = 1800;
+constexpr size_t kMaxPendingApprovals = 128;
+
+void prune_approvals_locked(long long now_sec) {
+    for (auto it = g_approvals.begin(); it != g_approvals.end();) {
+        const auto &slot = it->second;
+        bool expired_pending = (!slot->resolved && !slot->has_waiter &&
+                                slot->info.created_at > 0 &&
+                                (now_sec - slot->info.created_at) > kPendingApprovalTtlSec);
+        bool stale_resolved = (slot->resolved && !slot->has_waiter);
+        if (expired_pending || stale_resolved) {
+            it = g_approvals.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    while (g_approvals.size() > kMaxPendingApprovals) {
+        auto victim = g_approvals.end();
+        for (auto it = g_approvals.begin(); it != g_approvals.end(); ++it) {
+            if (!it->second->has_waiter &&
+                (victim == g_approvals.end() || it->second->info.created_at < victim->second->info.created_at)) {
+                victim = it;
+            }
+        }
+        if (victim == g_approvals.end()) break;
+        g_approvals.erase(victim);
+    }
+}
+
+void notify_approval_cb();
+
+ApprovalRequestInfo create_pending_approval_internal(const std::string &client_id,
+                                                     const std::string &capability,
+                                                     const std::string &summary,
+                                                     const std::string &detail,
+                                                     bool has_waiter) {
+    auto slot = std::make_shared<PendingApprovalSlot>();
+    long long now = static_cast<long long>(std::time(nullptr));
+    unsigned long long seq = g_approval_seq.fetch_add(1) + 1;
+    slot->info.id = "apr_" + std::to_string(now) + "_" + std::to_string(::getpid()) + "_" + std::to_string(seq);
+    slot->info.client_id = client_id.empty() ? "agent" : client_id;
+    slot->info.capability = capability;
+    slot->info.summary = summary;
+    slot->info.detail = detail;
+    slot->info.state = "pending";
+    slot->info.created_at = now;
+    slot->has_waiter = has_waiter;
+
+    {
+        std::lock_guard<std::mutex> lock(g_approval_mu);
+        prune_approvals_locked(now);
+        g_approvals[slot->info.id] = slot;
+    }
+    notify_approval_cb();
+    return slot->info;
+}
 
 bool is_allowed_service_name(const std::string &svc) {
     return svc == "ollama" || svc == "vllm" || svc == "docker" || svc == "cups";
@@ -504,23 +562,7 @@ ApprovalRequestInfo create_pending_approval(const std::string &client_id,
                                             const std::string &capability,
                                             const std::string &summary,
                                             const std::string &detail) {
-    auto slot = std::make_shared<PendingApprovalSlot>();
-    long long now = static_cast<long long>(std::time(nullptr));
-    unsigned long long seq = g_approval_seq.fetch_add(1) + 1;
-    slot->info.id = "apr_" + std::to_string(now) + "_" + std::to_string(::getpid()) + "_" + std::to_string(seq);
-    slot->info.client_id = client_id.empty() ? "agent" : client_id;
-    slot->info.capability = capability;
-    slot->info.summary = summary;
-    slot->info.detail = detail;
-    slot->info.state = "pending";
-    slot->info.created_at = now;
-
-    {
-        std::lock_guard<std::mutex> lock(g_approval_mu);
-        g_approvals[slot->info.id] = slot;
-    }
-    notify_approval_cb();
-    return slot->info;
+    return create_pending_approval_internal(client_id, capability, summary, detail, false);
 }
 
 ApprovalRequestInfo request_approval_blocking(const std::string &client_id,
@@ -528,7 +570,7 @@ ApprovalRequestInfo request_approval_blocking(const std::string &client_id,
                                               const std::string &summary,
                                               const std::string &detail,
                                               int timeout_ms) {
-    ApprovalRequestInfo initial = create_pending_approval(client_id, capability, summary, detail);
+    ApprovalRequestInfo initial = create_pending_approval_internal(client_id, capability, summary, detail, true);
     std::shared_ptr<PendingApprovalSlot> slot;
     {
         std::lock_guard<std::mutex> lock(g_approval_mu);
@@ -568,6 +610,9 @@ bool resolve_pending_approval(const std::string &approval_id, const std::string 
         slot->info.state = d;
         slot->resolved = true;
         slot->cv.notify_all();
+        if (!slot->has_waiter) {
+            g_approvals.erase(it);
+        }
     }
     notify_approval_cb();
     return true;
@@ -575,6 +620,7 @@ bool resolve_pending_approval(const std::string &approval_id, const std::string 
 
 std::vector<ApprovalRequestInfo> list_pending_approvals() {
     std::lock_guard<std::mutex> lock(g_approval_mu);
+    prune_approvals_locked(static_cast<long long>(std::time(nullptr)));
     std::vector<ApprovalRequestInfo> out;
     for (const auto &kv : g_approvals) {
         if (!kv.second->resolved && kv.second->info.state == "pending") {

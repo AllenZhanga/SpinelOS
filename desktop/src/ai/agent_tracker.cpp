@@ -31,6 +31,7 @@ namespace {
 
 std::mutex g_tracker_mu;
 std::map<std::string, AgentSessionInfo> g_sessions;
+std::map<std::string, long long> g_codex_seen_done_mtime;
 AgentTransitionFn g_transition_cb;
 
 std::string to_lower_ascii(std::string s) {
@@ -88,7 +89,11 @@ bool parse_session_json(const std::string &raw, AgentSessionInfo &out) {
     return true;
 }
 
-std::vector<AgentSessionInfo> scan_proc_agents_unlocked(long long now_sec) {
+std::vector<AgentSessionInfo> scan_proc_agents_unlocked(long long now_sec,
+                                                      pid_t *codex_desktop_pid_out = nullptr,
+                                                      bool *any_codex_proc_out = nullptr) {
+    if (codex_desktop_pid_out) *codex_desktop_pid_out = 0;
+    if (any_codex_proc_out) *any_codex_proc_out = false;
     std::vector<AgentSessionInfo> discovered;
     std::error_code ec;
     if (!fs::is_directory("/proc", ec)) return discovered;
@@ -128,6 +133,8 @@ std::vector<AgentSessionInfo> scan_proc_agents_unlocked(long long now_sec) {
         if (!exe_ec && !exe.empty()) {
             fs::path app_asar = exe.parent_path() / "resources" / "app.asar";
             if (fs::exists(app_asar, exe_ec)) return true;
+            fs::path sibling_asar = exe.parent_path() / "app.asar";
+            if (fs::exists(sibling_asar, exe_ec)) return true;
         }
         return false;
     };
@@ -145,8 +152,23 @@ std::vector<AgentSessionInfo> scan_proc_agents_unlocked(long long now_sec) {
         if (::stat(entry.path().c_str(), &st) != 0 || st.st_uid != my_uid) continue;
 
         std::string cmdline = read_proc_cmdline(entry.path());
+        std::string low_cmd = to_lower_ascii(cmdline);
+        if (low_cmd.find("app-server") != std::string::npos &&
+            low_cmd.find("codex") != std::string::npos) {
+            if (codex_desktop_pid_out && *codex_desktop_pid_out == 0) *codex_desktop_pid_out = pid;
+            if (any_codex_proc_out) *any_codex_proc_out = true;
+        } else if (low_cmd.find("/chatgpt/chatgpt") != std::string::npos &&
+                   low_cmd.find("--type=") == std::string::npos) {
+            if (codex_desktop_pid_out && *codex_desktop_pid_out == 0) *codex_desktop_pid_out = pid;
+            if (any_codex_proc_out) *any_codex_proc_out = true;
+        } else if (low_cmd.find("/chatgpt/resources/codex") != std::string::npos) {
+            if (any_codex_proc_out) *any_codex_proc_out = true;
+        }
+
         std::string agent_name;
         if (!match_known_agent_cmdline(cmdline, agent_name)) continue;
+
+        if (agent_name == "Codex" && any_codex_proc_out) *any_codex_proc_out = true;
 
         // An open Electron GUI IDE window (without any CLI/reported agent task) is not an active AI session.
         if (is_electron_gui_binary(entry.path(), cmdline)) continue;
@@ -427,6 +449,260 @@ std::vector<AgentSessionInfo> scan_antigravity_hub_sessions(long long now_sec, b
     return active;
 }
 
+std::string codex_sessions_dir(bool &has_env_override) {
+    if (const char *ov = std::getenv("SPINEL_CODEX_SESSIONS_DIR"); ov && *ov) {
+        has_env_override = true;
+        return ov;
+    }
+    has_env_override = false;
+    return (fs::path(home_dir()) / ".codex/sessions").string();
+}
+
+std::string sanitize_single_line_utf8(const std::string &raw, size_t max_bytes) {
+    std::string collapsed;
+    collapsed.reserve(std::min(raw.size(), max_bytes + 16));
+    bool prev_space = true;
+    for (char ch : raw) {
+        if (ch == '\r' || ch == '\n' || ch == '\t' || ch == ' ') {
+            if (!prev_space) {
+                collapsed.push_back(' ');
+                prev_space = true;
+            }
+        } else {
+            collapsed.push_back(ch);
+            prev_space = false;
+        }
+        if (collapsed.size() >= max_bytes + 8) break;
+    }
+    while (!collapsed.empty() && collapsed.back() == ' ') collapsed.pop_back();
+    if (collapsed.size() <= max_bytes) return collapsed;
+
+    size_t cut = max_bytes > 3 ? max_bytes - 3 : max_bytes;
+    while (cut > 0 && (static_cast<unsigned char>(collapsed[cut]) & 0xC0) == 0x80) {
+        --cut;
+    }
+    collapsed.resize(cut);
+    while (!collapsed.empty() && collapsed.back() == ' ') collapsed.pop_back();
+    if (!collapsed.empty()) collapsed += "...";
+    return collapsed;
+}
+
+bool is_codex_prompt_wrapper(const std::string &text) {
+    std::string trimmed = trim_copy(text);
+    if (trimmed.empty()) return true;
+    if (trimmed.front() == '<') return true;
+    std::string low_prefix = to_lower_ascii(trimmed.substr(0, 32));
+    if (low_prefix.rfind("# agents.md", 0) == 0) return true;
+    return false;
+}
+
+struct CodexRolloutEntry {
+    AgentSessionInfo session;
+    long long file_mtime = 0;
+};
+
+void process_codex_rollout_line(const std::string &line,
+                                std::string &meta_id,
+                                std::string &cwd,
+                                std::string &originator,
+                                std::string &prompt_title,
+                                bool &saw_lifecycle,
+                                AgentSessionStatus &lifecycle_status,
+                                std::string &running_summary,
+                                std::string &done_summary) {
+    if (line.empty()) return;
+    std::string top_type;
+    std::string payload_raw;
+    if (!json_parse_object_str(line, [&](const std::string &k, const std::string &v, const std::string &r) {
+            if (k == "type") top_type = v;
+            else if (k == "payload" && !r.empty() && r.front() == '{') payload_raw = r;
+        })) {
+        return;
+    }
+    if (payload_raw.empty()) return;
+
+    if (top_type == "session_meta") {
+        json_parse_object_str(payload_raw, [&](const std::string &k, const std::string &v, const std::string &) {
+            if (k == "id" && meta_id.empty()) meta_id = trim_copy(v);
+            else if (k == "cwd" && cwd.empty()) cwd = trim_copy(v);
+            else if (k == "originator" && originator.empty()) originator = trim_copy(v);
+        });
+        return;
+    }
+
+    if (top_type == "response_item") {
+        std::string ptype;
+        std::string role;
+        std::string content_raw;
+        json_parse_object_str(payload_raw, [&](const std::string &k, const std::string &v, const std::string &r) {
+            if (k == "type") ptype = v;
+            else if (k == "role") role = v;
+            else if (k == "content" && !r.empty() && r.front() == '[') content_raw = r;
+        });
+        if (ptype == "message" && role == "user" && !content_raw.empty() && prompt_title.empty()) {
+            json_parse_array_str(content_raw, [&](const std::string &elem_raw) {
+                if (!prompt_title.empty()) return;
+                std::string text;
+                json_parse_object_str(elem_raw, [&](const std::string &ck, const std::string &cv, const std::string &) {
+                    if (ck == "text") text = cv;
+                });
+                if (!is_codex_prompt_wrapper(text)) {
+                    prompt_title = sanitize_single_line_utf8(text, 48);
+                }
+            });
+        }
+        return;
+    }
+
+    if (top_type == "event_msg") {
+        std::string ev_type;
+        std::string msg;
+        std::string last_msg;
+        json_parse_object_str(payload_raw, [&](const std::string &k, const std::string &v, const std::string &) {
+            if (k == "type") ev_type = v;
+            else if (k == "message") msg = v;
+            else if (k == "last_agent_message") last_msg = v;
+        });
+        if (ev_type == "user_message" && !is_codex_prompt_wrapper(msg) && prompt_title.empty()) {
+            prompt_title = sanitize_single_line_utf8(msg, 48);
+        } else if (ev_type == "task_started") {
+            saw_lifecycle = true;
+            lifecycle_status = AgentSessionStatus::Running;
+            running_summary = "AI 回合执行中";
+            done_summary.clear();
+        } else if (ev_type == "agent_message" && !trim_copy(msg).empty()) {
+            if (saw_lifecycle && lifecycle_status == AgentSessionStatus::Running) {
+                running_summary = sanitize_single_line_utf8(msg, 72);
+            }
+        } else if (ev_type == "exec_approval_request" ||
+                   ev_type == "apply_patch_approval_request" ||
+                   ev_type == "request_user_input") {
+            saw_lifecycle = true;
+            lifecycle_status = AgentSessionStatus::WaitingUser;
+            running_summary = (ev_type == "request_user_input") ? "等待用户输入" : "等待用户确认操作";
+        } else if (ev_type == "task_complete") {
+            saw_lifecycle = true;
+            lifecycle_status = AgentSessionStatus::Done;
+            done_summary = !trim_copy(last_msg).empty() ? sanitize_single_line_utf8(last_msg, 72) : "回合已完成";
+        } else if (ev_type == "turn_aborted") {
+            saw_lifecycle = true;
+            lifecycle_status = AgentSessionStatus::Done;
+            done_summary = "回合已中止";
+        }
+    }
+}
+
+std::vector<CodexRolloutEntry> scan_codex_rollout_sessions(long long now_sec,
+                                                           long long finished_ttl_sec,
+                                                           pid_t codex_desktop_pid,
+                                                           bool has_live_codex_proc,
+                                                           bool &out_dir_exists) {
+    std::vector<CodexRolloutEntry> entries;
+    bool has_env_override = false;
+    fs::path sdir = codex_sessions_dir(has_env_override);
+    std::error_code ec;
+    out_dir_exists = fs::is_directory(sdir, ec);
+    if (!out_dir_exists) return entries;
+
+    if (!has_env_override && !has_live_codex_proc) {
+        return entries;
+    }
+
+    const long long max_age_sec = std::max<long long>(finished_ttl_sec > 0 ? finished_ttl_sec : 300, 900);
+    std::vector<std::pair<fs::path, long long>> rollout_files;
+    for (const auto &de : fs::recursive_directory_iterator(sdir, fs::directory_options::skip_permission_denied, ec)) {
+        if (!de.is_regular_file(ec)) continue;
+        std::string fname = de.path().filename().string();
+        if (fname.rfind("rollout-", 0) != 0 || de.path().extension() != ".jsonl") continue;
+        struct stat st{};
+        if (::stat(de.path().c_str(), &st) != 0) continue;
+        long long mtime = static_cast<long long>(st.st_mtime);
+        if (now_sec - mtime > max_age_sec) continue;
+        rollout_files.emplace_back(de.path(), mtime);
+    }
+
+    for (const auto &[rpath, mtime] : rollout_files) {
+        std::ifstream ifs(rpath, std::ios::binary | std::ios::ate);
+        if (!ifs.is_open()) continue;
+        std::streamoff fsize = ifs.tellg();
+        if (fsize <= 0) continue;
+
+        std::string meta_id;
+        std::string cwd;
+        std::string originator;
+        std::string prompt_title;
+        bool saw_lifecycle = false;
+        AgentSessionStatus lifecycle_status = AgentSessionStatus::Done;
+        std::string running_summary;
+        std::string done_summary;
+
+        // Read head up to 32 KB for session_meta and initial user prompt.
+        ifs.seekg(0, std::ios::beg);
+        constexpr std::streamoff kHeadCap = 32 * 1024;
+        std::streamoff head_len = std::min(fsize, kHeadCap);
+        std::string head_buf(static_cast<size_t>(head_len), '\0');
+        ifs.read(head_buf.data(), head_len);
+        std::istringstream head_ss(head_buf);
+        std::string line;
+        int head_lines = 0;
+        while (std::getline(head_ss, line)) {
+            // Skip trailing truncated line only if file was larger than head_len and we hit EOF without newline.
+            if (fsize > kHeadCap && head_ss.eof() && !head_buf.empty() && head_buf.back() != '\n') break;
+            process_codex_rollout_line(line, meta_id, cwd, originator, prompt_title,
+                                       saw_lifecycle, lifecycle_status, running_summary, done_summary);
+            if (++head_lines >= 80 && !meta_id.empty() && !prompt_title.empty() && fsize > 512 * 1024) break;
+        }
+
+        // For larger files, scan up to the last 512 KB for accurate current turn lifecycle state.
+        if (fsize > head_len) {
+            constexpr std::streamoff kTailCap = 512 * 1024;
+            std::streamoff tail_start = std::max<std::streamoff>(head_len, fsize - kTailCap);
+            bool skip_first_partial = (tail_start > head_len);
+            if (fsize <= kTailCap) {
+                tail_start = 0;
+                skip_first_partial = false;
+                saw_lifecycle = false;
+                running_summary.clear();
+                done_summary.clear();
+            }
+            ifs.clear();
+            ifs.seekg(tail_start, std::ios::beg);
+            std::string tail_buf(static_cast<size_t>(fsize - tail_start), '\0');
+            ifs.read(tail_buf.data(), fsize - tail_start);
+            std::istringstream tail_ss(tail_buf);
+            if (skip_first_partial) {
+                std::getline(tail_ss, line);
+            }
+            while (std::getline(tail_ss, line)) {
+                process_codex_rollout_line(line, meta_id, cwd, originator, prompt_title,
+                                           saw_lifecycle, lifecycle_status, running_summary, done_summary);
+            }
+        }
+
+        if (meta_id.empty() || !saw_lifecycle) continue;
+
+        CodexRolloutEntry entry;
+        entry.file_mtime = mtime;
+        entry.session.id = sanitize_agent_session_id("codex-" + meta_id);
+        entry.session.agent = "Codex";
+        entry.session.repo_path = cwd;
+        if (!prompt_title.empty()) {
+            entry.session.title = prompt_title;
+        } else if (!cwd.empty()) {
+            entry.session.title = fs::path(cwd).filename().string();
+        } else {
+            entry.session.title = "Codex 对话";
+        }
+        entry.session.pid = codex_desktop_pid;
+        entry.session.status = lifecycle_status;
+        entry.session.summary = (lifecycle_status == AgentSessionStatus::Done) ? done_summary : running_summary;
+        entry.session.source = "codex_rollout";
+        entry.session.updated_at = std::max(now_sec, mtime);
+        entries.push_back(std::move(entry));
+    }
+    return entries;
+}
+
 }  // namespace
 
 const char *agent_status_str(AgentSessionStatus s) {
@@ -513,10 +789,19 @@ bool match_known_agent_cmdline(const std::string &cmdline, std::string &agent_ou
         return false;
     }
 
+    // Exclude ChatGPT / Codex Desktop background daemons & bundled hosts.
+    if (low.find("codex-code-mode-host") != std::string::npos ||
+        low.find("host-daemon.mjs") != std::string::npos ||
+        low.find("/artifact-sessions/") != std::string::npos ||
+        low.find("/.config/codex/") != std::string::npos ||
+        low.find("/chatgpt/resources/codex") != std::string::npos) {
+        return false;
+    }
+
     std::istringstream iss(low);
     std::vector<std::string> tokens;
     std::string tok;
-    while (iss >> tok && tokens.size() < 6) {
+    while (iss >> tok && tokens.size() < 32) {
         tokens.push_back(tok);
     }
     if (tokens.empty()) return false;
@@ -551,6 +836,15 @@ bool match_known_agent_cmdline(const std::string &cmdline, std::string &agent_ou
         std::string hay = (i == 0) ? arg0 : tokens[i];
         for (const auto &rule : kRules) {
             if (hay == rule.needle || hay.find(rule.needle) != std::string::npos) {
+                if (std::string(rule.canonical) == "Codex") {
+                    for (size_t j = i + 1; j < tokens.size(); ++j) {
+                        const std::string &sub = tokens[j];
+                        if (sub == "app-server" || sub == "exec-server" || sub == "mcp-server" ||
+                            sub == "cua_repl" || sub == "node_repl") {
+                            return false;
+                        }
+                    }
+                }
                 agent_out = rule.canonical;
                 return true;
             }
@@ -659,9 +953,15 @@ void bind_sessions_to_windows(std::vector<AgentSessionInfo> &sessions,
         int best_score = 0;
         uint64_t best_id = 0;
         for (const auto &w : windows) {
+            std::string w_app = to_lower_ascii(w.app_id);
             std::string hay = to_lower_ascii(w.app_id + " " + w.title);
             int score = 0;
-            if (!low_agent.empty() && hay.find(low_agent) != std::string::npos) score += 4;
+            if (low_agent == "codex") {
+                if (hay.find("codex") != std::string::npos) score += 4;
+                else if (w_app == "chatgpt") score += 5;
+            } else if (!low_agent.empty() && hay.find(low_agent) != std::string::npos) {
+                score += 4;
+            }
             if (!repo_leaf.empty() && repo_leaf.size() >= 2 && hay.find(repo_leaf) != std::string::npos) score += 3;
             if (score > 0 && w.activated) score += 1;
             if (score > best_score) {
@@ -687,8 +987,16 @@ std::vector<AgentSessionInfo> reconcile_agent_sessions(long long now_sec,
 
     bool hub_queried_ok = false;
     std::vector<AgentSessionInfo> hub_running;
+    std::vector<AgentSessionInfo> procs;
+    std::vector<CodexRolloutEntry> codex_rollouts;
+    bool codex_dir_exists = false;
+    bool has_live_codex_proc = false;
     if (include_proc_scan) {
         hub_running = scan_antigravity_hub_sessions(now_sec, hub_queried_ok);
+        pid_t codex_desktop_pid = 0;
+        procs = scan_proc_agents_unlocked(now_sec, &codex_desktop_pid, &has_live_codex_proc);
+        codex_rollouts = scan_codex_rollout_sessions(
+            now_sec, finished_ttl_sec, codex_desktop_pid, has_live_codex_proc, codex_dir_exists);
     }
 
     {
@@ -742,7 +1050,7 @@ std::vector<AgentSessionInfo> reconcile_agent_sessions(long long now_sec,
                 s.status = AgentSessionStatus::Done;
                 if (s.summary.empty()) s.summary = "会话进程已退出";
                 s.updated_at = std::max(now_sec, s.updated_at + 1);
-                if (s.source != "antigravity_hub") {
+                if (s.source != "antigravity_hub" && s.source != "codex_rollout") {
                     fs::create_directories(dir, ec);
                     write_text_file((dir / (s.id + ".json")).string(), serialize_agent_session_json(s));
                 }
@@ -781,8 +1089,57 @@ std::vector<AgentSessionInfo> reconcile_agent_sessions(long long now_sec,
                 g_sessions[kv.first] = kv.second;
             }
 
-            // 2. CLI Agent /proc probe (Codex, Claude, GeminiCLI, OpenCode, Aider, DeepSeekHarness).
-            auto procs = scan_proc_agents_unlocked(now_sec);
+            // 2. Codex Desktop / CLI rollout sessions (~/.codex/sessions/**/rollout-*.jsonl).
+            std::map<std::string, CodexRolloutEntry> codex_map;
+            for (const auto &ce : codex_rollouts) {
+                codex_map[ce.session.id] = ce;
+            }
+            for (auto &kv : g_sessions) {
+                if (kv.second.source == "codex_rollout" &&
+                    (kv.second.status == AgentSessionStatus::Running ||
+                     kv.second.status == AgentSessionStatus::WaitingUser)) {
+                    auto cm = codex_map.find(kv.first);
+                    if (cm == codex_map.end() && codex_dir_exists) {
+                        AgentSessionStatus prev = kv.second.status;
+                        kv.second.status = AgentSessionStatus::Done;
+                        kv.second.summary = has_live_codex_proc ? "回合已完成" : "Codex 已退出";
+                        kv.second.updated_at = std::max(now_sec, kv.second.updated_at + 1);
+                        transitions.push_back({kv.first, true, prev, kv.second.status, kv.second});
+                    }
+                }
+            }
+            for (const auto &kv : codex_map) {
+                const auto &cs = kv.second.session;
+                const long long file_mtime = kv.second.file_mtime;
+                auto it = g_sessions.find(kv.first);
+                if (cs.status == AgentSessionStatus::Done) {
+                    if (it != g_sessions.end()) {
+                        if (it->second.status != AgentSessionStatus::Done) {
+                            AgentSessionStatus prev = it->second.status;
+                            it->second = cs;
+                            it->second.updated_at = std::max(now_sec, it->second.updated_at + 1);
+                            g_codex_seen_done_mtime[kv.first] = file_mtime;
+                            transitions.push_back({kv.first, true, prev, it->second.status, it->second});
+                        }
+                    } else if (now_sec - file_mtime >= 0 && now_sec - file_mtime <= 8) {
+                        auto seen_it = g_codex_seen_done_mtime.find(kv.first);
+                        if (seen_it == g_codex_seen_done_mtime.end() || seen_it->second < file_mtime) {
+                            g_codex_seen_done_mtime[kv.first] = file_mtime;
+                            g_sessions[kv.first] = cs;
+                            transitions.push_back({kv.first, false, cs.status, cs.status, cs});
+                        }
+                    }
+                    continue;
+                }
+                if (it == g_sessions.end()) {
+                    transitions.push_back({kv.first, false, cs.status, cs.status, cs});
+                } else if (it->second.status != cs.status) {
+                    transitions.push_back({kv.first, true, it->second.status, cs.status, cs});
+                }
+                g_sessions[kv.first] = cs;
+            }
+
+            // 3. CLI Agent /proc probe (Codex CLI, Claude, GeminiCLI, OpenCode, Aider, DeepSeekHarness).
             for (auto &p : procs) {
                 // Skip /proc entry if a drop-in/ctl session already owns this PID.
                 bool owned = false;
@@ -827,6 +1184,7 @@ std::vector<AgentSessionInfo> reconcile_agent_sessions(long long now_sec,
 void reset_agent_tracker_for_tests() {
     std::lock_guard<std::mutex> lock(g_tracker_mu);
     g_sessions.clear();
+    g_codex_seen_done_mtime.clear();
     g_transition_cb = nullptr;
 }
 

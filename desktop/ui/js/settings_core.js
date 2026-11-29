@@ -17,8 +17,10 @@
       audio: { title: "声音与电源", sub: "调节主音量、麦克风增益、性能档位与锁屏" },
       shortcuts: { title: "键盘与快捷键", sub: "自定义全局组合键并查看内置桌面快捷键" },
       perf: { title: "游戏性能", sub: "配置 MangoHud、帧率上限、FSR 与 GameMode" },
+      "default-apps": { title: "默认应用", sub: "选择网页链接和常见文件类型的打开应用" },
       appearance: { title: "外观与输入法", sub: "主题风格、桌面壁纸、Dock 栏与中文输入法" },
       updates: { title: "系统更新", sub: "Spinel OS 在线/离线升级与软件包镜像维护" },
+      background: { title: "后台与启动项", sub: "分别管理当前运行、开机与登录自动启动，查看用途和内存占用" },
       perms: { title: "权限与安全", sub: "AI Agent 能力边界、平行沙箱与系统授权保护" },
       snapshots: { title: "系统快照", sub: "通过 Btrfs Snapper 创建与回滚系统还原点" }
     };
@@ -29,6 +31,7 @@
       sendCommand("settings:audio-test-speaker:stop");
     }
     currentSettingsTab = target;
+    UI.hooks.backgroundTabChanged?.(target === "background");
     tabs.forEach((t) => {
       const body = document.getElementById(`tab-${t}`);
       if (body) {
@@ -48,6 +51,8 @@
     });
 
     const tabRefreshCmds = {
+      "default-apps": ["settings:default-apps-get"],
+      background: ["settings:background-get"],
       wifi: ["settings:wifi-list"],
       bt: ["settings:bt-status"],
       relay: ["relay:state-get"],
@@ -321,26 +326,38 @@
     if (!data) return;
     const chip = document.getElementById("ime-status-chip");
     if (chip) {
-      if (!data.installed) chip.textContent = "未安装（需 --full 更新）";
-      else {
-        const modeText = data.active_zh ? (data.traditional ? "中文 · 繁体" : "中文 · 简体") : "英文";
-        const dictText = data.rime_ice ? "雾凇词库" : "内置拼音";
-        chip.textContent = (data.running ? "运行中 · " : "未启动 · ") + `${modeText} (${dictText})`;
-      }
+      chip.textContent = !data.installed ? "未安装" : (data.running ? "Spinel 输入法" : "未启动");
       chip.classList.toggle("ok", Boolean(data.installed && data.running));
       chip.classList.toggle("warn", !data.installed || !data.running);
     }
-    document.getElementById("btn-ime-en")?.classList.toggle("active", !data.active_zh);
-    document.getElementById("btn-ime-zh")?.classList.toggle("active", Boolean(data.active_zh));
-    document.getElementById("btn-ime-simp")?.classList.toggle("active", !data.traditional);
-    document.getElementById("btn-ime-trad")?.classList.toggle("active", Boolean(data.traditional));
-
-    const iceBtn = document.getElementById("btn-ime-ice");
-    if (iceBtn) {
-      iceBtn.textContent = data.rime_ice ? "更新雾凇词库" : "安装雾凇词库（增强联想）";
-      iceBtn.classList.toggle("primary", !data.rime_ice);
+    const mode = document.getElementById("ime-mode-desc");
+    if (mode) {
+      const current = data.running ? `当前为${data.active_zh ? "中文" : "英文"}输入。` : "";
+      mode.textContent = `${current}按${data.shift_switch === false ? " Ctrl + Space" : " Shift 或 Ctrl + Space"}切换，也可使用顶栏输入法菜单。`;
+    }
+    const dictionary = document.getElementById("ime-dict-status");
+    if (dictionary) dictionary.textContent = `Spinel 词库 · ${Number(data.dictionary_entries || 0).toLocaleString()} 条`;
+    const pageSize = document.getElementById("ime-page-size");
+    if (pageSize) {
+      pageSize.value = String(data.page_size || 7);
+      pageSize.disabled = !data.installed || !data.running;
+    }
+    const shiftSwitch = document.getElementById("ime-shift-switch");
+    if (shiftSwitch) {
+      const enabled = data.shift_switch !== false;
+      shiftSwitch.classList.toggle("is-on", enabled);
+      shiftSwitch.setAttribute("aria-checked", String(enabled));
+      shiftSwitch.disabled = !data.installed || !data.running;
     }
   };
+
+  document.getElementById("ime-page-size")?.addEventListener("change", (event) => {
+    sendCommand(buildKvCommand("ime:preferences-set", { page_size: event.target.value }));
+  });
+  document.getElementById("ime-shift-switch")?.addEventListener("click", (event) => {
+    const enabled = event.currentTarget.getAttribute("aria-checked") !== "true";
+    sendCommand(buildKvCommand("ime:preferences-set", { shift_switch: String(enabled) }));
+  });
 
   window.__spinelImeFeedback = (ok, msg) => showFeedback("ime-feedback", msg || "", !ok);
 })();

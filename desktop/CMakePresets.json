@@ -1,0 +1,31 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "release",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/../build/desktop-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "files-only",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/../build/files-only",
+      "cacheVariables": {
+        "BUILD_TESTING": false,
+        "SPINEL_BUILD_SHELL": false,
+        "SPINEL_BUILD_WEBUI": false,
+        "SPINEL_BUILD_FILES": true,
+        "SPINEL_BUILD_TERMINAL": false,
+        "SPINEL_BUILD_SCREENSHOT": false,
+        "SPINEL_BUILD_SANDBOX": false,
+        "SPINEL_BUILD_AGENT_TOOLS": false,
+        "SPINEL_BUILD_PROXY_ROUTE": false,
+        "SPINEL_BUILD_IME": false,
+        "SPINEL_BUILD_APP_LAUNCH": false
+      }
+    }
+  ]
+}

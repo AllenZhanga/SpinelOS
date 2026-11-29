@@ -1,0 +1,616 @@
+#!/usr/bin/env python3
+"""SpinelOS Windows application profiles and shared, Steam-independent Proton."""
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from urllib.parse import urlparse
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+
+ENGINES = {
+    "umu": ("UMU-Proton", "Open-Wine-Components/umu-proton"),
+    "ge": ("GE-Proton", "GloriousEggroll/proton-ge-custom"),
+    "dw": ("DW-Proton", "dawn-winery/dwproton-mirror"),
+    "we": ("WE-Proton", "SHORiN-KiWATA/we-proton"),
+}
+DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "spinelos"
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "spinelos/windows-apps"
+ROOT = DATA / "windows"
+LEGACY = DATA / "wine-prefix"
+SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,127}\Z")
+
+
+def fail(message):
+    raise RuntimeError(message)
+
+
+def atomic_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=".write-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as output:
+            json.dump(value, output, ensure_ascii=False, indent=2)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def atomic_text(path, text):
+    fd, name = tempfile.mkstemp(prefix=".settings-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as output:
+            output.write(text)
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def load_json(path, default=None):
+    if not path.exists():
+        return {} if default is None else default
+    with path.open() as source:
+        raw = source.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024:
+        fail("兼容环境配置过大：" + path.name)
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        fail("兼容环境配置不是有效的对象：" + path.name)
+    return value
+
+
+@contextlib.contextmanager
+def lock(path, shared=False, blocking=True):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as held:
+        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        try:
+            fcntl.flock(held, mode | (0 if blocking else fcntl.LOCK_NB))
+        except BlockingIOError:
+            fail("此应用环境正在运行，请先关闭其中的 Windows 程序再切换兼容引擎。")
+        yield
+
+
+def read_profile(path):
+    try:
+        value = validate_profile(load_json(path))
+    except (RuntimeError, OSError, ValueError, TypeError) as error:
+        fail("无法读取应用配置 " + path.name + "：" + str(error))
+    if value["id"] != path.stem:
+        fail("Windows 应用配置的标识与文件名不一致：" + path.name)
+    return value
+
+
+def profile_warning(path, error):
+    print("Windows 兼容环境：已跳过损坏配置 " + path.name + "：" + str(error), file=sys.stderr)
+
+
+def profiles(target=None):
+    result = []
+    for path in sorted(CONFIG.glob("*.json")):
+        try:
+            result.append(read_profile(path))
+        except (RuntimeError, OSError, ValueError, TypeError) as error:
+            owned = LEGACY if path.stem == "legacy" else ROOT / "apps" / path.stem
+            if target is not None and SAFE_ID.fullmatch(path.stem) and within(target, owned.resolve()):
+                fail("此应用的配置损坏，请先修复 " + path.name + "；已保留原环境，不创建替代环境。")
+            profile_warning(path, error)
+    return result
+
+
+def within(path, parent):
+    return path == parent or parent in path.parents
+
+
+def profile_for(target=""):
+    if not target:
+        if (CONFIG / "legacy.json").exists():
+            return read_profile(CONFIG / "legacy.json")
+        return {"id": "legacy", "name": "原有 Windows 应用", "target": "",
+                "prefix": str(LEGACY), "engine": "umu", "version": ""}
+    executable = Path(target).expanduser().resolve()
+    identity = hashlib.sha256(os.fsencode(executable)).hexdigest()
+    direct = CONFIG / (identity + ".json")
+    if direct.exists():
+        value = read_profile(direct)
+        if value.get("target") != str(executable):
+            fail("Windows 应用配置的文件路径不一致。")
+        return validate_profile(value)
+    # Programs and Wine-generated .lnk shortcuts installed in an application's
+    # prefix inherit the installer's profile, rather than creating another C:.
+    managed = (ROOT / "apps").resolve()
+    if within(executable, managed):
+        relative = executable.relative_to(managed)
+        if relative.parts and re.fullmatch(r"[a-f0-9]{64}", relative.parts[0]):
+            owned = CONFIG / (relative.parts[0] + ".json")
+            if not owned.is_file():
+                fail("此应用的配置缺失，请先恢复 " + owned.name + "；已保留原环境，不创建替代环境。")
+    for value in profiles(executable):
+        if value["id"] != "legacy" and within(executable, Path(value["prefix"]).resolve() / "drive_c"):
+            return validate_profile(value)
+    prefix = LEGACY if within(executable, LEGACY.resolve() / "drive_c") else ROOT / "apps" / identity
+    return {"id": identity, "name": executable.stem, "target": str(executable),
+            "prefix": str(prefix), "engine": "umu", "version": ""}
+
+
+def validate_profile(value):
+    identity = value.get("id", "")
+    if (not all(isinstance(value.get(key, ""), str) for key in ["id", "engine", "prefix", "version", "target", "name"])
+            or not SAFE_ID.fullmatch(identity) or value.get("engine") not in ENGINES):
+        fail("Windows 应用配置无效。")
+    prefix = Path(value.get("prefix", "")).resolve()
+    if prefix != LEGACY.resolve() and prefix != (ROOT / "apps" / identity).resolve():
+        fail("Windows 应用环境不属于 SpinelOS。")
+    if value.get("version") and not SAFE_ID.fullmatch(value["version"]):
+        fail("兼容引擎版本无效。")
+    return value
+
+
+def engine_path(engine, version=""):
+    if engine not in ENGINES:
+        fail("未知的 Windows 兼容引擎。")
+    base = ROOT / "runners" / engine
+    if not version:
+        version = load_json(base / "current.json").get("version", "")
+    if not version:
+        return None, ""
+    if not isinstance(version, str) or not SAFE_ID.fullmatch(version):
+        fail("兼容引擎版本无效。")
+    directory = base / version
+    receipt = load_json(directory / ".spinel-install.json")
+    if (receipt.get("engine") != engine or receipt.get("version") != version or
+            not os.access(directory / "proton", os.X_OK) or not (directory / "toolmanifest.vdf").is_file()):
+        return None, version
+    return directory, version
+
+
+def describe(value):
+    value = validate_profile(dict(value))
+    runner, version = engine_path(value["engine"], value.get("version", ""))
+    value["version"] = version
+    value["proton"] = str(runner / "proton") if runner else ""
+    value["installed"] = runner is not None
+    value["umu"] = shutil.which("umu-run") or ""
+    marker = load_json(Path(value["prefix"]) / ".spinel-runtime-ready.json")
+    value["ready"] = bool(runner and value["umu"] and (CONFIG / (value["id"] + ".json")).is_file()
+                          and marker.get("engine") == value["engine"] and marker.get("version") == version)
+    return value
+
+
+def print_ini(groups):
+    def escape(value):
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        return str(value).replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    for group, value in groups:
+        print("[" + group + "]")
+        for key, item in value.items():
+            print(key + "=" + escape(item))
+        print()
+
+
+def https_open(url):
+    if urlparse(url).scheme != "https":
+        fail("兼容组件下载只允许 HTTPS。")
+    try:
+        response = urlopen(Request(url, headers={"User-Agent": "SpinelOS-Windows-Runtime/1", "Accept": "application/vnd.github+json"}), timeout=45)
+    except HTTPError as error:
+        if error.code == 429 or (error.code == 403 and (error.headers or {}).get("X-RateLimit-Remaining") == "0"):
+            fail("上游请求额度暂时用尽，请稍后重试；共享代理可能共用额度。已有兼容环境仍可使用。")
+        if error.code >= 500:
+            fail("上游服务暂时不可用（HTTP " + str(error.code) + "），请稍后重试。")
+        fail("上游下载请求失败（HTTP " + str(error.code) + "），请检查网络和代理后重试。")
+    except URLError:
+        fail("无法连接兼容组件上游，请检查网络和代理后重试。")
+    if urlparse(response.url).scheme != "https":
+        response.close()
+        fail("兼容组件下载发生了不安全的重定向。")
+    return response
+
+
+def release_asset(engine, release):
+    tag = release.get("tag_name", "")
+    if not SAFE_ID.fullmatch(tag) or release.get("draft") or release.get("prerelease"):
+        fail("上游没有可用的正式兼容引擎版本。")
+    archives = []
+    for asset in release.get("assets", []):
+        name = asset.get("name", "")
+        if not re.fullmatch(r"[A-Za-z0-9._+-]+", name) or not name.endswith((".tar.gz", ".tar.xz")):
+            continue
+        if any(arch in name.lower() for arch in ["aarch64", "arm64", "i686", "debug"]):
+            continue
+        # Some upstreams publish patched sources beside the runnable build.
+        if re.search(r"(?:^|[-_.])(?:source|sources|src)(?:[-_.]|$)", name, re.IGNORECASE):
+            continue
+        archives.append(asset)
+    stems = {re.sub(r"\.tar\.(gz|xz)$", "", item["name"]) for item in archives}
+    if not archives or len(stems) != 1:
+        fail("无法唯一确定此版本的 x86_64 兼容引擎下载文件。")
+    def rank(item):
+        digest = bool(re.fullmatch(r"sha256:[a-fA-F0-9]{64}", item.get("digest", "")))
+        stem = re.sub(r"\.tar\.(gz|xz)$", "", item["name"])
+        checksum = any(candidate.get("name", "") in [name + suffix
+            for name in [item["name"], stem] for suffix in [".sha256", ".sha256sum", ".sha512", ".sha512sum"]]
+            for candidate in release.get("assets", []))
+        return (0 if digest else 1 if checksum else 2, not item["name"].endswith(".tar.xz"), item["name"])
+    asset = min(archives, key=rank)
+    expected = "https://github.com/" + ENGINES[engine][1] + "/releases/download/"
+    if not asset.get("browser_download_url", "").startswith(expected):
+        fail("兼容引擎下载地址不属于指定上游。")
+    if not 0 < asset.get("size", 0) <= 2 * 1024**3:
+        fail("兼容引擎下载大小无效。")
+    return tag, asset
+
+
+def archive_digest(engine, release, asset):
+    digest = asset.get("digest", "")
+    if re.fullmatch(r"sha256:[a-fA-F0-9]{64}", digest):
+        return "sha256", digest.split(":")[1].lower()
+    name = asset["name"]
+    stems = {name, re.sub(r"\.tar\.(gz|xz)$", "", name)}
+    for candidate in release.get("assets", []):
+        checksum_name = candidate.get("name", "")
+        algorithm = next((algo for algo in ["sha512", "sha256"]
+                          if any(checksum_name == stem + suffix for stem in stems
+                                 for suffix in ["." + algo, "." + algo + "sum"])), "")
+        if not algorithm:
+            continue
+        url = candidate.get("browser_download_url", "")
+        if not url.startswith("https://github.com/" + ENGINES[engine][1] + "/releases/download/"):
+            fail("校验文件地址不属于指定上游。")
+        with https_open(url) as response:
+            contents = response.read(65537)
+        if len(contents) > 65536:
+            fail("上游校验文件过大。")
+        for line in contents.decode("utf-8").splitlines():
+            fields = line.split()
+            if len(fields) == 2 and fields[1].lstrip("*") == name and re.fullmatch(r"[a-fA-F0-9]{" + str(hashlib.new(algorithm).digest_size * 2) + "}", fields[0]):
+                return algorithm, fields[0].lower()
+    fail("上游没有此文件的有效完整性校验值，已停止安装。")
+
+
+def extract_runner(archive, destination):
+    with tarfile.open(archive, "r:*") as source:
+        members = source.getmembers()
+        if len(members) > 200000 or sum(item.size for item in members) > 12 * 1024**3:
+            fail("兼容引擎解包大小超出限制。")
+        for item in members:
+            path = PurePosixPath(item.name)
+            if path.is_absolute() or ".." in path.parts or not (item.isfile() or item.isdir() or item.issym() or item.islnk()):
+                fail("兼容引擎压缩包包含不安全路径或特殊文件。")
+        # Python's data filter also rejects links escaping the destination and
+        # strips privileged ownership/mode metadata. Never use unrestricted tar.
+        source.extractall(destination, members=members, filter="data")
+    candidates = [destination] + [p for p in destination.iterdir() if p.is_dir() and not p.is_symlink()]
+    candidates = [p for p in candidates if (p / "proton").is_file() and (p / "toolmanifest.vdf").is_file()]
+    if len(candidates) != 1:
+        fail("兼容引擎压缩包缺少 Proton 入口或清单。")
+    return candidates[0]
+
+
+def install_engine(engine):
+    with lock(ROOT / "locks" / (engine + ".install.lock")):
+        existing, version = engine_path(engine)
+        if existing:
+            return existing, version
+        print("正在查询 " + ENGINES[engine][0] + " 正式版本…", flush=True)
+        with https_open("https://api.github.com/repos/" + ENGINES[engine][1] + "/releases/latest") as response:
+            raw = response.read(2 * 1024**2 + 1)
+        if len(raw) > 2 * 1024**2:
+            fail("上游发布清单过大。")
+        release = json.loads(raw)
+        tag, asset = release_asset(engine, release)
+        existing, _ = engine_path(engine, tag)
+        if existing:
+            atomic_json(ROOT / "runners" / engine / "current.json", {"version": tag})
+            return existing, tag
+        algorithm, expected = archive_digest(engine, release, asset)
+        base = ROOT / "runners" / engine
+        base.mkdir(parents=True, exist_ok=True)
+        if shutil.disk_usage(base).free < asset["size"] * 4:
+            fail("磁盘空间不足，请为兼容引擎下载和解包腾出空间。")
+        with tempfile.TemporaryDirectory(prefix=".install-", dir=base) as temporary:
+            stage = Path(temporary)
+            archive = stage / "download.tar"
+            digest = hashlib.new(algorithm)
+            received = 0
+            last_progress = time.monotonic()
+            print("正在下载 " + tag + "（约 " + str(round(asset["size"] / 1024**2)) + " MiB）…", flush=True)
+            with https_open(asset["browser_download_url"]) as source, archive.open("wb") as output:
+                while chunk := source.read(1024**2):
+                    received += len(chunk)
+                    if received > asset["size"]:
+                        fail("兼容引擎下载大小与发布清单不符。")
+                    output.write(chunk)
+                    digest.update(chunk)
+                    if time.monotonic() - last_progress >= 2:
+                        print("下载进度：" + str(received * 100 // asset["size"]) + "%（" +
+                              str(received // 1024**2) + "/" + str(asset["size"] // 1024**2) + " MiB）", flush=True)
+                        last_progress = time.monotonic()
+            if received != asset["size"] or digest.hexdigest() != expected:
+                fail("兼容引擎下载不完整或校验失败，请重试。")
+            print("校验通过，正在解包…", flush=True)
+            unpacked = stage / "unpacked"
+            unpacked.mkdir()
+            runner = extract_runner(archive, unpacked)
+            (runner / "proton").chmod((runner / "proton").stat().st_mode | 0o100)
+            atomic_json(runner / ".spinel-install.json", {"engine": engine, "version": tag, "algorithm": algorithm, "digest": expected})
+            destination = base / tag
+            if destination.exists():
+                fail("目标兼容引擎目录已存在但没有完整安装记录，请检查后重试。")
+            runner.rename(destination)
+            atomic_json(base / "current.json", {"version": tag})
+        return destination, tag
+
+
+def ensure_umu():
+    executable = shutil.which("umu-run")
+    if executable:
+        return executable
+    if not shutil.which("pkexec") or not Path("/usr/bin/pacman").is_file():
+        fail("缺少 UMU Launcher。请先通过系统软件包安装 umu-launcher。")
+    print("正在安装系统启动组件（umu-launcher），需要管理员授权…", flush=True)
+    subprocess.run(["pkexec", "/usr/bin/pacman", "-S", "--needed", "--noconfirm", "umu-launcher"], check=True)
+    return shutil.which("umu-run") or fail("UMU Launcher 安装后仍不可用。")
+
+
+def active_servers(prefix, runner=None):
+    for directory in Path("/proc").iterdir():
+        if not directory.name.isdecimal():
+            continue
+        try:
+            if (directory / "comm").read_text().strip() not in ["wineserver", "wineserver64"]:
+                continue
+            environment = dict(item.split(b"=", 1) for item in (directory / "environ").read_bytes().split(b"\0") if b"=" in item)
+            other = Path(os.fsdecode(environment.get(b"WINEPREFIX", os.fsencode(Path.home() / ".wine")))).resolve()
+            if other != prefix.resolve():
+                continue
+            executable = (directory / "exe").resolve()
+            if runner is None or not within(executable, runner.resolve()):
+                return True
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+    return False
+
+
+def backup_registry(prefix):
+    if not (prefix / "user.reg").is_file() or (prefix / ".spinel-before-umu").exists():
+        return
+    temporary = Path(tempfile.mkdtemp(prefix=".before-umu-", dir=prefix))
+    try:
+        for name in ["user.reg", "userdef.reg", "system.reg"]:
+            if (prefix / name).is_file():
+                shutil.copy2(prefix / name, temporary / name)
+        temporary.rename(prefix / ".spinel-before-umu")
+    finally:
+        if temporary.exists():
+            shutil.rmtree(temporary)
+
+
+def runtime_env(prefix, runner):
+    env = dict(os.environ)
+    for key in ["STEAM_COMPAT_DATA_PATH", "STEAM_COMPAT_CLIENT_INSTALL_PATH", "STEAM_COMPAT_SHADER_PATH", "SteamAppId", "SteamGameId", "UMU_ID", "WINEDLLOVERRIDES"]:
+        env.pop(key, None)
+    env.update({"WINEPREFIX": str(prefix), "PROTONPATH": str(runner), "GAMEID": "umu-default", "STORE": "none",
+                "PROTON_VERB": "run", "UMU_RUNTIME_UPDATE": "0", "PROTON_FSR4_UPGRADE": "0",
+                "PROTON_ENABLE_WAYLAND": "0"})
+    return env
+
+
+def save_profile(value):
+    validate_profile(value)
+    atomic_json(CONFIG / (value["id"] + ".json"), value)
+
+
+def prepare(target, engine):
+    value = profile_for(target)
+    engine = engine or value["engine"]
+    prefix = Path(value["prefix"])
+    with lock(prefix.with_name(prefix.name + ".spinel-runtime.lock"), blocking=False):
+        if active_servers(prefix):
+            fail("此应用环境仍有 Windows 程序运行，请先正常关闭后再准备或切换引擎。")
+        umu = ensure_umu()
+        runner, version = engine_path(engine, value.get("version", "")) if engine == value["engine"] and value.get("version") else (None, "")
+        if not runner:
+            runner, version = install_engine(engine)
+        prefix.mkdir(parents=True, exist_ok=True)
+        backup_registry(prefix)
+        print("正在准备 " + ENGINES[engine][0] + " 的运行组件和应用环境，首次可能需要下载配套 Runtime…", flush=True)
+        (prefix / ".spinel-runtime-ready.json").unlink(missing_ok=True)
+        # Launch a built-in no-op after initialization. Some Proton versions
+        # initialize successfully but return failure for an empty executable.
+        result = subprocess.run([umu, r"C:\windows\system32\cmd.exe", "/c", "exit", "0"],
+                                env=runtime_env(prefix, runner), cwd=prefix)
+        if result.returncode:
+            fail("运行组件准备失败；原应用配置已保留，请检查网络或日志后重试。")
+        value.update({"engine": engine, "version": version})
+        atomic_json(prefix / ".spinel-runtime-ready.json", {"engine": engine, "version": version})
+        save_profile(value)
+    print("兼容环境已就绪。", flush=True)
+
+
+def backend(arguments):
+    prefix = Path(os.environ["WINEPREFIX"]).resolve()
+    runner = Path(os.environ["SPINEL_PROTON_EXEC"]).resolve().parent
+    if active_servers(prefix, runner):
+        fail("请先关闭同一环境中使用其他兼容引擎的 Windows 程序。")
+    env = runtime_env(prefix, runner)
+    env["PROTON_VERB"] = os.environ.get("SPINEL_PROTON_VERB", "run")
+    os.execvpe("umu-run", ["umu-run", *arguments], env)
+
+
+def registry_settings(prefix, runner, sync_only=False):
+    """Batch font/WinINET/WinHTTP changes while preserving snapshot ordering."""
+    def quoted(text):
+        return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "\\r").replace("\n", "\\n") + '"'
+
+    def binary(text):
+        if not re.fullmatch(r"(?:[a-f0-9]{2})+", text):
+            fail("Windows 代理二进制配置无效。")
+        return "hex:" + ",".join(text[i:i + 2] for i in range(0, len(text), 2))
+
+    with lock(prefix.with_name(prefix.name + ".spinel-settings.lock")):
+        sections = []
+        proxy_state = None
+        enabled = os.environ.get("SPINEL_WINE_PROXY_ENABLED")
+        if enabled is not None:
+            server = os.environ.get("SPINEL_WINE_PROXY_SERVER", "")
+            bypass = os.environ.get("SPINEL_WINE_PROXY_BYPASS", "")
+            inet = os.environ.get("SPINEL_WINE_PROXY_WININET", "")
+            http = os.environ.get("SPINEL_WINE_PROXY_WINHTTP", "")
+            boot = os.environ.get("SPINEL_WINE_PROXY_BOOT", "")
+            generation = os.environ.get("SPINEL_WINE_PROXY_GENERATION", "0")
+            if enabled not in ["0", "1"] or not re.fullmatch(r"[0-9]{1,18}", generation):
+                fail("Windows 代理快照无效。")
+            inet_value, http_value = binary(inet), binary(http)
+            signature = "\n".join([enabled, server, bypass, inet, http])
+            state = prefix / ".spinelos-proxy-state"
+            old = state.read_text().split("\n", 2) if state.exists() else ["", "0", ""]
+            if len(old) != 3:
+                old = ["", "0", ""]
+            stale = old[0] == boot and old[1].isdecimal() and int(generation) < int(old[1])
+            if not stale:
+                proxy_state = (state, boot + "\n" + generation + "\n" + signature + "\n")
+                if signature != old[2].rstrip("\n"):
+                    key = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+                    sections.extend([
+                        "[HKEY_CURRENT_USER\\" + key + "]\n\"ProxyEnable\"=dword:0000000" + enabled +
+                        "\n\"ProxyServer\"=" + quoted(server) + "\n\"ProxyOverride\"=" + quoted(bypass) + "\n\"AutoConfigURL\"=-\n",
+                        "[HKEY_CURRENT_USER\\" + key + "\\Connections]\n\"DefaultConnectionSettings\"=" + inet_value + "\n",
+                        "[HKEY_LOCAL_MACHINE\\" + key + "\\Connections]\n\"WinHttpSettings\"=" + http_value + "\n",
+                        "[HKEY_LOCAL_MACHINE\\Software\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\Connections]\n\"WinHttpSettings\"=" + http_value + "\n",
+                    ])
+        marker = prefix / ".spinelos-cjk-fonts-v1"
+        font_ready = False
+        if not sync_only and not marker.exists() and shutil.which("fc-match"):
+            match = subprocess.run(["fc-match", "-f", "%{family[0]}", "Noto Sans CJK SC"], capture_output=True, text=True)
+            if match.returncode == 0 and match.stdout == "Noto Sans CJK SC":
+                font_ready = True
+                existing = set()
+                inside = False
+                if (prefix / "user.reg").is_file():
+                    for line in (prefix / "user.reg").read_text(errors="replace").splitlines():
+                        if line.startswith("["):
+                            inside = line.split("]", 1)[0].replace("\\\\", "\\").casefold() == r"[software\wine\fonts\replacements"
+                        elif inside and (name := re.match(r'^"([^"\\]+)"=', line)):
+                            existing.add(name[1].casefold())
+                values = [quoted(name) + '=' + quoted("Noto Sans CJK SC") for name in
+                          ["SimSun", "NSimSun", "Microsoft YaHei", "Microsoft YaHei UI"] if name.casefold() not in existing]
+                if values:
+                    sections.append("[HKEY_CURRENT_USER\\Software\\Wine\\Fonts\\Replacements]\n" + "\n".join(values) + "\n")
+        if sections:
+            fd, temporary = tempfile.mkstemp(prefix=".registry-", suffix=".reg", dir=prefix)
+            try:
+                with os.fdopen(fd, "wb") as output:
+                    output.write(("Windows Registry Editor Version 5.00\r\n\r\n" + "\r\n".join(sections)).encode("utf-16"))
+                result = subprocess.run(["umu-run", "regedit", "/S", temporary], env=runtime_env(prefix, runner))
+                if result.returncode:
+                    fail("无法同步 Windows 应用的代理或字体设置，下次启动时会重试。")
+            finally:
+                Path(temporary).unlink(missing_ok=True)
+        if proxy_state:
+            atomic_text(*proxy_state)
+        if font_ready:
+            marker.touch()
+
+
+def launch(arguments):
+    prefix = Path(os.environ["WINEPREFIX"]).resolve()
+    runner = Path(os.environ["SPINEL_PROTON_EXEC"]).resolve().parent
+    if active_servers(prefix, runner):
+        fail("请先关闭同一环境中使用其他兼容引擎的 Windows 程序。")
+    sync_only = arguments == ["--spinel-sync-proxy"]
+    registry_settings(prefix, runner, sync_only)
+    if sync_only:
+        return 0
+    env = runtime_env(prefix, runner)
+    env["PROTON_VERB"] = "waitforexitandrun"
+    # Shell files need the selected prefix's Windows association/interpreter,
+    # never the host desktop's Wine handler. /unix performs drive translation
+    # without interpolating a path into a Linux or Windows command string.
+    if arguments and os.path.isabs(arguments[0]) and Path(arguments[0]).suffix.lower() in [".bat", ".cmd", ".msi", ".lnk"]:
+        arguments = ["start", "/wait", "/unix", *arguments]
+    os.execvpe("umu-run", ["umu-run", *arguments], env)
+
+
+def run_profile(value, arguments):
+    prefix = Path(value["prefix"])
+    # Shared launch locks allow multiple windows using one build, but exclude
+    # preparation/switching until every launch in this prefix has finished.
+    with lock(prefix.with_name(prefix.name + ".spinel-runtime.lock"), shared=True):
+        value = describe(profile_for(value.get("target", "")))
+        if not value["ready"] or Path(value["prefix"]) != prefix:
+            fail("此应用的兼容环境尚未准备或已改变，请打开「兼容设置」。")
+        env = dict(os.environ)
+        env.pop("SPINEL_PROTON_VERB", None)
+        env.update({"WINEPREFIX": str(prefix), "SPINEL_COMPAT_BACKEND": "proton", "SPINEL_PROTON_EXEC": value["proton"]})
+        helper = Path(__file__).resolve().with_name("spinel-wine")
+        adapter = Path(__file__).resolve().with_name("spinel-proton")
+        result = subprocess.run([str(helper), str(adapter), *arguments], env=env)
+        return result.returncode
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=["status", "list", "prepare", "run", "backend", "launch", "sync-proxy"])
+    parser.add_argument("--target", default="")
+    parser.add_argument("--engine", choices=ENGINES)
+    raw = sys.argv[1:]
+    split = raw.index("--") if "--" in raw else len(raw)
+    args = parser.parse_args(raw[:split])
+    arguments = raw[split + 1:]
+    if args.command == "status":
+        print_ini([("Runtime", describe(profile_for(args.target)))])
+    elif args.command == "list":
+        entries = []
+        for value in profiles():
+            if value["id"] == "legacy":
+                continue
+            try:
+                entries.append((value["id"], describe(value)))
+            except (RuntimeError, OSError, ValueError, TypeError) as error:
+                profile_warning(CONFIG / (value["id"] + ".json"), error)
+        print_ini(entries)
+    elif args.command == "prepare":
+        prepare(args.target, args.engine)
+    elif args.command == "backend":
+        backend(arguments)
+    elif args.command == "launch":
+        return launch(arguments)
+    elif args.command == "sync-proxy":
+        known = profiles()
+        if LEGACY.is_dir() and not (CONFIG / "legacy.json").exists() and not any(value["prefix"] == str(LEGACY) for value in known):
+            known.append(profile_for())
+        seen = set()
+        for value in known:
+            try:
+                if value["prefix"] not in seen and describe(value)["ready"]:
+                    seen.add(value["prefix"])
+                    run_profile(value, ["--spinel-sync-proxy"])
+            except (RuntimeError, OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
+                profile_warning(CONFIG / (value["id"] + ".json"), error)
+    elif args.command == "run":
+        value = profile_for(args.target)
+        return run_profile(value, arguments or [value["target"]])
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (RuntimeError, OSError, ValueError, TypeError, KeyError, tarfile.TarError, subprocess.SubprocessError) as error:
+        print("Windows 兼容环境：" + str(error), file=sys.stderr)
+        sys.exit(1)
