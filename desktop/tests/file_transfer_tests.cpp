@@ -124,6 +124,27 @@ int main() {
         g_cancellable_reset(cancel);options.progress=[&](const TransferProgress &p){last=p;};
         CHECK(move_or_copy_paths_to_dir({large},other,false,results,error,options));
         CHECK(!fs::exists(large) && read(results[0])==payload && no_staging(other));
+        // A producer adding data after the census/copy must not lose it to a
+        // recursive deletion of the source after cross-device publication.
+        const auto changing = root / "changing";
+        write(changing / "original", "copied data");
+        bool added = false;
+        options.progress = [&](const TransferProgress &p) {
+            last = p;
+            if (p.phase == TransferPhase::Finalizing && !added) { added = true; write(changing / "new", "new data"); }
+        };
+        CHECK(!move_or_copy_paths_to_dir({changing}, other, false, results, error, options));
+        CHECK(added && last.phase == TransferPhase::Failed && results.size() == 1);
+        CHECK(read(changing / "new") == "new data" && read(other / "changing/original") == "copied data");
+        CHECK(!fs::exists(other / "changing/new") && no_staging(other));
+        const auto edited = root / "edited.txt";
+        write(edited, "before"); added = false;
+        options.progress = [&](const TransferProgress &p) {
+            last = p;
+            if (p.phase == TransferPhase::Finalizing && !added) { added = true; write(edited, "updated source content"); }
+        };
+        CHECK(!move_or_copy_paths_to_dir({edited}, other, false, results, error, options));
+        CHECK(read(edited) == "updated source content" && read(other / "edited.txt") == "before" && no_staging(other));
         fs::remove_all(other);
     }
     fs::remove_all(root);

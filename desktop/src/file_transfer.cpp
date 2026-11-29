@@ -1,6 +1,7 @@
 #include "files_ops.hpp"
 #include <algorithm>
 #include <chrono>
+#include <cerrno>
 #include <memory>
 #include <stdexcept>
 #include <sys/stat.h>
@@ -109,17 +110,40 @@ void cleanup_tree(const fs::path &path) {
     }
     if (!fs::remove(path, ec) || ec) throw failure(path, "未能清理临时副本：" + ec.message());
 }
-void copy_tree(Transfer &task, const fs::path &source, const fs::path &target) {
+struct CopiedSource { fs::path path; struct stat identity; };
+void remove_copied_sources(const std::vector<CopiedSource> &sources) {
+    for (const auto &source : sources) {
+        struct stat current{};
+        if (lstat(source.path.c_str(), &current) != 0) {
+            if (errno == ENOENT) continue;
+            throw failure(source.path, "目标已保存，但无法核对源文件，已保留源内容");
+        }
+        const auto &before = source.identity;
+        const bool changed = current.st_dev != before.st_dev || current.st_ino != before.st_ino ||
+            (current.st_mode & S_IFMT) != (before.st_mode & S_IFMT) ||
+            (!S_ISDIR(before.st_mode) && (current.st_size != before.st_size ||
+                current.st_mtim.tv_sec != before.st_mtim.tv_sec || current.st_mtim.tv_nsec != before.st_mtim.tv_nsec));
+        if (changed) throw failure(source.path, "目标已保存，但源内容在移动期间发生变化，已保留变化后的源文件");
+        std::error_code ec;
+        // Remove only entries actually copied, children before parents. In
+        // particular, a newly created child makes rmdir fail, never disappear.
+        fs::remove(source.path, ec);
+        if (ec) throw failure(source.path, "目标已保存，但源文件夹有新增内容或无法清理：" + ec.message());
+    }
+}
+void copy_tree(Transfer &task, const fs::path &source, const fs::path &target, std::vector<CopiedSource> *copied) {
     task.check_cancel();
     task.progress.current = source;
     task.report();
     const auto info = read_status(source);
+    struct stat identity{};
+    if (copied && lstat(source.c_str(), &identity) != 0) throw failure(source, "无法读取源文件状态");
     g_autoptr(GFile) from = g_file_new_for_path(source.c_str());
     g_autoptr(GFile) to = g_file_new_for_path(target.c_str());
     g_autoptr(GError) error = nullptr;
     if (fs::is_directory(info)) {
         if (!g_file_make_directory(to, task.options.cancellable, &error)) fail_gio(source, error);
-        children(source, [&](const fs::path &child) { copy_tree(task, child, target / child.filename()); });
+        children(source, [&](const fs::path &child) { copy_tree(task, child, target / child.filename(), copied); });
         // Apply read-only permissions only after writing all descendants.
         task.check_cancel();
         std::error_code ec;
@@ -143,6 +167,7 @@ void copy_tree(Transfer &task, const fs::path &source, const fs::path &target) {
             fail_gio(source, error);
     }
     ++task.progress.items_done;
+    if (copied) copied->push_back({source, identity});
     task.progress.total_items = std::max(task.progress.total_items, task.progress.items_done);
     task.report();
 }
@@ -205,17 +230,15 @@ bool move_or_copy_paths_to_dir(const std::vector<fs::path> &sources, const fs::p
             if (!g_mkdtemp_full(name.data(), 0700)) throw std::runtime_error("无法在目标目录创建临时副本");
             staging = name;
             const auto item = staging / "item";
-            copy_tree(task, root.path, item);
+            std::vector<CopiedSource> copied;
+            copy_tree(task, root.path, item, copy_mode ? nullptr : &copied);
             task.check_cancel();
             task.progress.phase = TransferPhase::Finalizing; task.report(true);
             // After publication the destination is complete; finish removing
             // the source of this move before accepting another cancellation.
             if (!rename_to_unique(item, root.path, target, nullptr, published)) throw failure(root.path, "无法提交复制结果");
             out_results.push_back(published);
-            if (!copy_mode) {
-                fs::remove_all(root.path, ec);
-                if (ec) throw failure(root.path, "目标已保存，但清理源文件失败：" + ec.message());
-            }
+            if (!copy_mode) remove_copied_sources(copied);
             cleanup_tree(staging); staging.clear();
             task.progress.phase = TransferPhase::Transferring; task.report(true);
         }

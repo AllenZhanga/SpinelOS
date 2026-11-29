@@ -42,6 +42,11 @@ with tempfile.TemporaryDirectory(prefix='spinel-source-version-') as temporary:
     linked = root / 'linked checkout'
     git('worktree', 'add', '-qb', 'linked-test', str(linked))
     assert (linked / '.git').is_file() and version(linked) == expected
+    git('commit', '--allow-empty', '-qm', 'second revision')
+    shallow = root / 'shallow checkout'
+    subprocess.run(['git', 'clone', '-q', '--depth=1', 'file://' + str(repo), str(shallow)], env=env, check=True)
+    version(shallow, success=False)
+    assert version(shallow, override='0.1.2-deadbee') == '0.1.2-deadbee'
     archive = root / 'archive'
     archive.mkdir()
     version(archive, success=False)

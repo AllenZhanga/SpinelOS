@@ -14,6 +14,10 @@ repo=$(cd -- "$1" && pwd -P)
 # a user-owned bind mount; linked worktrees also have a .git file, not a folder.
 export GIT_OPTIONAL_LOCKS=0
 git_args=(-c "safe.directory=$repo" -C "$repo")
+if [[ $(git "${git_args[@]}" rev-parse --is-shallow-repository) == true ]]; then
+  echo 'Complete Git history is required for commit-count versions; fetch --unshallow or supply trusted SPINEL_BUILD_VERSION.' >&2
+  exit 1
+fi
 revision=$(git "${git_args[@]}" rev-parse --short=7 HEAD)
 count=$(git "${git_args[@]}" rev-list --count HEAD)
 dirty=''

@@ -3,6 +3,7 @@
 #include "files_ops.hpp"
 #include "files_theme.hpp"
 #include "files_transfer_window.hpp"
+#include "files_properties_window.hpp"
 #include "spinel_dialog.hpp"
 #include "sandbox_manager.hpp"
 #include "wine_launcher.hpp"
@@ -1401,17 +1402,7 @@ void do_compress_zip(FilesWin *fw, const std::vector<fs::path> &targets) {
 }
 
 void show_properties(FilesWin *fw, const fs::path &p) {
-    std::error_code ec;
-    auto st = fs::symlink_status(p, ec);
-    std::ostringstream oss;
-    oss << "完整路径: " << p.string() << "\n"
-        << "类型: " << (fs::is_directory(p, ec) ? "文件夹" : "文件") << "\n";
-    if (!fs::is_directory(p, ec)) {
-        auto sz = fs::file_size(p, ec);
-        oss << "大小: " << format_size(ec ? 0 : sz) << " (" << (ec ? 0 : sz) << " 字节)\n";
-    }
-    oss << "权限: " << format_perms(st.permissions());
-    show_error_alert(fw, "属性 · " + p.filename().string(), oss.str());
+    spinel::files::show_file_properties(fw->app, fw->win, p);
 }
 
 void close_quick_look(FilesWin *fw) {
@@ -2997,6 +2988,13 @@ gboolean on_key_pressed(GtkEventControllerKey *, guint keyval, guint, GdkModifie
     bool shift = (state & GDK_SHIFT_MASK) != 0;
 
     GtkWidget *focus = gtk_window_get_focus(fw->win);
+    if ((keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) && (state & GDK_ALT_MASK) &&
+        !ctrl && !shift && !(state & GDK_SUPER_MASK) && (!focus || !GTK_IS_EDITABLE(focus))) {
+        auto paths = get_selected_paths(fw);
+        auto target = paths.empty() ? fw->current_dir : paths.front();
+        if (!is_computer_home(target)) show_properties(fw, target);
+        return TRUE;
+    }
     bool column_focused = fw->active_column && focus &&
         (focus == fw->active_column->view || gtk_widget_is_ancestor(focus, fw->active_column->view));
     if (fw->column_mode && column_focused && !ctrl && !shift &&

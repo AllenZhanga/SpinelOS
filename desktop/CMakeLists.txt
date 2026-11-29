@@ -255,6 +255,12 @@ target_include_directories(spinel-file-transfer-tests PRIVATE "${CMAKE_CURRENT_S
 add_test(NAME spinel_file_transfer COMMAND spinel-file-transfer-tests)
 set_tests_properties(spinel_file_transfer PROPERTIES TIMEOUT 30)
 
+add_executable(spinel-path-statistics-tests tests/path_statistics_tests.cpp src/path_statistics.cpp)
+target_link_libraries(spinel-path-statistics-tests PRIVATE PkgConfig::GTK4)
+target_include_directories(spinel-path-statistics-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+add_test(NAME spinel_path_statistics COMMAND spinel-path-statistics-tests)
+set_tests_properties(spinel_path_statistics PROPERTIES TIMEOUT 30)
+
 find_program(GLIB_COMPILE_RESOURCES glib-compile-resources REQUIRED)
 set(SHOT_RESOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/resources")
 set(SHOT_RESOURCE_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/screenshot-resources.c")
@@ -295,6 +301,8 @@ add_executable(spinel-files
     src/file_associations.cpp
     src/files_theme.cpp
     src/files_transfer_window.cpp
+    src/path_statistics.cpp
+    src/files_properties_window.cpp
     src/spinel_dialog.cpp
     src/windows_apps_window.cpp
     src/windows_runtime_window.cpp
@@ -409,6 +417,10 @@ target_link_libraries(spinel-default-apps-probe PRIVATE PkgConfig::GIO_UNIX)
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
+    add_test(NAME spinel_ota_release
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ota_release.py"
+                --repo "${CMAKE_CURRENT_SOURCE_DIR}/..")
+    set_tests_properties(spinel_ota_release PROPERTIES TIMEOUT 60)
     add_test(NAME spinel_screenshot_flow COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_screenshot_flow.py"
         --script "${CMAKE_CURRENT_SOURCE_DIR}/../archiso/airootfs/usr/local/bin/spinel-screenshot")

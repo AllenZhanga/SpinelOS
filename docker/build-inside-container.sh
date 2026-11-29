@@ -13,6 +13,7 @@ mkdir -p "${OUT_DIR}"
 echo "[1/5] Building custom C++20 Wayland Desktop Shell (spinel-shell)..."
 cmake -S "${WORKSPACE}/desktop" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release
 cmake --build "${BUILD_DIR}" -j"$(nproc)"
+ctest --test-dir "${BUILD_DIR}" --output-on-failure
 
 echo "[2/5] Preparing ArchISO profile from releng..."
 cp -r /usr/share/archiso/configs/releng "${PROFILE_DIR}"

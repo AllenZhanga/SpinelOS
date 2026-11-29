@@ -194,6 +194,24 @@ get_local_version() {
   fi
 }
 
+# Commit-count releases are ordered only by their numeric triplet. Equal
+# counts with different provenance (including dirty builds) need an explicit
+# decision; string inequality must never advertise an automatic downgrade.
+release_relation() {
+  local current="$1" latest="$2" pattern='^([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})([-+][A-Za-z0-9._+-]+)?$'
+  if [[ $current == "$latest" ]]; then echo current; return; fi
+  if [[ ! $current =~ $pattern ]]; then echo incomparable; return; fi
+  local -a installed=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+  if [[ ! $latest =~ $pattern ]]; then echo incomparable; return; fi
+  local -a offered=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+  local index
+  for index in 0 1 2; do
+    if ((10#${offered[index]} > 10#${installed[index]})); then echo newer; return; fi
+    if ((10#${offered[index]} < 10#${installed[index]})); then echo older; return; fi
+  done
+  echo incomparable
+}
+
 apply_stage_and_restart() {
   local stage_dir="$1"
   local ver="$2"
@@ -586,6 +604,15 @@ fi
 MANIFEST="${WORK_DIR}/latest.json"
 MANIFEST_SIG="${WORK_DIR}/latest.json.sig"
 
+if [[ ! -r ${OTA_PUBKEY} ]] || ! command -v openssl >/dev/null 2>&1; then
+  if [[ ${JSON_OUT} -eq 1 ]]; then
+    echo '{"ok":false,"error":"signature_verification_unavailable"}'
+  else
+    echo '[ERROR] 缺少可信 OTA 公钥或 OpenSSL，无法验签，已停止在线更新。请从可信安装介质恢复。' >&2
+  fi
+  exit 1
+fi
+
 if ! curl_fetch "${OTA_BASE_URL}/latest.json" "${MANIFEST}" 0; then
   if [[ "${JSON_OUT}" -eq 1 ]]; then
     printf '{"ok":false,"error":"fetch_manifest_failed","current_version":"%s"}\n' "$(json_escape "${CUR_VER}")"
@@ -595,8 +622,7 @@ if ! curl_fetch "${OTA_BASE_URL}/latest.json" "${MANIFEST}" 0; then
   exit 1
 fi
 
-SIG_VERIFIED="unconfigured"
-if [[ -f "${OTA_PUBKEY}" ]] && command -v openssl >/dev/null 2>&1; then
+SIG_VERIFIED="verified"
   if ! curl_fetch "${OTA_BASE_URL}/latest.json.sig" "${MANIFEST_SIG}" 0; then
     if [[ "${JSON_OUT}" -eq 1 ]]; then
       echo '{"ok":false,"error":"fetch_signature_failed"}'
@@ -613,8 +639,6 @@ if [[ -f "${OTA_PUBKEY}" ]] && command -v openssl >/dev/null 2>&1; then
     fi
     exit 1
   fi
-  SIG_VERIFIED="verified"
-fi
 
 LATEST_VER="$(json_field "${MANIFEST}" "version")"
 LATEST_COMMIT="$(json_field "${MANIFEST}" "commit")"
@@ -638,14 +662,13 @@ if [[ "${BUNDLE_NAME}" == *"/"* || "${BUNDLE_NAME}" == *".."* ]]; then
   exit 1
 fi
 
+UPDATE_RELATION=$(release_relation "$CUR_VER" "$LATEST_VER")
 UPD_AVAIL=false
-if [[ "${CUR_VER}" != "${LATEST_VER}" ]]; then
-  UPD_AVAIL=true
-fi
+if [[ $UPDATE_RELATION == newer ]]; then UPD_AVAIL=true; fi
 
 if [[ "${SUBCMD}" == "check" ]]; then
   if [[ "${JSON_OUT}" -eq 1 ]]; then
-    printf '{"ok":true,"current_version":"%s","latest_version":"%s","commit":"%s","built_at":"%s","update_available":%s,"size_bytes":%s,"signature":"%s","notes":"%s","account":"%s"}\n' \
+    printf '{"ok":true,"current_version":"%s","latest_version":"%s","commit":"%s","built_at":"%s","update_available":%s,"size_bytes":%s,"signature":"%s","notes":"%s","account":"%s","update_relation":"%s"}\n' \
       "$(json_escape "${CUR_VER}")" \
       "$(json_escape "${LATEST_VER}")" \
       "$(json_escape "${LATEST_COMMIT}")" \
@@ -654,7 +677,8 @@ if [[ "${SUBCMD}" == "check" ]]; then
       "${BUNDLE_SIZE:-0}" \
       "${SIG_VERIFIED}" \
       "$(json_escape "${NOTES}")" \
-      "$(json_escape "${RELAY_ACCOUNT}")"
+      "$(json_escape "${RELAY_ACCOUNT}")" \
+      "$UPDATE_RELATION"
   else
     echo "账号:       ${RELAY_ACCOUNT:-私有源}"
     echo "当前版本:   ${CUR_VER}"
@@ -664,11 +688,20 @@ if [[ "${SUBCMD}" == "check" ]]; then
     [[ -n "${NOTES}" ]] && echo "更新说明:   ${NOTES}"
     if [[ "${UPD_AVAIL}" == "true" ]]; then
       echo "状态: 发现新版本，可运行 sudo spinel-update --full 升级。"
+    elif [[ $UPDATE_RELATION == older ]]; then
+      echo '状态: 当前本机版本比云端版本更新，保留本机版本。'
+    elif [[ $UPDATE_RELATION == incomparable ]]; then
+      echo '状态: 云端版本与本机来源不同或无法排序，不自动替换。'
     else
       echo "状态: 已是最新版本（如需同步系统包与主题可运行 sudo spinel-update --full）。"
     fi
   fi
   exit 0
+fi
+
+if [[ ( $UPDATE_RELATION == older || $UPDATE_RELATION == incomparable ) && $FORCE -eq 0 ]]; then
+  echo '[ERROR] 云端版本更旧或无法确认更新顺序，拒绝替换当前系统。如确认需要回退，请显式使用 --force。' >&2
+  exit 1
 fi
 
 if [[ "${UPD_AVAIL}" == "false" && "${FORCE}" -eq 0 && "${MODE}" != "full" ]]; then
