@@ -138,6 +138,7 @@ add_executable(spinel-shell
     ${SPINEL_SYS_SOURCES}
     src/desktop_apps.cpp
     src/wine_launcher.cpp
+    src/windows_runtime.cpp
     src/temp_memory.cpp
     src/theme_manager.cpp
     src/shell/shell_core.cpp
@@ -210,6 +211,7 @@ add_executable(spinel-webui
     src/installer.cpp
     src/desktop_apps.cpp
     src/wine_launcher.cpp
+    src/windows_runtime.cpp
     src/temp_memory.cpp
     src/app_store.cpp
     src/theme_manager.cpp
@@ -303,6 +305,7 @@ add_executable(spinel-files
     src/files_transfer_window.cpp
     src/path_statistics.cpp
     src/files_properties_window.cpp
+    src/files_windows_actions.cpp
     src/spinel_dialog.cpp
     src/windows_apps_window.cpp
     src/windows_runtime_window.cpp
@@ -310,6 +313,7 @@ add_executable(spinel-files
     src/common.cpp
     src/sandbox_manager.cpp
     src/wine_launcher.cpp
+    src/windows_runtime.cpp
     src/temp_memory.cpp
 )
 
@@ -468,6 +472,7 @@ add_executable(spinel-tests
     src/relay_client.cpp
     src/sandbox_stream_codec.cpp
     src/wine_launcher.cpp
+    src/windows_runtime.cpp
     src/temp_memory.cpp
     src/theme_manager.cpp
     src/desktop_apps.cpp
@@ -509,6 +514,17 @@ target_compile_options(spinel-tests PRIVATE
 )
 
 if(Python3_Interpreter_FOUND AND LABWC_EXECUTABLE)
+    add_executable(spinel-native-task-tests tests/native_tasks_tests.cpp
+        src/files_transfer_window.cpp src/file_transfer.cpp src/files_ops.cpp src/files_theme.cpp
+        src/windows_runtime.cpp src/windows_runtime_window.cpp src/wine_launcher.cpp src/spinel_dialog.cpp src/common.cpp)
+    target_include_directories(spinel-native-task-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_definitions(spinel-native-task-tests PRIVATE SPINEL_HAS_WEBKIT=0)
+    target_link_libraries(spinel-native-task-tests PRIVATE PkgConfig::GTK4 PkgConfig::GIO_UNIX)
+    target_compile_options(spinel-native-task-tests PRIVATE -Wall -Wextra)
+    add_test(NAME spinel_native_task_lifetimes COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_native_tasks.py"
+        --binary "$<TARGET_FILE:spinel-native-task-tests>" --labwc "${LABWC_EXECUTABLE}")
+    set_tests_properties(spinel_native_task_lifetimes PROPERTIES TIMEOUT 40 RESOURCE_LOCK spinel_ime_input)
     add_test(NAME spinel_shell_cold_start COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_shell_startup.py"
         --binary "$<TARGET_FILE:spinel-shell>" --labwc "${LABWC_EXECUTABLE}")

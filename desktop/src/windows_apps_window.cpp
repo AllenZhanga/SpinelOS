@@ -23,8 +23,10 @@ struct WindowState {
     bool refresh_requested = false;
     guint refresh_timer = 0;
     GFileMonitor *registry = nullptr;
+    GCancellable *query_cancel = g_cancellable_new();
 
     ~WindowState() {
+        g_cancellable_cancel(query_cancel); g_object_unref(query_cancel);
         if (refresh_timer) g_source_remove(refresh_timer);
         if (registry) {
             g_file_monitor_cancel(registry);
@@ -76,6 +78,17 @@ void watch_launch(GtkWindow *window, GSubprocess *process, const GError *error) 
     }, new PendingAction(window));
 }
 
+void launch_target(GtkWindow *window, const fs::path &target, WineShortcut shortcut = {}) {
+    run_windows_action(window, [target, shortcut](GCancellable *cancel, GError **error) {
+        return shortcut.link.empty() ? launch_windows_executable(target, error, cancel)
+                                     : launch_wine_shortcut(shortcut, error, cancel);
+    }, [target](GtkWindow *window, GSubprocess *process, const GError *error) {
+        if (!process && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_INITIALIZED))
+            show_windows_runtime_dialog(window, target, true);
+        else watch_launch(window, process, error);
+    });
+}
+
 void choose_executable(GtkWindow *window) {
     g_autoptr(GtkFileDialog) dialog = gtk_file_dialog_new();
     gtk_file_dialog_set_title(dialog, "选择要启动的 Windows 程序");
@@ -97,11 +110,7 @@ void choose_executable(GtkWindow *window) {
             show_error(window, "无法启动 Windows 程序", error);
             return;
         }
-        g_autoptr(GError) error = nullptr;
-        g_autoptr(GSubprocess) process = launch_windows_executable(path, &error);
-        if (!process && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_INITIALIZED))
-            show_windows_runtime_dialog(window, path, true);
-        else watch_launch(window, process, error);
+        launch_target(window, path);
     }, new PendingAction(window));
 }
 
@@ -151,32 +160,36 @@ void confirm_uninstall(const AppRow &row) {
             if (!window) return;
             auto &state = *static_cast<WindowState *>(g_object_get_data(G_OBJECT(window), state_key));
             if (state.busy) return;
-            g_autoptr(GError) error = nullptr;
-            g_autoptr(GSubprocess) process = uninstall_wine_app(action->app.key, &error, action->app.target);
-            if (!process) {
-                show_error(window, "无法开始卸载", error);
-                return;
-            }
-            set_busy(state, true, "正在打开卸载程序…");
-            g_subprocess_wait_check_async(process, nullptr,
-                +[](GObject *source, GAsyncResult *result, gpointer data) {
-                    std::unique_ptr<PendingAction> act(static_cast<PendingAction *>(data));
-                    g_autoptr(GError) error = nullptr;
-                    const bool success = g_subprocess_wait_check_finish(G_SUBPROCESS(source), result, &error);
-                    g_autoptr(GtkWindow) window = GTK_WINDOW(g_weak_ref_get(&act->window));
-                    if (!window) return;
-                    auto &state = *static_cast<WindowState *>(g_object_get_data(G_OBJECT(window), state_key));
-                    if (!success) show_error(window, "Windows 应用卸载失败", error);
-                    set_busy(state, false, success ? "请按 Windows 卸载程序的提示操作。" : "卸载程序执行失败。");
+            set_busy(state, true, "正在查询卸载环境…");
+            run_windows_action(window, [action](GCancellable *cancel, GError **error) {
+                return uninstall_wine_app(action->app.key, error, action->app.target, cancel);
+            }, [action](GtkWindow *window, GSubprocess *process, const GError *error) {
+                auto &state = *static_cast<WindowState *>(g_object_get_data(G_OBJECT(window), state_key));
+                if (!process) {
+                    set_busy(state, false, "无法开始卸载，可重试。");
                     if (state.refresh_requested) schedule_refresh(state);
-                }, new PendingAction(window, action->app));
+                    show_error(window, "无法开始卸载", error); return;
+                }
+                set_busy(state, true, "正在打开卸载程序…");
+                g_subprocess_wait_check_async(process, nullptr,
+                    +[](GObject *source, GAsyncResult *result, gpointer data) {
+                        std::unique_ptr<PendingAction> act(static_cast<PendingAction *>(data));
+                        g_autoptr(GError) error = nullptr;
+                        const bool success = g_subprocess_wait_check_finish(G_SUBPROCESS(source), result, &error);
+                        g_autoptr(GtkWindow) window = GTK_WINDOW(g_weak_ref_get(&act->window));
+                        if (!window) return;
+                        auto &state = *static_cast<WindowState *>(g_object_get_data(G_OBJECT(window), state_key));
+                        if (!success) show_error(window, "Windows 应用卸载失败", error);
+                        set_busy(state, false, success ? "请按 Windows 卸载程序的提示操作。" : "卸载程序执行失败。");
+                        if (state.refresh_requested) schedule_refresh(state);
+                    }, new PendingAction(window, action->app));
+            });
         });
 }
 
-void populate_rows(WindowState &state, const std::vector<WineInstalledApp> &apps) {
+void populate_rows(WindowState &state, const std::vector<WineInstalledApp> &apps, const std::vector<WineShortcut> &shortcuts) {
     gtk_list_box_remove_all(state.list);
     gtk_widget_set_visible(GTK_WIDGET(state.list), !apps.empty());
-    const auto shortcuts = list_wine_shortcuts();
     for (const auto &app : apps) {
         const auto *shortcut = find_wine_app_shortcut(app, shortcuts);
         const bool unique_key = !app.key.empty() && g_utf8_validate(app.key.c_str(), app.key.size(), nullptr) &&
@@ -214,21 +227,13 @@ void populate_rows(WindowState &state, const std::vector<WineInstalledApp> &apps
             GtkWindow *window = row.state->window;
             if (row.shortcut.link.empty()) {
                 if (row.app.key.empty() && !row.app.target.empty()) {
-                    g_autoptr(GError) error = nullptr;
-                    g_autoptr(GSubprocess) process = launch_windows_executable(row.app.target, &error);
-                    if (!process && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_INITIALIZED))
-                        show_windows_runtime_dialog(window, row.app.target, true);
-                    else watch_launch(window, process, error);
+                    launch_target(window, row.app.target);
                     return;
                 }
                 choose_executable(window);
                 return;
             }
-            g_autoptr(GError) error = nullptr;
-            g_autoptr(GSubprocess) process = launch_wine_shortcut(row.shortcut, &error);
-            if (!process && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_INITIALIZED))
-                show_windows_runtime_dialog(window, row.shortcut.link, true);
-            else watch_launch(window, process, error);
+            launch_target(window, row.shortcut.link, row.shortcut);
         }), data);
         gtk_box_append(GTK_BOX(row), launch);
 
@@ -270,46 +275,38 @@ void refresh_apps(WindowState &state) {
         set_busy(state, false, "缺少 Windows 兼容环境管理组件，请升级 SpinelOS。");
         return;
     }
-    std::error_code ec;
-    if (!fs::is_regular_file(spinel_wine_prefix() / "system.reg", ec) && windows_runtime_profiles().empty()) {
-        gtk_list_box_remove_all(state.list);
-        gtk_widget_set_visible(GTK_WIDGET(state.list), FALSE);
-        set_busy(state, false, "还没有安装 Windows 应用。可以在文件管理器里右键安装包，选择「运行 Windows 程序」。");
-        return;
-    }
     watch_registry(state);
     set_busy(state, true, "正在读取已安装应用…");
-    g_autoptr(GTask) query = g_task_new(nullptr, nullptr,
+    struct Catalog { std::vector<WineInstalledApp> apps; std::vector<WineShortcut> shortcuts; };
+    g_cancellable_reset(state.query_cancel);
+    g_autoptr(GTask) query = g_task_new(nullptr, state.query_cancel,
         +[](GObject *, GAsyncResult *result, gpointer data) {
             std::unique_ptr<PendingAction> action(static_cast<PendingAction *>(data));
             g_autoptr(GError) error = nullptr;
-            std::unique_ptr<std::vector<WineInstalledApp>> apps(
-                static_cast<std::vector<WineInstalledApp> *>(g_task_propagate_pointer(G_TASK(result), &error)));
+            std::unique_ptr<Catalog> catalog(static_cast<Catalog *>(g_task_propagate_pointer(G_TASK(result), &error)));
             g_autoptr(GtkWindow) window = GTK_WINDOW(g_weak_ref_get(&action->window));
             if (!window) return;
             auto &state = *static_cast<WindowState *>(g_object_get_data(G_OBJECT(window), state_key));
-            if (!apps) {
+            if (!catalog) {
                 set_busy(state, false, error ? error->message : "无法读取已安装的 Windows 应用。");
                 if (state.refresh_requested) schedule_refresh(state);
                 return;
             }
-            populate_rows(state, *apps);
-            const std::string message = apps->empty() ?
+            populate_rows(state, catalog->apps, catalog->shortcuts);
+            const std::string message = catalog->apps.empty() ?
                 "还没有安装 Windows 应用。可以在文件管理器里右键安装包，选择「运行 Windows 程序」。" :
-                std::to_string(apps->size()) + " 个已安装应用";
+                std::to_string(catalog->apps.size()) + " 个已安装应用";
             set_busy(state, false, message.c_str());
             if (state.refresh_requested) schedule_refresh(state);
         }, new PendingAction(state.window));
-    g_task_run_in_thread(query, +[](GTask *task, gpointer, gpointer, GCancellable *) {
-        auto apps = std::make_unique<std::vector<WineInstalledApp>>();
-        GError *error = nullptr;
-        if (!list_wine_installed_apps(*apps, &error)) {
-            g_task_return_error(task, error);
-            return;
-        }
-        g_task_return_pointer(task, apps.release(), +[](gpointer p) {
-            delete static_cast<std::vector<WineInstalledApp> *>(p);
-        });
+    g_task_run_in_thread(query, +[](GTask *task, gpointer, gpointer, GCancellable *cancel) {
+        auto catalog = std::make_unique<Catalog>(); GError *error = nullptr;
+        try {
+            if (!list_wine_installed_apps(catalog->apps, &error, cancel)) { g_task_return_error(task, error); return; }
+            catalog->shortcuts = list_wine_shortcuts(cancel, &error);
+        } catch (const std::exception &failure) { g_set_error(&error, G_IO_ERROR, G_IO_ERROR_FAILED, "%s", failure.what()); }
+        if (error) { g_task_return_error(task, error); return; }
+        g_task_return_pointer(task, catalog.release(), +[](gpointer data) { delete static_cast<Catalog *>(data); });
     });
 }
 
@@ -385,6 +382,7 @@ void show_windows_apps_window(GtkApplication *app) {
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), GTK_WIDGET(list));
 
     auto *state = new WindowState{window, list, status, refresh, install};
+    g_signal_connect_swapped(window, "unrealize", G_CALLBACK(g_cancellable_cancel), state->query_cancel);
     g_object_set_data_full(G_OBJECT(window), state_key, state, +[](gpointer p) { delete static_cast<WindowState *>(p); });
     g_signal_connect(install, "clicked", G_CALLBACK(+[](GtkButton *, gpointer data) {
         auto &state = *static_cast<WindowState *>(data);

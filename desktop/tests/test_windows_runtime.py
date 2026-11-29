@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise runtime preparation without Steam, live downloads or user data."""
 import concurrent.futures
+import contextlib
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -14,6 +15,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 
 sys.dont_write_bytecode = True
 
@@ -81,6 +83,7 @@ class RuntimeTests(unittest.TestCase):
         def fetch(url):
             self.calls.append(url)
             return io.BytesIO(self.payloads[url])
+        self.open_url = self.module.https_open
         self.network = patch.object(self.module, "https_open", side_effect=fetch)
         self.network.start()
 
@@ -97,6 +100,82 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse(self.calls)
         self.assertFalse(self.module.ROOT.exists())
         self.assertFalse(self.module.CONFIG.exists())
+
+    def test_corrupt_profiles_are_isolated_but_owned_prefix_is_not_replaced(self):
+        self.module.prepare(str(self.target), "umu")
+        healthy = self.module.profile_for(str(self.target))
+        broken_id = "2" * 64
+        (self.module.CONFIG / (broken_id + ".json")).write_text('{broken')
+        (self.module.CONFIG / 'notes.json').write_text('not a profile')
+        warning = io.StringIO()
+        with contextlib.redirect_stderr(warning):
+            self.assertEqual(len(self.module.profiles()), 1)
+            self.assertEqual(self.module.profile_for(str(self.target)), healthy)
+            unrelated = self.module.profile_for(str(self.home / 'other.exe'))
+            self.assertNotEqual(unrelated['id'], healthy['id'])
+            inherited = Path(healthy['prefix']) / 'drive_c/program.exe'
+            self.assertEqual(self.module.profile_for(str(inherited))['id'], healthy['id'])
+        self.assertIn('已跳过损坏配置', warning.getvalue())
+        with self.assertRaisesRegex(RuntimeError, '保留原环境'):
+            self.module.profile_for(str(self.module.ROOT / 'apps' / broken_id / 'drive_c/program.exe'))
+        (self.module.CONFIG / (healthy['id'] + '.json')).write_text('{broken')
+        with self.assertRaisesRegex(RuntimeError, '无法读取应用配置'):
+            self.module.profile_for(str(self.target))
+        (self.module.CONFIG / (broken_id + '.json')).unlink()
+        with self.assertRaisesRegex(RuntimeError, '配置缺失'):
+            self.module.profile_for(str(self.module.ROOT / 'apps' / broken_id / 'drive_c/program.exe'))
+
+    def test_catalog_skips_one_broken_runtime_marker(self):
+        self.module.prepare(str(self.target), 'umu')
+        healthy = self.module.profile_for(str(self.target))
+        other = self.home / 'other.exe'; other.touch()
+        self.module.prepare(str(other), 'umu')
+        bad = self.module.profile_for(str(other))
+        (Path(bad['prefix']) / '.spinel-runtime-ready.json').write_text('{broken')
+        output, errors = io.StringIO(), io.StringIO()
+        with patch.object(sys, 'argv', ['spinel-windows', 'list']), contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            self.module.main()
+        self.assertIn('[' + healthy['id'] + ']', output.getvalue())
+        self.assertNotIn('[' + bad['id'] + ']', output.getvalue())
+        self.assertIn('已跳过损坏配置', errors.getvalue())
+
+    def test_proxy_refresh_skips_broken_legacy_and_other_marker(self):
+        self.module.prepare(str(self.target), 'umu')
+        healthy = self.module.profile_for(str(self.target))
+        other = self.home / 'other.exe'; other.touch()
+        self.module.prepare(str(other), 'umu')
+        broken = self.module.profile_for(str(other))
+        (Path(broken['prefix']) / '.spinel-runtime-ready.json').write_text('{broken')
+        self.module.LEGACY.mkdir()
+        (self.module.CONFIG / 'legacy.json').write_text('{broken')
+        with patch.object(sys, 'argv', ['spinel-windows', 'sync-proxy']), contextlib.redirect_stderr(io.StringIO()), patch.object(self.module, 'run_profile') as launch:
+            self.module.main()
+        self.assertEqual(launch.call_count, 1)
+        self.assertEqual(launch.call_args.args[0]['id'], healthy['id'])
+
+    def test_alternate_compression_requires_the_same_build_and_integrity(self):
+        release = json.loads(next(value for key, value in self.payloads.items() if key.startswith('https://api.github.com')))
+        original = release['assets'][0]
+        alternate = dict(original, name=original['name'].replace('.tar.gz', '.tar.xz'))
+        alternate['browser_download_url'] = original['browser_download_url'].replace('.tar.gz', '.tar.xz')
+        release['assets'].append(alternate)
+        self.assertEqual(self.module.release_asset('umu', release)[1]['name'], alternate['name'])
+        alternate.pop('digest')
+        self.assertEqual(self.module.release_asset('umu', release)[1]['name'], original['name'])
+        release['assets'].append(dict(original, name='another-build.tar.gz'))
+        with self.assertRaisesRegex(RuntimeError, '唯一确定'):
+            self.module.release_asset('umu', release)
+
+    def test_upstream_failures_have_actionable_errors(self):
+        # Bypass only the suite's network stub; no real requests are made.
+        open_url = self.open_url
+        for status, headers, message in [(403, {'X-RateLimit-Remaining': '0'}, '额度'),
+                                         (429, {}, '额度'), (503, {}, '暂时不可用'), (404, {}, 'HTTP 404')]:
+            error = HTTPError('https://api.github.com/test', status, 'failure', headers, None)
+            with patch.object(self.module, 'urlopen', side_effect=error), self.assertRaisesRegex(RuntimeError, message):
+                open_url('https://api.github.com/test')
+        with patch.object(self.module, 'urlopen', side_effect=URLError('offline')), self.assertRaisesRegex(RuntimeError, '网络和代理'):
+            open_url('https://api.github.com/test')
 
     def test_prepare_without_steam_and_share_engine(self):
         self.module.prepare(str(self.target), "umu")

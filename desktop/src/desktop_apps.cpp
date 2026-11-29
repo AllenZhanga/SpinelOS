@@ -754,13 +754,24 @@ namespace {
 
 void launch_desktop_entry(const DesktopApp &app) {
     if (app.wine_shortcut) {
-        g_autoptr(GError) error = nullptr;
-        g_autoptr(GSubprocess) process = launch_wine_shortcut(*app.wine_shortcut, &error);
-        if (!process && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_INITIALIZED)) {
-            spawn_argv_logged({"spinel-files", "--windows-runtime-run", app.wine_shortcut->link.string()}, "App:" + app.id);
-            return;
-        }
-        if (!process) notify_app_launch_failure(app.name, error ? error->message : "无法启动 Windows 快捷方式。");
+        struct Launch { WineShortcut shortcut; std::string id, name; };
+        g_autoptr(GTask) task = g_task_new(nullptr, nullptr, +[](GObject *, GAsyncResult *result, gpointer) {
+            const auto &launch = *static_cast<Launch *>(g_task_get_task_data(G_TASK(result)));
+            g_autoptr(GError) error = nullptr;
+            g_autoptr(GSubprocess) process = G_SUBPROCESS(g_task_propagate_pointer(G_TASK(result), &error));
+            if (!process && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_INITIALIZED)) {
+                spawn_argv_logged({"spinel-files", "--windows-runtime-run", launch.shortcut.link.string()}, "App:" + launch.id);
+            } else if (!process) notify_app_launch_failure(launch.name, error ? error->message : "无法启动 Windows 快捷方式。");
+        }, nullptr);
+        g_task_set_task_data(task, new Launch{*app.wine_shortcut, app.id, app.name}, +[](gpointer data) { delete static_cast<Launch *>(data); });
+        g_task_run_in_thread(task, +[](GTask *task, gpointer, gpointer data, GCancellable *cancel) {
+            const auto &launch = *static_cast<Launch *>(data); GError *error = nullptr;
+            GSubprocess *process = nullptr;
+            try { process = launch_wine_shortcut(launch.shortcut, &error, cancel); }
+            catch (const std::exception &failure) { g_set_error(&error, G_IO_ERROR, G_IO_ERROR_FAILED, "%s", failure.what()); }
+            if (process) g_task_return_pointer(task, process, g_object_unref);
+            else g_task_return_error(task, error ? error : g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED, "无法启动 Windows 快捷方式。"));
+        });
         return;
     }
     std::vector<std::string> args;

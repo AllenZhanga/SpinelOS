@@ -6,6 +6,8 @@
 #include <filesystem>
 #include <iostream>
 #include <sys/stat.h>
+#include <sys/resource.h>
+#include <csignal>
 
 using namespace spinel::shot;
 namespace fs = std::filesystem;
@@ -19,7 +21,17 @@ bool equal(cairo_surface_t *a, cairo_surface_t *b) {
     for (int y = 0; y < 96; ++y) for (int x = 0; x < 128; ++x) if (pixel(a,x,y) != pixel(b,x,y)) return false;
     return true;
 }
-int main() {
+int main(int argc, char **argv) {
+    if (argc == 4 && std::string(argv[1]) == "--write-error") {
+        Document doc; std::string error;
+        if (!doc.load(argv[2], error)) return 2;
+        struct rlimit limit{};
+        if (getrlimit(RLIMIT_FSIZE, &limit) != 0) return 2;
+        limit.rlim_cur = 128;
+        std::signal(SIGXFSZ, SIG_IGN);
+        if (setrlimit(RLIMIT_FSIZE, &limit) != 0) return 2;
+        return !doc.save(argv[3], error) && !error.empty() ? 0 : 1;
+    }
     char *directory = g_dir_make_tmp("spinel-shot-model-XXXXXX", nullptr);
     if (!directory) return 2;
     const fs::path root(directory); g_free(directory);
@@ -62,6 +74,14 @@ int main() {
     const auto count=std::distance(fs::directory_iterator(root),fs::directory_iterator{});
     CHECK(!doc.save(root.string(),error)); CHECK(!error.empty());
     CHECK(count==std::distance(fs::directory_iterator(root),fs::directory_iterator{}));
+    // A real short/failed write must leave an existing screenshot untouched,
+    // clean the temporary file and retain its private permissions.
+    gchar *child[] = {argv[0], const_cast<char *>("--write-error"), const_cast<char *>(source.c_str()), const_cast<char *>(output.c_str()), nullptr};
+    int child_status = -1;
+    CHECK(g_spawn_sync(nullptr, child, nullptr, G_SPAWN_DEFAULT, nullptr, nullptr, nullptr, nullptr, &child_status, nullptr));
+    CHECK(child_status == 0 && count==std::distance(fs::directory_iterator(root),fs::directory_iterator{}));
+    Document retained; CHECK(retained.load(output,error));
+    auto retained_image=retained.render(); CHECK(equal(retained_image.get(),covered.get()));
     CHECK(!doc.load((root/"missing.png").string(),error)); CHECK(doc.width()==128);
     Mark tiny; tiny.from={1,1}; tiny.to={1,1}; CHECK(!doc.add(tiny));
     Mark invalid_text; invalid_text.tool=Tool::Text; invalid_text.text=""; CHECK(!doc.add(invalid_text));

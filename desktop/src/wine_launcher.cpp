@@ -18,14 +18,15 @@ namespace fs = std::filesystem;
 namespace {
 
 GSubprocess *spawn_wine(const std::vector<std::string> &args, const fs::path &working_dir,
-                       bool quiet, GError **error, const fs::path &target = {}) {
+                       bool quiet, GError **error, const fs::path &target = {}, GCancellable *cancel = nullptr) {
     g_autofree char *runner = g_find_program_in_path("spinel-windows");
     if (!runner) {
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "缺少 SpinelOS Windows 兼容环境管理组件。");
         return nullptr;
     }
     WindowsRuntimeProfile profile;
-    if (!windows_runtime_profile(target, profile, error)) return nullptr;
+    if (!windows_runtime_profile(target, profile, error, cancel)) return nullptr;
+    if (cancel && g_cancellable_set_error_if_cancelled(cancel, error)) return nullptr;
     if (!profile.ready) {
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_INITIALIZED,
                             "请先准备此应用的兼容环境。默认使用 UMU-Proton，无需安装 Steam。");
@@ -287,7 +288,7 @@ bool wine_is_available() {
     return has_executable("spinel-windows");
 }
 
-GSubprocess *launch_windows_executable(const fs::path &path, GError **error) {
+GSubprocess *launch_windows_executable(const fs::path &path, GError **error, GCancellable *cancel) {
     if (!is_windows_executable(path)) {
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
                             "请选择 Windows EXE、BAT、CMD、MSI 或 LNK 文件。");
@@ -300,19 +301,20 @@ GSubprocess *launch_windows_executable(const fs::path &path, GError **error) {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "无法读取目标路径：%s", ec.message().c_str());
         return nullptr;
     }
-    return spawn_wine({executable.string()}, executable.parent_path(), false, error, executable);
+    return spawn_wine({executable.string()}, executable.parent_path(), false, error, executable, cancel);
 }
 
 fs::path spinel_wine_prefix() {
     return fs::path(g_get_user_data_dir()) / "spinelos" / "wine-prefix";
 }
 
-std::vector<WineShortcut> list_wine_shortcuts() {
+std::vector<WineShortcut> list_wine_shortcuts(GCancellable *cancel, GError **error) {
     std::vector<WineShortcut> shortcuts;
     std::error_code ec;
     const fs::path entries = fs::path(g_get_user_data_dir()) / "applications" / "wine";
     for (fs::recursive_directory_iterator it(entries, fs::directory_options::skip_permission_denied, ec), end;
          !ec && it != end; it.increment(ec)) {
+        if (cancel && g_cancellable_set_error_if_cancelled(cancel, error)) return {};
         if (it->path().extension() != ".desktop") continue;
         std::error_code stat_error;
         if (!it->is_regular_file(stat_error)) continue;
@@ -327,13 +329,21 @@ std::vector<WineShortcut> list_wine_shortcuts() {
     // links directly so applications remain discoverable without that helper.
     std::set<fs::path> seen;
     for (const auto &shortcut : shortcuts) seen.insert(shortcut.link);
-    auto profiles = windows_runtime_profiles();
-    profiles.push_back({"legacy", "", "umu", "", {}, spinel_wine_prefix(), false});
+    // Shortcut discovery only needs managed prefix directories, not engine
+    // readiness. Keep launcher/Dock scans free of Python subprocess queries.
+    std::vector<fs::path> prefixes{spinel_wine_prefix()};
+    const auto managed = fs::path(g_get_user_data_dir()) / "spinelos/windows/apps";
+    ec.clear();
+    for (fs::directory_iterator it(managed, fs::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        if (cancel && g_cancellable_set_error_if_cancelled(cancel, error)) return {};
+        if (is_spinel_windows_prefix(it->path())) prefixes.push_back(it->path());
+    }
     std::set<fs::path> scanned;
-    for (const auto &profile : profiles) {
-        if (!scanned.insert(profile.prefix).second) continue;
+    for (const auto &prefix : prefixes) {
+        if (!scanned.insert(prefix).second) continue;
         ec.clear();
-        const fs::path drive = fs::canonical(profile.prefix / "drive_c", ec);
+        const fs::path drive = fs::canonical(prefix / "drive_c", ec);
         if (ec) continue;
         std::vector<fs::path> menus{drive / "ProgramData/Microsoft/Windows/Start Menu/Programs"};
         ec.clear();
@@ -344,6 +354,7 @@ std::vector<WineShortcut> list_wine_shortcuts() {
             ec.clear();
             for (fs::recursive_directory_iterator it(menu, fs::directory_options::skip_permission_denied, ec), end;
                  !ec && it != end; it.increment(ec)) {
+                if (cancel && g_cancellable_set_error_if_cancelled(cancel, error)) return {};
                 if (g_ascii_strcasecmp(it->path().extension().c_str(), ".lnk") != 0) continue;
                 std::error_code link_error;
                 const fs::path link = fs::canonical(it->path(), link_error);
@@ -362,8 +373,8 @@ std::vector<WineShortcut> list_wine_shortcuts() {
     return shortcuts;
 }
 
-GSubprocess *launch_wine_shortcut(const WineShortcut &shortcut, GError **error) {
-    return spawn_wine({"start", "/unix", shortcut.link.string()}, shortcut.working_dir, false, error, shortcut.link);
+GSubprocess *launch_wine_shortcut(const WineShortcut &shortcut, GError **error, GCancellable *cancel) {
+    return spawn_wine({"start", "/unix", shortcut.link.string()}, shortcut.working_dir, false, error, shortcut.link, cancel);
 }
 
 std::vector<WineInstalledApp> parse_wine_uninstall_registry(std::string_view text, std::string_view root) {
@@ -418,13 +429,15 @@ std::vector<WineInstalledApp> parse_wine_uninstall_registry(std::string_view tex
     return apps;
 }
 
-bool list_wine_installed_apps(std::vector<WineInstalledApp> &apps, GError **error) {
+bool list_wine_installed_apps(std::vector<WineInstalledApp> &apps, GError **error, GCancellable *cancel) {
     // Read Wine's UTF-8 registry snapshots without booting a runtime, installing
     // components or exporting branches through Windows during a list refresh.
-    auto profiles = windows_runtime_profiles();
+    auto profiles = windows_runtime_profiles(cancel, error);
+    if (error && *error) return false;
     profiles.push_back({"legacy", "", "umu", "", {}, spinel_wine_prefix(), false});
     std::set<fs::path> seen;
     for (const auto &profile : profiles) {
+        if (cancel && g_cancellable_set_error_if_cancelled(cancel, error)) return false;
         if (!seen.insert(profile.prefix).second) continue;
         const size_t before = apps.size();
         for (const auto &name : {"system.reg", "user.reg"}) {
@@ -439,6 +452,7 @@ bool list_wine_installed_apps(std::vector<WineInstalledApp> &apps, GError **erro
             const std::string hive = std::string(name) == "system.reg" ? "HKEY_LOCAL_MACHINE" : "HKEY_CURRENT_USER";
             std::string text;
             for (std::string line; std::getline(input, line);) {
+                if (cancel && g_cancellable_set_error_if_cancelled(cancel, error)) return false;
                 if (line.starts_with("[")) {
                     const size_t end = line.find(']');
                     if (end == std::string::npos) continue;
@@ -493,6 +507,6 @@ const WineShortcut *find_wine_app_shortcut(const WineInstalledApp &app, const st
     return best;
 }
 
-GSubprocess *uninstall_wine_app(const std::string &key, GError **error, const fs::path &target) {
-    return spawn_wine({"uninstaller", "--remove", key}, {}, false, error, target);
+GSubprocess *uninstall_wine_app(const std::string &key, GError **error, const fs::path &target, GCancellable *cancel) {
+    return spawn_wine({"uninstaller", "--remove", key}, {}, false, error, target, cancel);
 }

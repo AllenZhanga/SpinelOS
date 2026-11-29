@@ -129,10 +129,26 @@ bool Document::save(const std::string &path, std::string &error) const {
     std::string name = path + ".XXXXXX";
     const int fd = g_mkstemp_full(name.data(), O_RDWR | O_CLOEXEC, 0600);
     if (fd < 0) { error = "无法创建截图文件：" + std::string(std::strerror(errno)); return false; }
-    close(fd);
-    const auto status = cairo_surface_write_to_png(result.get(), name.c_str());
-    if (status != CAIRO_STATUS_SUCCESS) {
-        error = "保存截图失败：" + std::string(cairo_status_to_string(status)); g_unlink(name.c_str()); return false;
+    struct Output { int fd, error = 0; } output{fd};
+    const auto status = cairo_surface_write_to_png_stream(result.get(), +[](void *data, const unsigned char *buffer, unsigned length) {
+        auto &output = *static_cast<Output *>(data);
+        while (length) {
+            const auto count = write(output.fd, buffer, length);
+            if (count < 0 && errno == EINTR) continue;
+            if (count <= 0) { output.error = count < 0 ? errno : EIO; return CAIRO_STATUS_WRITE_ERROR; }
+            buffer += count; length -= static_cast<unsigned>(count);
+        }
+        return CAIRO_STATUS_SUCCESS;
+    }, &output);
+    if (status == CAIRO_STATUS_SUCCESS) {
+        int synced;
+        do { synced = fsync(fd); } while (synced != 0 && errno == EINTR);
+        if (synced != 0) output.error = errno;
+    }
+    if (close(fd) != 0 && !output.error) output.error = errno;
+    if (status != CAIRO_STATUS_SUCCESS || output.error) {
+        error = "保存截图失败：" + std::string(output.error ? std::strerror(output.error) : cairo_status_to_string(status));
+        g_unlink(name.c_str()); return false;
     }
     if (g_rename(name.c_str(), path.c_str()) != 0) {
         error = "无法保存截图：" + std::string(std::strerror(errno)); g_unlink(name.c_str()); return false;

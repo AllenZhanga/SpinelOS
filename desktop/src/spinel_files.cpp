@@ -4,6 +4,7 @@
 #include "files_theme.hpp"
 #include "files_transfer_window.hpp"
 #include "files_properties_window.hpp"
+#include "files_windows_actions.hpp"
 #include "spinel_dialog.hpp"
 #include "sandbox_manager.hpp"
 #include "wine_launcher.hpp"
@@ -712,52 +713,8 @@ void open_terminal_at(const fs::path &dir) {
     spawn_argv_detached({term, "--working-directory", target.string()});
 }
 
-bool open_store_for_missing_wine(GtkWindow *parent, const GError *launch_error) {
-    if (!g_error_matches(launch_error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND) || wine_is_available()) return false;
-    g_autoptr(GError) store_error = nullptr;
-    if (open_wine_store(parent, &store_error)) return true;
-    append_app_log("[Wine] 无法打开应用商店：" + std::string(store_error->message));
-    return false;
-}
-
 bool run_with_wine(FilesWin *fw, const fs::path &path) {
-    g_autoptr(GError) error = nullptr;
-    g_autoptr(GSubprocess) process = launch_windows_executable(path, &error);
-    if (!process) {
-        if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_INITIALIZED)) {
-            show_windows_runtime_dialog(fw->win, path, true);
-            return true;
-        }
-        if (open_store_for_missing_wine(fw->win, error)) {
-            gtk_label_set_text(GTK_LABEL(fw->status_label), "请先准备 Windows 兼容环境，再重新打开此文件。");
-            return true;
-        }
-        show_error_alert(fw, "无法启动 Windows 程序", error->message);
-        return false;
-    }
-
-    g_autofree char *name = g_filename_display_basename(path.c_str());
-    const std::string status = "正在启动 Windows 程序 " + std::string(name) + "。首次运行会初始化虚拟 C 盘。";
-    gtk_label_set_text(GTK_LABEL(fw->status_label), status.c_str());
-
-    struct WineExit {
-        FilesWin *window;
-        std::shared_ptr<std::atomic<bool>> alive;
-    };
-    g_subprocess_wait_check_async(process, nullptr, +[](GObject *object, GAsyncResult *result, gpointer data) {
-        std::unique_ptr<WineExit> ctx(static_cast<WineExit *>(data));
-        g_autoptr(GError) wait_error = nullptr;
-        if (g_subprocess_wait_check_finish(G_SUBPROCESS(object), result, &wait_error) ||
-            !ctx->alive->load()) return;
-        if (wait_error->domain == G_SPAWN_EXIT_ERROR) {
-            // A Windows program can return a nonzero exit code after a normal cancellation.
-            const std::string status = "Windows 程序已退出（代码 " + std::to_string(wait_error->code) + "）。";
-            gtk_label_set_text(GTK_LABEL(ctx->window->status_label), status.c_str());
-            return;
-        }
-        show_error_alert(ctx->window, "Windows 程序运行失败",
-                         std::string(wait_error->message) + "\n日志位于 " + spinel_state_dir() + "/apps.log");
-    }, new WineExit{fw, fw->alive});
+    launch_files_windows_target(fw->win, GTK_LABEL(fw->status_label), path);
     return true;
 }
 

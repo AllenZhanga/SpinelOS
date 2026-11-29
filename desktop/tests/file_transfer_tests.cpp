@@ -2,6 +2,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <chrono>
+#include <thread>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -91,6 +93,9 @@ int main() {
                 }
             }
         }
+        // Exercise cancellation after directory permissions have been applied,
+        // even when fast storage would otherwise finish between UI snapshots.
+        std::this_thread::sleep_for(std::chrono::milliseconds(110));
     };
     CHECK(!move_or_copy_paths_to_dir({readonly},target,true,results,error,options));
     CHECK(protected_copy && last.phase==TransferPhase::Cancelled && no_staging(target));
@@ -105,10 +110,13 @@ int main() {
     if(shared){
         fs::path other(shared);const std::string payload(8*1024*1024,'q');
         const auto large=root/"large.bin";write(large,payload);
-        bool partial=false;std::uintmax_t previous=0;
-        options.progress=[&](const TransferProgress &p){last=p;if(p.phase==TransferPhase::Transferring){CHECK(p.bytes_done>=previous);previous=p.bytes_done;partial|=p.bytes_done>0&&p.bytes_done<p.total_bytes;}};
+        bool partial=false;std::uintmax_t previous=0;unsigned updates=0;
+        const auto started=std::chrono::steady_clock::now();
+        options.progress=[&](const TransferProgress &p){last=p;if(p.phase==TransferPhase::Transferring){CHECK(p.bytes_done>=previous);updates+=p.bytes_done>previous;previous=p.bytes_done;partial|=p.bytes_done>0&&p.bytes_done<p.total_bytes;}};
         CHECK(move_or_copy_paths_to_dir({large},other,true,results,error,options));
         CHECK(partial && last.bytes_done==payload.size() && read(results[0])==payload);
+        const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();
+        CHECK(updates<=static_cast<unsigned>(elapsed/100)+3);
         fs::remove(results[0]);
         // Cancel a cross-device move mid-file: leave its original intact.
         options.progress=[&](const TransferProgress &p){last=p;if(p.phase==TransferPhase::Transferring&&p.bytes_done>0)g_cancellable_cancel(cancel);};
@@ -117,7 +125,7 @@ int main() {
         CHECK(results.empty() && fs::is_empty(other));
         // Keep completed roots while rolling back only the unfinished root.
         g_cancellable_reset(cancel);
-        options.progress=[&](const TransferProgress &p){last=p;if(p.phase==TransferPhase::Transferring&&p.current==large&&p.bytes_done>5)g_cancellable_cancel(cancel);};
+        options.progress=[&](const TransferProgress &p){last=p;if(p.phase==TransferPhase::Transferring&&p.current==large&&p.bytes_done>=5)g_cancellable_cancel(cancel);};
         CHECK(!move_or_copy_paths_to_dir({small,large},other,true,results,error,options));
         CHECK(results.size()==1 && read(other/"small.txt")=="small");
         CHECK(!fs::exists(other/"large.bin") && no_staging(other));

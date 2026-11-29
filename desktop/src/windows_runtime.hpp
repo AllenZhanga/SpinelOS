@@ -1,6 +1,5 @@
 #pragma once
 
-#include "common.hpp"
 #include <gio/gio.h>
 #include <filesystem>
 #include <string>
@@ -12,18 +11,10 @@ struct WindowsRuntimeProfile {
     bool ready = false;
 };
 
-inline bool windows_runtime_command(const std::vector<std::string> &args, std::string &output,
-                                    GError **error) {
-    std::vector<std::string> command{"spinel-windows"};
-    command.insert(command.end(), args.begin(), args.end());
-    int status = 1;
-    if (!run_argv_capture(command, output, status) || status != 0) {
-        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "%s",
-                    output.empty() ? "缺少 Windows 兼容环境管理组件。" : output.c_str());
-        return false;
-    }
-    return true;
-}
+// Synchronous bounded query for worker threads and CLI paths. GTK callers use
+// the window task adapters in windows_runtime_window.hpp.
+bool windows_runtime_command(const std::vector<std::string> &args, std::string &output,
+                             GError **error, GCancellable *cancel = nullptr, unsigned timeout_ms = 5000);
 
 inline WindowsRuntimeProfile windows_runtime_read_profile(GKeyFile *file, const char *group) {
     auto text = [&](const char *key) {
@@ -35,22 +26,22 @@ inline WindowsRuntimeProfile windows_runtime_read_profile(GKeyFile *file, const 
 }
 
 inline bool windows_runtime_profile(const std::filesystem::path &target, WindowsRuntimeProfile &profile,
-                                    GError **error = nullptr) {
+                                    GError **error = nullptr, GCancellable *cancel = nullptr) {
     std::string output;
-    if (!windows_runtime_command({"status", "--target", target.string()}, output, error)) return false;
+    if (!windows_runtime_command({"status", "--target", target.string()}, output, error, cancel)) return false;
     g_autoptr(GKeyFile) file = g_key_file_new();
     if (!g_key_file_load_from_data(file, output.data(), output.size(), G_KEY_FILE_NONE, error)) return false;
     profile = windows_runtime_read_profile(file, "Runtime");
     return true;
 }
 
-inline std::vector<WindowsRuntimeProfile> windows_runtime_profiles() {
+inline std::vector<WindowsRuntimeProfile> windows_runtime_profiles(GCancellable *cancel = nullptr, GError **error = nullptr) {
     std::error_code ec;
     if (!std::filesystem::exists(std::filesystem::path(g_get_user_config_dir()) / "spinelos/windows-apps", ec)) return {};
     std::string output;
-    if (!windows_runtime_command({"list"}, output, nullptr)) return {};
+    if (!windows_runtime_command({"list"}, output, error, cancel)) return {};
     g_autoptr(GKeyFile) file = g_key_file_new();
-    if (!g_key_file_load_from_data(file, output.data(), output.size(), G_KEY_FILE_NONE, nullptr)) return {};
+    if (!g_key_file_load_from_data(file, output.data(), output.size(), G_KEY_FILE_NONE, error)) return {};
     gsize size = 0;
     g_auto(GStrv) groups = g_key_file_get_groups(file, &size);
     std::vector<WindowsRuntimeProfile> result;

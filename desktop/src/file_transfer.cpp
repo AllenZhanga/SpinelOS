@@ -16,6 +16,7 @@ struct Transfer {
     const TransferOptions &options;
     TransferProgress progress;
     Clock::time_point reported{};
+    bool reported_bytes = false;
     bool cancelled() const { return options.cancellable && g_cancellable_is_cancelled(options.cancellable); }
     void report(bool force = false) {
         const auto now = Clock::now();
@@ -161,7 +162,9 @@ void copy_tree(Transfer &task, const fs::path &source, const fs::path &target, s
             c.reported = std::max(c.reported, static_cast<std::uintmax_t>(std::max<goffset>(0, current)));
             c.task->progress.bytes_done = c.baseline + c.reported;
             c.task->progress.total_bytes = std::max(c.task->progress.total_bytes, c.task->progress.bytes_done);
-            c.task->report(true);
+            const bool first = !c.task->reported_bytes && c.task->progress.bytes_done > 0;
+            c.task->reported_bytes |= first;
+            c.task->report(first);
         };
         if (!g_file_copy(from, to, G_FILE_COPY_NOFOLLOW_SYMLINKS, task.options.cancellable, callback, &context, &error))
             fail_gio(source, error);

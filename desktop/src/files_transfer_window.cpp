@@ -16,15 +16,19 @@ struct State {
     TransferProgress progress;
     TransferResult result;
     bool done = false, presented = false, copy = true, error_displayed = false;
-    GtkWindow *window = nullptr;
+    GWeakRef window;
+    bool closed = false;
     GtkWidget *title = nullptr, *current = nullptr, *amount = nullptr, *bar = nullptr, *cancel_button = nullptr;
     Clock::time_point started = Clock::now(), transfer_started{};
     std::function<void(const TransferResult &)> finished;
-    ~State() { g_object_unref(cancel); }
+    State() { g_weak_ref_init(&window, nullptr); }
+    ~State() { g_weak_ref_clear(&window); g_object_unref(cancel); }
 };
 using Shared = std::shared_ptr<State>;
 void request_cancel(State &state) {
-    if (state.error_displayed) { gtk_window_destroy(state.window); return; }
+    g_autoptr(GtkWindow) window = GTK_WINDOW(g_weak_ref_get(&state.window));
+    if (!window || state.closed || !gtk_window_get_application(window)) return;
+    if (state.error_displayed) { gtk_window_destroy(window); return; }
     TransferPhase phase;
     { std::lock_guard lock(state.mutex); phase = state.progress.phase; }
     if (phase == TransferPhase::Finalizing || phase == TransferPhase::Cleaning) return;
@@ -34,13 +38,22 @@ void request_cancel(State &state) {
 }
 gboolean tick(gpointer data) {
     auto state = *static_cast<Shared *>(data);
+    g_autoptr(GtkWindow) window = GTK_WINDOW(g_weak_ref_get(&state->window));
     TransferProgress progress;
     TransferResult result;
     bool done;
     { std::lock_guard lock(state->mutex); progress = state->progress; done = state->done; if (done) result = state->result; }
+    if (!window || state->closed || !gtk_window_get_application(window)) {
+        g_cancellable_cancel(state->cancel);
+        if (!done) return G_SOURCE_CONTINUE;
+        auto finished = std::move(state->finished);
+        if (finished) finished(result);
+        return G_SOURCE_REMOVE;
+    }
     if (done) {
         auto finished = std::move(state->finished);
         if (finished) finished(result);
+        if (state->closed || !gtk_window_get_application(window)) return G_SOURCE_REMOVE;
         if (!result.ok && !result.cancelled) {
             state->error_displayed = true;
             gtk_label_set_text(GTK_LABEL(state->title), state->copy ? "复制失败" : "移动失败");
@@ -53,13 +66,13 @@ gboolean tick(gpointer data) {
             gtk_widget_set_sensitive(state->cancel_button, TRUE);
             gtk_widget_set_tooltip_text(state->cancel_button, "关闭");
             gtk_accessible_update_property(GTK_ACCESSIBLE(state->cancel_button), GTK_ACCESSIBLE_PROPERTY_LABEL, "关闭", -1);
-            gtk_window_present(state->window);
-        } else gtk_window_destroy(state->window);
+            gtk_window_present(window);
+        } else gtk_window_destroy(window);
         return G_SOURCE_REMOVE;
     }
     const auto now = Clock::now();
     if (!state->presented && now - state->started >= std::chrono::milliseconds(250)) {
-        gtk_window_present(state->window); state->presented = true;
+        gtk_window_present(window); state->presented = true;
     }
     const bool copying = progress.phase == TransferPhase::Transferring;
     const bool cancelling = g_cancellable_is_cancelled(state->cancel);
@@ -118,18 +131,19 @@ bool start_files_transfer(GtkApplication *app, GtkWindow *parent, std::vector<st
         result.cancelled = !result.ok && state->progress.phase == TransferPhase::Cancelled;
         state->result = std::move(result); state->done = true;
     })) return false;
-    state->window = GTK_WINDOW(gtk_application_window_new(app));
-    gtk_window_set_title(state->window, copy ? "复制文件" : "移动文件");
-    gtk_window_set_default_size(state->window, 480, 210);
-    gtk_window_set_resizable(state->window, FALSE);
-    gtk_window_set_transient_for(state->window, parent);
-    gtk_window_set_destroy_with_parent(state->window, FALSE);
-    gtk_widget_add_css_class(GTK_WIDGET(state->window), "sf-win");
-    bind_files_window_theme(state->window);
+    auto *window = GTK_WINDOW(gtk_application_window_new(app));
+    g_weak_ref_set(&state->window, window);
+    gtk_window_set_title(window, copy ? "复制文件" : "移动文件");
+    gtk_window_set_default_size(window, 480, 210);
+    gtk_window_set_resizable(window, FALSE);
+    gtk_window_set_transient_for(window, parent);
+    gtk_window_set_destroy_with_parent(window, FALSE);
+    gtk_widget_add_css_class(GTK_WIDGET(window), "sf-win");
+    bind_files_window_theme(window);
     auto *body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
     gtk_widget_set_margin_start(body, 24); gtk_widget_set_margin_end(body, 24);
     gtk_widget_set_margin_top(body, 22); gtk_widget_set_margin_bottom(body, 22);
-    gtk_window_set_child(state->window, body);
+    gtk_window_set_child(window, body);
     auto *head = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
     state->title = gtk_label_new("正在准备文件传输…");
     gtk_widget_add_css_class(state->title, "sf-transfer-title");
@@ -156,9 +170,13 @@ bool start_files_transfer(GtkApplication *app, GtkWindow *parent, std::vector<st
     // Both widget signals and the main-loop timer own state independently of
     // the worker. No worker touches GTK or a destroyed folder window.
     auto *owner = new Shared(state);
-    g_object_set_data_full(G_OBJECT(state->window), "transfer-state", owner, +[](gpointer data) { delete static_cast<Shared *>(data); });
+    g_object_set_data_full(G_OBJECT(window), "transfer-state", owner, +[](gpointer data) { delete static_cast<Shared *>(data); });
     g_signal_connect(state->cancel_button, "clicked", G_CALLBACK(+[](GtkButton *, gpointer data) { request_cancel(**static_cast<Shared *>(data)); }), owner);
-    g_signal_connect(state->window, "close-request", G_CALLBACK(+[](GtkWindow *, gpointer data) -> gboolean {
+    g_signal_connect(window, "unrealize", G_CALLBACK(+[](GtkWidget *, gpointer data) {
+        auto state = *static_cast<Shared *>(data);
+        state->closed = true; g_cancellable_cancel(state->cancel);
+    }), owner);
+    g_signal_connect(window, "close-request", G_CALLBACK(+[](GtkWindow *, gpointer data) -> gboolean {
         auto state = *static_cast<Shared *>(data);
         if (state->error_displayed) return FALSE;
         request_cancel(*state); return TRUE;
