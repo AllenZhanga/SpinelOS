@@ -54,6 +54,7 @@
   - **Spinel 应用中心**：全部采用宿主机原生安装（`pacman` 与官方原生包），覆盖浏览器、LibreOffice、PDF/笔记工具、VS Code、容器工具与本地大模型引擎。
   - **系统监视器 & Spinel Doctor**：独立进程与 `PSS` 内存监控、分类系统/服务/AI 审计日志查看（`?mode=monitor`）以及一键系统体检（`?mode=doctor`）。
   - **精细化系统设置**：Wi-Fi/网络与蓝牙、显示与缩放、声音与电源、交互式全局快捷键录制（自动同步 `labwc`）、Btrfs `snapper` 快照管理与分类「权限与安全」。
+  - **[默认应用](docs/DEFAULT_APPLICATIONS.md)**：按 Linux MIME 标准选择默认浏览器和常见文件类型的打开应用，统一系统打开入口，升级保留账户选择。
 
 ### 3. AI 原生 OS 基础设施与平行沙箱
 > 完整使用与排查说明见 [docs/AI_OS_GUIDE.md](docs/AI_OS_GUIDE.md) · [docs/AI_OS_PLAN.md](docs/AI_OS_PLAN.md)

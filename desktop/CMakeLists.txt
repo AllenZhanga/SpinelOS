@@ -115,6 +115,8 @@ set_source_files_properties(src/shell/sandbox_pip.cpp src/spinel_sandbox_hostd.c
 )
 
 set(SPINEL_SYS_SOURCES
+    src/default_apps.cpp
+    src/sys/default_apps_settings.cpp
     src/sys/network.cpp
     src/sys/display_input.cpp
     src/sys/audio_power.cpp
@@ -373,8 +375,16 @@ set(SPINEL_IME_INSTALL ON)
 set(SPINEL_IME_DEFAULT_DICTIONARY ON)
 add_subdirectory(../input-method "${CMAKE_CURRENT_BINARY_DIR}/input-method")
 
+add_executable(spinel-default-apps-probe tests/default_apps_probe.cpp src/default_apps.cpp)
+target_include_directories(spinel-default-apps-probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(spinel-default-apps-probe PRIVATE PkgConfig::GIO_UNIX)
+
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
+    add_test(NAME spinel_default_apps COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_default_apps.py"
+        --probe "$<TARGET_FILE:spinel-default-apps-probe>" --repo "${CMAKE_CURRENT_SOURCE_DIR}/..")
+    set_tests_properties(spinel_default_apps PROPERTIES TIMEOUT 40)
     add_test(NAME spinel_iso_builder_context COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_iso_builder_context.py"
         --repo "${CMAKE_CURRENT_SOURCE_DIR}/..")

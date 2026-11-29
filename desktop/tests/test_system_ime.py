@@ -48,11 +48,18 @@ with tempfile.TemporaryDirectory(prefix='spinel-system-ime-') as tmp:
     words = installed / 'home/user/.local/share/spinel-ime/personal.log'
     words.parent.mkdir(parents=True)
     words.write_bytes(b'preserve personal words')
+    choices = installed / 'home/user/.config/mimeapps.list'
+    choices.parent.mkdir(parents=True)
+    choices.write_bytes(b'[Default Applications]\ninode/directory=user-files.desktop;\nx-scheme-handler/https=user-browser.desktop;\n')
+    saved_choices = choices.read_bytes()
     # Open readers keep their inode while a replacement is published atomically.
     with old.open('rb') as reader:
         subprocess.run(['bash', str(installer), '--source', str(payload), '--root', str(installed)], check=True)
         assert reader.read() == b'old executing inode'
     assert words.read_bytes() == b'preserve personal words'
+    assert choices.read_bytes() == saved_choices
+    assert (installed / 'etc/xdg/mimeapps.list').read_bytes() == (repo / 'archiso/airootfs/etc/xdg/mimeapps.list').read_bytes()
+    assert (installed / 'usr/share/applications/mimeapps.list').read_bytes() == (repo / 'archiso/airootfs/usr/share/applications/mimeapps.list').read_bytes()
     assert old.read_bytes() == (payload / 'usr/local/bin/spinel-ime').read_bytes()
     assert old.stat().st_mode & 0o777 == 0o755
     assert not (installed / 'etc/systemd/system/multi-user.target.wants/systemd-networkd.service').is_symlink()

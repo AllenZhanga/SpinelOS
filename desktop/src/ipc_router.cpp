@@ -408,13 +408,13 @@ bool dispatch_ipc_command(AppState *state,
         }},
         {"launch:files", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             native_shell_set_cc_visible(s, false);
-            spawn_argv_logged({"spinel-files"}, "Files");
+            open_path_default(home_dir(), "Files:Default");
         }},
         {"desktop:open-folder", +[](AppState *, const IpcRequest &, const IpcHostActions &) {
             std::error_code ec;
             fs::path desk = fs::path(home_dir()) / "Desktop";
             fs::create_directories(desk, ec);
-            spawn_argv_detached({"spinel-files", desk.string()});
+            open_path_default(desk.string(), "DesktopFolder");
         }},
         {"desktop:new-folder", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             std::error_code ec;
@@ -433,15 +433,7 @@ bool dispatch_ipc_command(AppState *state,
         }},
         {"launch:browser", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
             native_shell_set_cc_visible(s, false);
-            if (has_executable("google-chrome-stable")) {
-                launch_browser_command({"google-chrome-stable"}, "Browser:Chrome");
-            } else if (has_executable("chromium")) {
-                launch_browser_command({"chromium"}, "Browser:Chromium");
-            } else if (has_executable("firefox")) {
-                launch_browser_command({"firefox"}, "Browser:Firefox");
-            } else if (a.open_store) {
-                a.open_store(s, "");
-            }
+            if (!launch_default_browser() && a.open_store) a.open_store(s, "");
         }},
         {"games:open", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
             native_shell_set_cc_visible(s, false);
@@ -565,6 +557,12 @@ bool dispatch_ipc_command(AppState *state,
         }},
         {"settings:mic-mute", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             toggle_mic_mute(s);
+        }},
+        {"settings:default-apps-get", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
+            push_default_apps(s);
+        }},
+        {"settings:default-apps-set", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            set_default_app(s, r.param("type"), r.param("app"));
         }},
         {"settings:shortcuts-get", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             push_shortcuts_config(s);
@@ -913,7 +911,7 @@ bool dispatch_ipc_command(AppState *state,
                 return;
             }
             if (tab == "wifi" || tab == "bt" || tab == "display" || tab == "devices" || tab == "audio" || tab == "shortcuts" ||
-                tab == "perf" || tab == "appearance" || tab == "perms" || tab == "snapshots" || tab == "updates" || tab == "relay") {
+                tab == "perf" || tab == "default-apps" || tab == "appearance" || tab == "perms" || tab == "snapshots" || tab == "updates" || tab == "relay") {
                 native_shell_set_cc_visible(s, false);
                 if (a.open_settings) a.open_settings(s, tab);
             }

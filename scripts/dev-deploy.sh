@@ -138,9 +138,7 @@ if [ "$MODE" != "ui" ]; then
     fi
   done
   sudo update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
-  if command -v xdg-mime >/dev/null 2>&1; then
-    xdg-mime default org.spinelos.files.desktop inode/directory >/dev/null 2>&1 || true
-  fi
+  # User MIME choices override /etc/xdg/mimeapps.list and survive upgrades.
 fi
 sudo mkdir -p /usr/share/spinel-shell/ui
 sudo cp -a /tmp/spinel-dev/ui/. /usr/share/spinel-shell/ui/

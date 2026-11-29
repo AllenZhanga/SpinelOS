@@ -478,7 +478,7 @@ void export_custom_theme_template() {
                 << "ui_accent2=#fb7185\n";
         }
     }
-    spawn_argv_detached({"spinel-files", dir.string()});
+    open_path_default(dir.string(), "ThemeFolder");
 }
 
 std::string get_custom_wallpaper_image() {

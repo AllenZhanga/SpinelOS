@@ -376,6 +376,10 @@
         </button>
 
         <div class="settings-nav-group">个性化与游戏</div>
+        <button type="button" class="settings-nav-item" role="tab" aria-selected="false" aria-controls="tab-default-apps" data-cmd="settings:tab:default-apps">
+          <span class="settings-nav-ico ico-blue"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="12" height="12" rx="2"/><path d="M2 6h12M6 6v8"/></svg></span>
+          <span>默认应用</span>
+        </button>
         <button type="button" class="settings-nav-item" role="tab" aria-selected="false" aria-controls="tab-appearance" data-cmd="settings:tab:appearance">
           <span class="settings-nav-ico ico-pink"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="6.2" cy="6.4" r="1" fill="currentColor" stroke="none"/><circle cx="9.8" cy="6.4" r="1" fill="currentColor" stroke="none"/><circle cx="8" cy="9.8" r="1" fill="currentColor" stroke="none"/></svg></span>
           <span>外观与输入法</span>
@@ -412,6 +416,16 @@
           <span id="settings-page-sub" class="settings-header-sub">管理网络接口、无线连接与全局代理</span>
         </div>
       </header>
+
+    <div id="tab-default-apps" class="win-body hidden" role="tabpanel">
+      <section class="set-section">
+        <div class="set-head"><h3>默认打开方式</h3>
+          <button type="button" id="btn-default-apps-refresh" class="btn small">刷新应用</button></div>
+        <p class="muted-hint">选择会保存到当前账户，供遵循 Linux 标准的应用使用。系统更新会保留你的选择。列表为空时，可先安装支持对应类型的应用。</p>
+        <p id="default-apps-feedback" class="muted-hint" role="status" aria-live="polite"></p>
+      </section>
+      <div id="default-apps-list"><p class="muted-hint">正在读取默认应用…</p></div>
+    </div>
 
     <div id="tab-wifi" class="win-body" role="tabpanel">
       <section class="set-section">
@@ -1978,6 +1992,7 @@
   <script defer src="js/bridge.js"></script>
   <script defer src="js/games_store.js"></script>
   <script defer src="js/settings_core.js"></script>
+  <script defer src="js/settings_default_apps.js"></script>
   <script defer src="js/settings_network_devices.js"></script>
   <script defer src="js/settings_security_ops.js"></script>
   <script defer src="js/settings_monitor_doctor.js"></script>

@@ -1161,6 +1161,10 @@ body.low-fx .lg-orb {
 }
 
 /* Unified Settings Sections & Grouped Lists */
+#default-apps-list {
+  display: contents;
+}
+
 .set-section {
   display: flex;
   flex-direction: column;

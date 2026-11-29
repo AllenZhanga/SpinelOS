@@ -194,6 +194,16 @@ int main(int argc, char **argv) {
     spinel_test::TempHomeGuard guard(private_input_bus);
 
     if (suite == "all" || suite == "core") {
+        AppState defaults_state;
+        EXPECT(dispatch_ipc_command(&defaults_state, "settings:default-apps-get", {}));
+        EXPECT(dispatch_ipc_command(&defaults_state,
+            R"({"method":"settings:default-apps-set","params":{"type":"not-a-role","app":"../invalid.desktop"}})", {}));
+        static std::string opened_defaults_tab;
+        IpcHostActions defaults_actions;
+        defaults_actions.open_settings = +[](AppState *, const std::string &tab) { opened_defaults_tab = tab; };
+        EXPECT(dispatch_ipc_command(&defaults_state, "settings:open:default-apps", defaults_actions));
+        EXPECT(opened_defaults_tab == "default-apps");
+
         spinel_test::run_core_tests();
         spinel_test::test_builtin_wallpaper_ipc();
         spinel_test::test_desktop_icon_layout();

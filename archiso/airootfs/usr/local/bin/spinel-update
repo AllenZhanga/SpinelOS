@@ -416,9 +416,7 @@ apply_stage_and_restart() {
       SPINEL_NO_KILL_WEBUI="${NO_KILL_WEBUI}" \
       bash -s <<'RESTART_EOF'
 set -u
-if command -v xdg-mime >/dev/null 2>&1; then
-  xdg-mime default org.spinelos.files.desktop inode/directory >/dev/null 2>&1 || true
-fi
+# User MIME choices override /etc/xdg/mimeapps.list and survive upgrades.
 WAYLAND_SOCK="$(ls "${XDG_RUNTIME_DIR}"/wayland-* 2>/dev/null | grep -v '\.lock$' | head -n1 || true)"
 if [[ -z "${WAYLAND_SOCK}" ]]; then
   echo "[WARN] 未检测到活跃的 Wayland 桌面会话，文件已更新，下次登录桌面即生效。"

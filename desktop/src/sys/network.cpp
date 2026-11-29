@@ -1,3 +1,4 @@
+#include "default_apps.hpp"
 #include "system_control.hpp"
 #include "sys_internal.hpp"
 #include "ai/os_atomics.hpp"
@@ -374,42 +375,46 @@ void launch_browser_command(std::vector<std::string> args, const std::string &ta
     spawn_argv_logged(args, tag, envs, working_dir);
 }
 
+namespace {
+GAppLaunchContext *default_launch_context() {
+    GdkDisplay *display = gdk_display_get_default();
+    auto *context = display ? G_APP_LAUNCH_CONTEXT(gdk_display_get_app_launch_context(display)) : g_app_launch_context_new();
+    g_app_launch_context_setenv(context, "XDG_CURRENT_DESKTOP", "SpinelOS:GNOME");
+    for (const auto &kv : build_effective_proxy_envs()) g_app_launch_context_setenv(context, kv.first.c_str(), kv.second.c_str());
+    return context;
+}
+}
+bool open_default_uri(const std::string &uri, const std::string &tag) {
+    g_autoptr(GAppLaunchContext) context = default_launch_context();
+    g_autoptr(GError) error = nullptr;
+    const bool ok = spinel::defaults::launch_uri(uri, context, &error);
+    if (!ok) append_app_log("[" + tag + "] " + (error ? error->message : "无法打开默认应用。"));
+    return ok;
+}
+bool open_path_default(const std::string &path, const std::string &tag) {
+    g_autoptr(GFile) file = g_file_new_for_path(path.c_str());
+    g_autofree char *uri = g_file_get_uri(file);
+    return uri && open_default_uri(uri, tag);
+}
+
+bool launch_default_browser(const std::string &tag) {
+    g_autoptr(GAppLaunchContext) context = default_launch_context();
+    g_autoptr(GError) error = nullptr;
+    const bool ok = spinel::defaults::launch_browser(context, &error);
+    if (!ok) append_app_log("[" + tag + "] " + (error ? error->message : "无法打开默认浏览器。"));
+    return ok;
+}
+
 bool open_url_in_browser(const std::string &url, const std::string &tag) {
     std::string clean = trim_copy(url);
     if (clean.rfind("https://", 0) != 0 && clean.rfind("http://", 0) != 0) {
         return false;
     }
-    for (const char *ch : {" ", "\t", "\r", "\n", "\"", "'"}) {
+    for (const char *ch : {" ", "\t", "\r", "\n"}) {
         if (clean.find(ch) != std::string::npos) return false;
     }
 
-    static const char *kBrowsers[] = {
-        "google-chrome-stable",
-        "chromium",
-        "firefox",
-        "brave",
-        "microsoft-edge-stable",
-        "vivaldi-stable"
-    };
-    for (const char *bin : kBrowsers) {
-        if (has_executable(bin)) {
-            launch_browser_command({bin, clean}, tag);
-            return true;
-        }
-    }
-
-    if (has_executable("xdg-open") && has_executable("xdg-mime")) {
-        std::string handler_out;
-        int rc = 1;
-        if (run_argv_capture({"xdg-mime", "query", "default", "x-scheme-handler/https"}, handler_out, rc) &&
-            rc == 0 && !trim_copy(handler_out).empty()) {
-            auto envs = build_effective_proxy_envs();
-            envs.emplace_back("XDG_CURRENT_DESKTOP", "SpinelOS:GNOME");
-            spawn_argv_logged({"xdg-open", clean}, tag, envs);
-            return true;
-        }
-    }
-    return false;
+    return open_default_uri(clean, tag);
 }
 
 void sync_process_proxy_env() {

@@ -78,5 +78,11 @@ if [[ -f $payload/etc/systemd/system-preset/00-spinel-network.preset ]]; then
   done
   if ((${#network_units[@]})); then systemctl --root="$root" disable "${network_units[@]}"; fi
 fi
+if [[ -f $payload/etc/xdg/mimeapps.list ]]; then
+  install -Dm644 "$payload/etc/xdg/mimeapps.list" "${root%/}/etc/xdg/mimeapps.list"
+fi
+if [[ -f $payload/usr/share/applications/mimeapps.list ]]; then
+  install -Dm644 "$payload/usr/share/applications/mimeapps.list" "${root%/}/usr/share/applications/mimeapps.list"
+fi
 if [[ $root == / ]]; then remove_legacy_packages; fi
 if [[ -f $payload/etc/spinelos/version ]]; then install -Dm644 "$payload/etc/spinelos/version" "${root%/}/etc/spinelos/version"; fi

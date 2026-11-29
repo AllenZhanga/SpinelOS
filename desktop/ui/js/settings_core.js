@@ -17,6 +17,7 @@
       audio: { title: "声音与电源", sub: "调节主音量、麦克风增益、性能档位与锁屏" },
       shortcuts: { title: "键盘与快捷键", sub: "自定义全局组合键并查看内置桌面快捷键" },
       perf: { title: "游戏性能", sub: "配置 MangoHud、帧率上限、FSR 与 GameMode" },
+      "default-apps": { title: "默认应用", sub: "选择网页链接和常见文件类型的打开应用" },
       appearance: { title: "外观与输入法", sub: "主题风格、桌面壁纸、Dock 栏与中文输入法" },
       updates: { title: "系统更新", sub: "Spinel OS 在线/离线升级与软件包镜像维护" },
       perms: { title: "权限与安全", sub: "AI Agent 能力边界、平行沙箱与系统授权保护" },
@@ -48,6 +49,7 @@
     });
 
     const tabRefreshCmds = {
+      "default-apps": ["settings:default-apps-get"],
       wifi: ["settings:wifi-list"],
       bt: ["settings:bt-status"],
       relay: ["relay:state-get"],

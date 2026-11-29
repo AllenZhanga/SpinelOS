@@ -1,3 +1,4 @@
+#include "default_apps.hpp"
 #include "desktop_apps.hpp"
 #include "common.hpp"
 #include "native_shell.hpp"
@@ -828,16 +829,14 @@ bool launch_cmd_in_sandbox(const std::string &cmd, std::string &error_out) {
     std::vector<std::string> argv;
     if (c == "launch:terminal") {
         argv = {has_executable("spinel-terminal") ? "spinel-terminal" : (has_executable("ptyxis") ? "ptyxis" : "foot")};
-    } else if (c == "launch:files") {
-        argv = {"spinel-files"};
-    } else if (c == "launch:browser") {
-        if (has_executable("google-chrome-stable")) argv = {"google-chrome-stable"};
-        else if (has_executable("chromium")) argv = {"chromium"};
-        else if (has_executable("firefox")) argv = {"firefox"};
-        else {
-            error_out = "未找到可用浏览器";
-            return false;
-        }
+    } else if (c == "launch:browser" || c == "launch:files") {
+        g_autoptr(GAppInfo) app = c == "launch:browser" ? spinel::defaults::browser()
+            : g_app_info_get_default_for_type("inode/directory", false);
+        const char *id = app ? g_app_info_get_id(app) : nullptr;
+        if (!id) { error_out = "未找到可用的默认应用。"; return false; }
+        std::string desktop_id(id);
+        if (desktop_id.ends_with(".desktop")) desktop_id.resize(desktop_id.size() - 8);
+        if (!resolve_desktop_app_argv(desktop_id, argv, error_out)) return false;
     } else if (c.rfind("app:launch:", 0) == 0) {
         std::string id = c.substr(11);
         if (!resolve_desktop_app_argv(id, argv, error_out)) return false;

@@ -107,15 +107,13 @@ void clear_desktop_shortcut_selection(NativeShellState *ns) {
 void open_desktop_entry(const std::string &path, bool is_dir, bool is_exec, bool is_desktop_file) {
     if (path.empty()) return;
     if (is_dir) {
-        spawn_argv_detached({"spinel-files", path});
+        open_path_default(path, "DesktopEntry");
     } else if (is_desktop_file) {
         launch_desktop_app_file(path);
     } else if (is_exec && ::access(path.c_str(), X_OK) == 0) {
         spawn_argv_detached({path});
-    } else if (has_executable("xdg-open")) {
-        spawn_argv_detached({"xdg-open", path});
     } else {
-        spawn_argv_detached({"spinel-files", path});
+        open_path_default(path, "DesktopEntry");
     }
 }
 
