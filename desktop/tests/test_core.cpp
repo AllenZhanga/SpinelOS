@@ -1089,6 +1089,23 @@ void test_async_tasks_and_files_ops() {
     EXPECT(early.code.load() == 42);
     EXPECT(early.tag == "App:crash-test");
 
+    // A nonzero exit is still an error without a per-launch handoff proof.
+    g_early_ptr = &early; early.called.store(false);
+    set_spawn_early_exit_handler(+[](const std::string &, int code, int, const std::string &) {
+        if (g_early_ptr) { g_early_ptr->code.store(code); g_early_ptr->called.store(true); }
+    });
+    spawn_argv_logged({"sh", "-c", "exit 34"}, "App:generic-34");
+    for (int i = 0; i < 60 && !early.called.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT(early.called.load() && early.code.load() == 34);
+    early.called.store(false);
+    auto checked = std::make_shared<std::atomic<bool>>(false);
+    spawn_argv_logged({"sh", "-c", "exit 34"}, "App:verified-handoff", {}, {}, [checked](int code, int signal) {
+        const bool accepted = code == 34 && !signal; checked->store(true); return accepted;
+    });
+    for (int i = 0; i < 60 && !checked->load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT(checked->load() && !early.called.load());
+    set_spawn_early_exit_handler(nullptr); g_early_ptr = nullptr;
+
     // Disk volume mount parsing ("此电脑" drive & space summary)
     const std::string sample_mounts =
         "proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\n"

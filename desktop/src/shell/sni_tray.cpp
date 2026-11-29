@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -70,6 +71,12 @@ struct SniItemRecord {
 
 struct SniHostState {
     bool initialized = false;
+    bool watcher_owned = false;
+    uint64_t generation = 0;
+    uint64_t next_revision = 0;
+    std::map<std::string, uint64_t> name_revisions;
+    std::map<std::string, std::string> named_owners;
+    std::map<std::string, std::set<std::string>> named_paths;
     GDBusConnection *bus = nullptr;
     GDBusNodeInfo *watcher_node = nullptr;
     guint watcher_owner_id = 0;
@@ -109,16 +116,14 @@ void schedule_notify_changed() {
 }
 
 void fetch_sni_item_properties(const std::string &service_key);
+void apply_sni_properties_variant(SniItemRecord &rec, GVariant *dict_v);
 
-void register_sni_item(const std::string &service_arg, const std::string &sender_bus) {
-    std::string bus_name, obj_path, key;
-    if (!parse_sni_service_id(service_arg, sender_bus, bus_name, obj_path, key)) {
-        return;
-    }
-
+void add_sni_item(const std::string &bus_name, const std::string &obj_path, GVariant *properties = nullptr) {
+    const auto key = bus_name + obj_path;
     auto existing = g_sni.items.find(key);
     if (existing != g_sni.items.end()) {
-        fetch_sni_item_properties(key);
+        if (properties) { apply_sni_properties_variant(*existing->second, properties); schedule_notify_changed(); }
+        else fetch_sni_item_properties(key);
         return;
     }
 
@@ -155,8 +160,78 @@ void register_sni_item(const std::string &service_arg, const std::string &sender
 
     g_sni.items[key] = std::move(rec);
     emit_changed_signal_dbus("StatusNotifierItemRegistered", key);
-    fetch_sni_item_properties(key);
+    if (properties) apply_sni_properties_variant(*g_sni.items[key], properties);
+    else fetch_sni_item_properties(key);
     schedule_notify_changed();
+}
+
+bool discoverable_sni_name(const std::string &name) {
+    return g_dbus_is_name(name.c_str()) &&
+        (name.starts_with("org.kde.StatusNotifierItem-") || name.starts_with("org.freedesktop.StatusNotifierItem-"));
+}
+struct ItemRequest {
+    std::string name, path, owner;
+    uint64_t generation, revision;
+    bool probe;
+    bool current() const {
+        const auto it = g_sni.name_revisions.find(name);
+        return g_sni.initialized && g_sni.watcher_owned && generation == g_sni.generation &&
+            it != g_sni.name_revisions.end() && it->second == revision;
+    }
+};
+void resolve_named_item(const std::string &name, const std::string &path, bool probe) {
+    const auto revision = g_sni.name_revisions.try_emplace(name, ++g_sni.next_revision).first->second;
+    auto *request = new ItemRequest{name, path, {}, g_sni.generation, revision, probe};
+    g_dbus_connection_call(g_sni.bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+        "GetNameOwner", g_variant_new("(s)", name.c_str()), G_VARIANT_TYPE("(s)"), G_DBUS_CALL_FLAGS_NONE, 1500, nullptr,
+        +[](GObject *source, GAsyncResult *result, gpointer data) {
+            std::unique_ptr<ItemRequest> request(static_cast<ItemRequest *>(data));
+            g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, nullptr);
+            if (!reply || !request->current()) return;
+            const char *owner = nullptr; g_variant_get(reply, "(&s)", &owner); request->owner = owner;
+            g_sni.named_owners[request->name] = owner;
+            g_sni.named_paths[request->name].insert(request->path);
+            if (!request->probe) { add_sni_item(owner, request->path); return; }
+            // A conventional bus name alone is not evidence of an SNI object.
+            // Probe the resolved owner without activating absent services.
+            auto *probe_request = request.release();
+            g_dbus_connection_call(G_DBUS_CONNECTION(source), owner, probe_request->path.c_str(),
+                "org.freedesktop.DBus.Properties", "GetAll", g_variant_new("(s)", kItemIface),
+                G_VARIANT_TYPE("(a{sv})"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 1500, nullptr,
+                +[](GObject *source, GAsyncResult *result, gpointer data) {
+                    std::unique_ptr<ItemRequest> request(static_cast<ItemRequest *>(data));
+                    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, nullptr);
+                    if (!reply || !request->current()) return;
+                    g_autoptr(GVariant) properties = g_variant_get_child_value(reply, 0);
+                    const char *id = nullptr, *status = nullptr;
+                    if (!g_variant_lookup(properties, "Id", "&s", &id) || !id || !*id ||
+                        !g_variant_lookup(properties, "Status", "&s", &status) ||
+                        (std::strcmp(status, "Active") && std::strcmp(status, "Passive") && std::strcmp(status, "NeedsAttention"))) return;
+                    add_sni_item(request->owner, request->path, properties);
+                }, probe_request);
+        }, request);
+}
+void register_sni_item(const std::string &service_arg, const std::string &sender_bus) {
+    std::string bus_name, obj_path, key;
+    if (!parse_sni_service_id(service_arg, sender_bus, bus_name, obj_path, key)) return;
+    // The owner/path key deduplicates discovery, well-known-name registration
+    // and registration by the application's unique sender connection.
+    if (g_sni.watcher_owned && bus_name.front() != ':') resolve_named_item(bus_name, obj_path, false);
+    else add_sni_item(bus_name, obj_path);
+}
+void discover_existing_sni_items() {
+    auto *generation = new uint64_t(g_sni.generation);
+    g_dbus_connection_call(g_sni.bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+        "ListNames", nullptr, G_VARIANT_TYPE("(as)"), G_DBUS_CALL_FLAGS_NONE, 1500, nullptr,
+        +[](GObject *source, GAsyncResult *result, gpointer data) {
+            std::unique_ptr<uint64_t> generation(static_cast<uint64_t *>(data));
+            g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, nullptr);
+            if (!reply || !g_sni.initialized || !g_sni.watcher_owned || *generation != g_sni.generation) return;
+            g_autoptr(GVariant) names = g_variant_get_child_value(reply, 0);
+            GVariantIter it; const char *name = nullptr; g_variant_iter_init(&it, names);
+            while (g_variant_iter_next(&it, "&s", &name))
+                if (discoverable_sni_name(name)) resolve_named_item(name, "/StatusNotifierItem", true);
+        }, generation);
 }
 
 void unregister_sni_item(const std::string &key) {
@@ -246,7 +321,7 @@ void fetch_sni_item_properties(const std::string &service_key) {
     auto it = g_sni.items.find(service_key);
     if (it == g_sni.items.end() || it->second->loading) return;
     it->second->loading = true;
-    auto *key_copy = new std::string(service_key);
+    auto *key_copy = new std::pair<std::string, uint64_t>(service_key, g_sni.generation);
 
     g_dbus_connection_call(
         g_sni.bus,
@@ -260,15 +335,15 @@ void fetch_sni_item_properties(const std::string &service_key) {
         3000,
         nullptr,
         +[](GObject *src, GAsyncResult *res, gpointer d) {
-            std::unique_ptr<std::string> key(static_cast<std::string *>(d));
+            std::unique_ptr<std::pair<std::string, uint64_t>> key(static_cast<std::pair<std::string, uint64_t> *>(d));
             GError *err = nullptr;
             GVariant *ret = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, &err);
-            if (!g_sni.initialized) {
+            if (!g_sni.initialized || key->second != g_sni.generation) {
                 if (ret) g_variant_unref(ret);
                 if (err) g_error_free(err);
                 return;
             }
-            auto found = g_sni.items.find(*key);
+            auto found = g_sni.items.find(key->first);
             if (found != g_sni.items.end()) {
                 found->second->loading = false;
                 if (ret) {
@@ -277,7 +352,7 @@ void fetch_sni_item_properties(const std::string &service_key) {
                     g_variant_unref(dict);
                     schedule_notify_changed();
                 } else if (err && g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_SERVICE_UNKNOWN)) {
-                    unregister_sni_item(*key);
+                    unregister_sni_item(key->first);
                 }
             }
             if (ret) g_variant_unref(ret);
@@ -349,6 +424,7 @@ const GDBusInterfaceVTable kWatcherVTable = {
 
 void sync_items_from_external_watcher() {
     if (!g_sni.bus) return;
+    auto *generation = new uint64_t(g_sni.generation);
     g_dbus_connection_call(
         g_sni.bus,
         kWatcherBusName,
@@ -360,10 +436,11 @@ void sync_items_from_external_watcher() {
         G_DBUS_CALL_FLAGS_NONE,
         3000,
         nullptr,
-        +[](GObject *src, GAsyncResult *res, gpointer) {
+        +[](GObject *src, GAsyncResult *res, gpointer data) {
+            std::unique_ptr<uint64_t> generation(static_cast<uint64_t *>(data));
             GVariant *ret = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, nullptr);
             if (!ret) return;
-            if (g_sni.initialized) {
+            if (g_sni.initialized && *generation == g_sni.generation && !g_sni.watcher_owned) {
                 GVariant *boxed = nullptr;
                 g_variant_get(ret, "(v)", &boxed);
                 if (boxed && g_variant_is_of_type(boxed, G_VARIANT_TYPE("as"))) {
@@ -378,7 +455,7 @@ void sync_items_from_external_watcher() {
             }
             g_variant_unref(ret);
         },
-        nullptr);
+        generation);
 }
 
 /* ==================== Tray Icon Rendering Helpers ==================== */
@@ -1014,6 +1091,7 @@ bool convert_argb32_be_to_cairo_argb32(const uint8_t *src_be,
 void init_sni_tray(SniTrayChangedFn on_changed, void *user_data) {
     if (g_sni.initialized) return;
     g_sni.initialized = true;
+    ++g_sni.generation;
     g_sni.on_changed = on_changed;
     g_sni.on_changed_user = user_data;
 
@@ -1043,10 +1121,21 @@ void init_sni_tray(SniTrayChangedFn on_changed, void *user_data) {
         G_BUS_NAME_OWNER_FLAGS_NONE,
         +[](GDBusConnection *, const gchar *, gpointer) {
             if (!g_sni.initialized) return;
+            // Revalidate an external watcher's records when we take ownership.
+            // Its well-known keys must not coexist with our owner/path keys.
+            std::vector<std::string> previous;
+            for (const auto &[key, item] : g_sni.items) previous.push_back(key);
+            for (const auto &key : previous) unregister_sni_item(key);
+            ++g_sni.generation;
+            g_sni.name_revisions.clear(); g_sni.named_owners.clear(); g_sni.named_paths.clear();
+            g_sni.watcher_owned = true;
+            for (const auto &key : previous) register_sni_item(key, "");
             emit_changed_signal_dbus("StatusNotifierHostRegistered", "");
+            discover_existing_sni_items();
         },
         +[](GDBusConnection *conn, const gchar *, gpointer) {
             if (!g_sni.initialized) return;
+            g_sni.watcher_owned = false;
             // Another watcher already exists: register ourselves as host & subscribe.
             g_dbus_connection_call(
                 conn, kWatcherBusName, kWatcherObjPath, kWatcherIface,
@@ -1079,7 +1168,28 @@ void init_sni_tray(SniTrayChangedFn on_changed, void *user_data) {
             const gchar *old_owner = nullptr;
             const gchar *new_owner = nullptr;
             g_variant_get(params, "(&s&s&s)", &name, &old_owner, &new_owner);
-            if (!name || (new_owner && *new_owner)) return;
+            if (!name) return;
+            if (g_sni.watcher_owned && name[0] != ':') {
+                if (new_owner && *new_owner) {
+                    if (g_sni.name_revisions.contains(name) || discoverable_sni_name(name))
+                        g_sni.name_revisions[name] = ++g_sni.next_revision;
+                } else g_sni.name_revisions.erase(name);
+                auto owner = g_sni.named_owners.find(name);
+                if (owner != g_sni.named_owners.end()) {
+                    const auto previous_owner = owner->second;
+                    const auto paths = g_sni.named_paths[name];
+                    g_sni.named_owners.erase(owner); g_sni.named_paths.erase(name);
+                    for (const auto &path : paths) {
+                        const bool alias = std::any_of(g_sni.named_owners.begin(), g_sni.named_owners.end(), [&](const auto &entry) {
+                            return entry.second == previous_owner && g_sni.named_paths[entry.first].contains(path);
+                        });
+                        if (!alias) unregister_sni_item(previous_owner + path);
+                    }
+                }
+                if (new_owner && *new_owner && discoverable_sni_name(name))
+                    resolve_named_item(name, "/StatusNotifierItem", true);
+            }
+            if (new_owner && *new_owner) return;
 
             std::vector<std::string> stale;
             for (const auto &kv : g_sni.items) {
@@ -1121,6 +1231,9 @@ void init_sni_tray(SniTrayChangedFn on_changed, void *user_data) {
 void shutdown_sni_tray() {
     if (!g_sni.initialized) return;
     g_sni.initialized = false;
+    g_sni.watcher_owned = false;
+    ++g_sni.generation;
+    g_sni.name_revisions.clear(); g_sni.named_owners.clear(); g_sni.named_paths.clear();
     g_sni.on_changed = nullptr;
     g_sni.on_changed_user = nullptr;
     if (g_sni.notify_idle_id != 0) {

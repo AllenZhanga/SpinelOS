@@ -137,6 +137,7 @@ add_executable(spinel-shell
     src/steam_library.cpp
     ${SPINEL_SYS_SOURCES}
     src/desktop_apps.cpp
+    src/app_launch_outcome.cpp
     src/wine_launcher.cpp
     src/windows_runtime.cpp
     src/temp_memory.cpp
@@ -210,6 +211,7 @@ add_executable(spinel-webui
     ${SPINEL_SYS_SOURCES}
     src/installer.cpp
     src/desktop_apps.cpp
+    src/app_launch_outcome.cpp
     src/wine_launcher.cpp
     src/windows_runtime.cpp
     src/temp_memory.cpp
@@ -476,6 +478,7 @@ add_executable(spinel-tests
     src/temp_memory.cpp
     src/theme_manager.cpp
     src/desktop_apps.cpp
+    src/app_launch_outcome.cpp
     src/steam_library.cpp
     src/spinel_dialog.cpp
     src/shell/sni_tray.cpp
@@ -512,6 +515,14 @@ target_link_libraries(spinel-tests PRIVATE
 target_compile_options(spinel-tests PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -O2>
 )
+
+add_executable(spinel-tray-tests tests/tray_recovery_tests.cpp src/shell/sni_tray.cpp src/common.cpp src/app_launch_outcome.cpp)
+target_include_directories(spinel-tray-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(spinel-tray-tests PRIVATE SPINEL_HAS_WEBKIT=0)
+target_link_libraries(spinel-tray-tests PRIVATE PkgConfig::GTK4)
+target_compile_options(spinel-tray-tests PRIVATE -Wall -Wextra)
+add_test(NAME spinel_tray_recovery COMMAND spinel-tray-tests)
+set_tests_properties(spinel_tray_recovery PROPERTIES TIMEOUT 20 ENVIRONMENT "G_DEBUG=fatal-warnings")
 
 if(Python3_Interpreter_FOUND AND LABWC_EXECUTABLE)
     add_executable(spinel-native-task-tests tests/native_tasks_tests.cpp
