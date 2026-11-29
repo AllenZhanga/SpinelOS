@@ -218,7 +218,7 @@ apply_stage_and_restart() {
     if [[ -x ${stage_dir}/usr/local/bin/spinel-ime-install ]]; then
       bash "${stage_dir}/usr/local/bin/spinel-ime-install" --source "${stage_dir}"
     fi
-    for bin in spinel-proxy-route spinel-wine spinel-proton spinel-windows spinel-pkg spinel-shell spinel-webui spinel-terminal spinel-files spinel-sandbox spinel-agent-ctl spinel-os-mcp spinel-update; do
+    for bin in spinel-screenshot spinel-proxy-route spinel-wine spinel-proton spinel-windows spinel-pkg spinel-shell spinel-webui spinel-terminal spinel-files spinel-screenshot-editor spinel-sandbox spinel-agent-ctl spinel-os-mcp spinel-update; do
       if [[ -f "${stage_dir}/bin/${bin}" ]]; then
         install -Dm755 "${stage_dir}/bin/${bin}" "/usr/local/bin/${bin}"
       fi

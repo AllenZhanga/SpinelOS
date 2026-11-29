@@ -71,6 +71,12 @@ int main(int argc, char **argv) {
         require(pid > 0 && pid != service.pid, "supervisor did not spawn an input worker");
         Child application; application.start_args({argv[3], "--socket", socket});
         expect(injector, socket, "ready", "1", "recovery editor did not become active");
+        // Window focus can precede the toolkit's text-input activation.
+        // Match the GTK/terminal probes: never inject before the IME owns input.
+        if (!xim) {
+            until(injector, [] { return query_native_input().active; }, "recovery editor did not activate the input method");
+            require(wl_display_roundtrip(injector.display) >= 0, "cannot synchronize recovery input activation");
+        }
         injector.type("shurufa"); injector.tap(KEY_SPACE);
         expect(injector, socket, "text", "输入法", "initial recovery input failed");
         if (!xim) until(injector, [&] {

@@ -49,6 +49,7 @@
 
 ### 2. 全自研日用与生产力组件
 - **原生文件管理器 (`spinel-files`)**：基于 `GtkListView`/`GtkGridView` + `GListStore` 虚拟化视图与异步目录扫描，支持 `FileManager1` 在文件夹中显示，以及右键内置压缩/解压。
+- **[截图与标注](docs/SCREENSHOT.md)**：区域/全屏截图后添加箭头、矩形框、中文文字与马赛克，支持撤销/重做，完成后保存并复制标注结果。
 - **多标签终端 (`spinel-terminal`)**：基于 `GTK4 + VTE4`（`Super + Enter` / `Ctrl + T` 继承工作目录 / `Ctrl + Shift + C/V` / `Ctrl + F`），配色与字体随系统主题同步。
 - **独立拆分的功能窗口 (`spinel-webui`)**：
   - **Spinel 应用中心**：全部采用宿主机原生安装（`pacman` 与官方原生包），覆盖浏览器、LibreOffice、PDF/笔记工具、VS Code、容器工具与本地大模型引擎。

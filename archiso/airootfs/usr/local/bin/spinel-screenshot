@@ -1,60 +1,71 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
-MODE="${1:-area}"
-ANNOTATE=0
+umask 077
+MODE=area
+ANNOTATE=1
 for arg in "$@"; do
-  case "${arg}" in
+  case "$arg" in
+    area|full) MODE="$arg" ;;
     --annotate|-e) ANNOTATE=1 ;;
+    --raw) ANNOTATE=0 ;;
+    --help|-h) echo 'Usage: spinel-screenshot [area|full] [--annotate|--raw]'; exit 0 ;;
+    *) echo "Unknown screenshot option: $arg" >&2; exit 2 ;;
   esac
 done
-
-OUT_DIR="${HOME}/Pictures/Screenshots"
-mkdir -p "${OUT_DIR}"
-OUT_FILE="${OUT_DIR}/SpinelOS_$(date +%Y-%m-%d_%H-%M-%S).png"
-
 notify_shot() {
-  local title="$1"
-  local body="$2"
   if command -v notify-send >/dev/null 2>&1; then
-    notify-send -a "SpinelOS 截图" -t 4000 "${title}" "${body}" 2>/dev/null || true
+    notify-send -a "SpinelOS 截图" -t 4000 "$1" "$2" 2>/dev/null || true
   elif command -v gdbus >/dev/null 2>&1; then
-    gdbus call --session \
-      --dest org.freedesktop.Notifications \
-      --object-path /org/freedesktop/Notifications \
-      --method org.freedesktop.Notifications.Notify \
-      "SpinelOS 截图" 0 "camera-photo" "${title}" "${body}" '[]' '{}' 4000 >/dev/null 2>&1 || true
+    gdbus call --session --dest org.freedesktop.Notifications \
+      --object-path /org/freedesktop/Notifications --method org.freedesktop.Notifications.Notify \
+      "SpinelOS 截图" 0 "camera-photo" "$1" "$2" '[]' '{}' 4000 >/dev/null 2>&1 || true
   fi
 }
-
 if ! command -v grim >/dev/null 2>&1; then
-  notify_shot "截图组件未安装" "请先安装 grim 与 slurp。"
-  exit 1
+  notify_shot "截图组件未安装" "请先安装 grim。"; exit 1
 fi
-
-if [[ "${MODE}" == "area" ]] && command -v slurp >/dev/null 2>&1; then
-  GEOM="$(slurp -b '#0f172a55' -c '#38bdf8' -w 2 2>/dev/null || true)"
-  if [[ -z "${GEOM}" ]]; then
-    exit 0
+if [[ "$MODE" == area ]]; then
+  if ! command -v slurp >/dev/null 2>&1; then
+    notify_shot "区域截图组件未安装" "请先安装 slurp。"; exit 1
   fi
-  grim -g "${GEOM}" "${OUT_FILE}"
+  if ! GEOM="$(slurp -b '#0f172a55' -c '#38bdf8' -w 2)" || [[ -z "$GEOM" ]]; then exit 0; fi
+fi
+if [[ "$ANNOTATE" == 1 ]] && ! command -v spinel-screenshot-editor >/dev/null 2>&1; then
+  notify_shot "截图标注组件未安装" "请升级 SpinelOS；直接保存原图可使用 spinel-screenshot --raw。"; exit 1
+fi
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/spinel-screenshot.XXXXXXXX")
+OUT_FILE=''
+KEEP=0
+cleanup() {
+  rm -rf -- "$WORK"
+  if [[ "$KEEP" == 0 && -n "$OUT_FILE" ]]; then rm -f -- "$OUT_FILE"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+CAPTURE="$WORK/original.png"
+args=()
+if [[ "$MODE" == area ]]; then args=(-g "$GEOM"); fi
+if ! grim "${args[@]}" "$CAPTURE" || [[ ! -s "$CAPTURE" ]]; then
+  notify_shot "截图失败" "请检查当前 Wayland 会话。"; exit 1
+fi
+OUT_DIR="${HOME}/Pictures/Screenshots"
+mkdir -p "$OUT_DIR"
+OUT_FILE=$(mktemp "$OUT_DIR/SpinelOS_$(date +%Y-%m-%d_%H-%M-%S)_XXXXXX.png")
+if [[ "$ANNOTATE" == 1 ]]; then
+  if spinel-screenshot-editor "$CAPTURE" "$OUT_FILE"; then
+    if [[ ! -s "$OUT_FILE" ]]; then notify_shot "截图保存失败" "未生成有效的标注截图。"; exit 1; fi
+  else
+    result=$?
+    if [[ "$result" == 2 ]]; then exit 0; fi
+    notify_shot "截图标注失败" "本次截图未保存，也未复制原图。"; exit 1
+  fi
 else
-  grim "${OUT_FILE}"
+  mv -f -- "$CAPTURE" "$OUT_FILE"
 fi
-
-if [[ "${ANNOTATE}" -eq 1 ]]; then
-  if command -v satty >/dev/null 2>&1; then
-    satty -f "${OUT_FILE}" --output-filename "${OUT_FILE}" 2>/dev/null || true
-  elif command -v swappy >/dev/null 2>&1; then
-    swappy -f "${OUT_FILE}" -o "${OUT_FILE}" 2>/dev/null || true
-  fi
+KEEP=1
+CLIP_NOTE=''
+if command -v wl-copy >/dev/null 2>&1; then
+  if wl-copy --type image/png < "$OUT_FILE"; then CLIP_NOTE="并复制到剪贴板"; fi
 fi
-
-CLIP_NOTE=""
-if command -v wl-copy >/dev/null 2>&1 && [[ -s "${OUT_FILE}" ]]; then
-  if wl-copy --type image/png < "${OUT_FILE}" 2>/dev/null; then
-    CLIP_NOTE="并复制到剪贴板"
-  fi
-fi
-
-notify_shot "截图已保存${CLIP_NOTE}" "$(basename "${OUT_FILE}") → ${OUT_DIR}"
+notify_shot "截图已保存${CLIP_NOTE}" "$(basename "$OUT_FILE") → ${OUT_DIR}"

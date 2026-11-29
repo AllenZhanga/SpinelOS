@@ -351,6 +351,7 @@ if [[ -f "$SFS_PATH" ]]; then
   done
   [[ -x /usr/local/bin/start-spinel-desktop ]] && cp -f /usr/local/bin/start-spinel-desktop /mnt/usr/local/bin/start-spinel-desktop
   [[ -x /usr/local/bin/spinel-screenshot ]] && cp -f /usr/local/bin/spinel-screenshot /mnt/usr/local/bin/spinel-screenshot
+  [[ -x /usr/local/bin/spinel-screenshot-editor ]] && cp -f /usr/local/bin/spinel-screenshot-editor /mnt/usr/local/bin/spinel-screenshot-editor
   [[ -x /usr/local/bin/spinel-lock ]] && cp -f /usr/local/bin/spinel-lock /mnt/usr/local/bin/spinel-lock
   if [[ -d /usr/share/spinel-shell/ui ]]; then
     mkdir -p /mnt/usr/share/spinel-shell/ui

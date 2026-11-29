@@ -94,6 +94,7 @@ install -Dm755 "${BUILD_DIR}/spinel-shell" "${PROFILE_DIR}/airootfs/usr/local/bi
 install -Dm755 "${BUILD_DIR}/spinel-webui" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-webui"
 install -Dm755 "${BUILD_DIR}/spinel-terminal" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-terminal"
 install -Dm755 "${BUILD_DIR}/spinel-files" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-files"
+install -Dm755 "${BUILD_DIR}/spinel-screenshot-editor" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-screenshot-editor"
 install -Dm755 "${BUILD_DIR}/spinel-sandbox" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-sandbox"
 install -Dm755 "${BUILD_DIR}/spinel-agent-ctl" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-agent-ctl"
 install -Dm755 "${BUILD_DIR}/spinel-os-mcp" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-os-mcp"
@@ -246,6 +247,7 @@ file_permissions["/usr/local/bin/spinel-windows"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-pkg"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-install"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-screenshot"]="0:0:0755"
+file_permissions["/usr/local/bin/spinel-screenshot-editor"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-lock"]="0:0:0755"
 EOF
 

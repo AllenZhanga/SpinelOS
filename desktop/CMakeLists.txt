@@ -249,6 +249,15 @@ target_link_libraries(spinel-proxy-route PRIVATE PkgConfig::GIO_UNIX)
 target_compile_options(spinel-proxy-route PRIVATE -Wall -Wextra)
 configure_file(systemd/spinel-proxy-route.service.in spinel-proxy-route.service @ONLY)
 
+add_executable(spinel-screenshot-editor
+    src/spinel_screenshot_editor.cpp src/screenshot/document.cpp src/common.cpp src/spinel_dialog.cpp)
+target_link_libraries(spinel-screenshot-editor PRIVATE PkgConfig::GTK4 PkgConfig::PANGOCAIRO)
+target_compile_options(spinel-screenshot-editor PRIVATE -Wall -Wextra)
+add_executable(spinel-screenshot-tests tests/screenshot_tests.cpp src/screenshot/document.cpp)
+target_link_libraries(spinel-screenshot-tests PRIVATE PkgConfig::PANGOCAIRO)
+target_include_directories(spinel-screenshot-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+add_test(NAME spinel_screenshot_document COMMAND spinel-screenshot-tests)
+
 add_executable(spinel-terminal
     src/spinel_terminal.cpp
     src/common.cpp
@@ -382,6 +391,9 @@ target_link_libraries(spinel-default-apps-probe PRIVATE PkgConfig::GIO_UNIX)
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
+    add_test(NAME spinel_screenshot_flow COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_screenshot_flow.py"
+        --script "${CMAKE_CURRENT_SOURCE_DIR}/../archiso/airootfs/usr/local/bin/spinel-screenshot")
     add_test(NAME spinel_default_apps COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_default_apps.py"
         --probe "$<TARGET_FILE:spinel-default-apps-probe>" --repo "${CMAKE_CURRENT_SOURCE_DIR}/..")
@@ -484,7 +496,7 @@ add_test(NAME spinel_unit_tests_core COMMAND spinel-tests --suite core)
 add_test(NAME spinel_unit_tests_sys COMMAND spinel-tests --suite sys)
 add_test(NAME spinel_unit_tests_ai COMMAND spinel-tests --suite ai)
 
-install(TARGETS spinel-shell spinel-webui spinel-terminal spinel-files spinel-sandbox spinel-agent-ctl spinel-os-mcp DESTINATION bin)
+install(TARGETS spinel-shell spinel-webui spinel-terminal spinel-files spinel-screenshot-editor spinel-sandbox spinel-agent-ctl spinel-os-mcp DESTINATION bin)
 install(PROGRAMS ../archiso/airootfs/usr/local/bin/spinel-windows ../archiso/airootfs/usr/local/bin/spinel-wine ../archiso/airootfs/usr/local/bin/spinel-proton ../archiso/airootfs/usr/local/bin/spinel-pkg DESTINATION bin)
 install(DIRECTORY ui/ DESTINATION share/spinel-shell/ui)
 install(FILES

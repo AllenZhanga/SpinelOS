@@ -1,0 +1,77 @@
+#include "screenshot/document.hpp"
+#include <glib.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <iostream>
+#include <sys/stat.h>
+
+using namespace spinel::shot;
+namespace fs = std::filesystem;
+int failures = 0;
+#define CHECK(value) do { if (!(value)) { std::cerr << "FAIL line " << __LINE__ << ": " #value "\n"; ++failures; } } while (0)
+std::uint32_t pixel(cairo_surface_t *surface, int x, int y) {
+    cairo_surface_flush(surface);
+    return reinterpret_cast<std::uint32_t *>(cairo_image_surface_get_data(surface) + y * cairo_image_surface_get_stride(surface))[x];
+}
+bool equal(cairo_surface_t *a, cairo_surface_t *b) {
+    for (int y = 0; y < 96; ++y) for (int x = 0; x < 128; ++x) if (pixel(a,x,y) != pixel(b,x,y)) return false;
+    return true;
+}
+int main() {
+    char *directory = g_dir_make_tmp("spinel-shot-model-XXXXXX", nullptr);
+    if (!directory) return 2;
+    const fs::path root(directory); g_free(directory);
+    Surface input(cairo_image_surface_create(CAIRO_FORMAT_ARGB32,128,96));
+    for (int y=0; y<96; ++y) for (int x=0; x<128; ++x)
+        reinterpret_cast<std::uint32_t *>(cairo_image_surface_get_data(input.get()) + y*cairo_image_surface_get_stride(input.get()))[x] =
+            0xff000000u | ((x*3u)%256 << 16) | ((y*5u)%256 << 8) | ((x+y)*7u)%256;
+    cairo_surface_mark_dirty(input.get());
+    const auto source = (root/"原图 with spaces.png").string();
+    CHECK(cairo_surface_write_to_png(input.get(),source.c_str()) == CAIRO_STATUS_SUCCESS);
+    Document doc; std::string error;
+    CHECK(doc.load(source,error)); CHECK(doc.width()==128 && doc.height()==96);
+    CHECK(!doc.can_undo() && !doc.can_redo());
+    auto base=doc.render(); CHECK(equal(base.get(),input.get()));
+    Mark rect; rect.tool=Tool::Rectangle; rect.from={90,70}; rect.to={20,15}; rect.width=4;
+    CHECK(doc.add(rect)); auto rectangle=doc.render();
+    CHECK((pixel(rectangle.get(),20,40) & 0xff0000) == 0xff0000);
+    CHECK(pixel(rectangle.get(),5,5)==pixel(base.get(),5,5));
+    CHECK(doc.undo()); auto undone=doc.render(); CHECK(equal(undone.get(),base.get()));
+    CHECK(doc.redo()); auto redone=doc.render(); CHECK(equal(redone.get(),rectangle.get()));
+    CHECK(doc.undo());
+    Mark arrow; arrow.from={10,80}; arrow.to={110,20};
+    CHECK(doc.add(arrow)); CHECK(!doc.can_redo()); auto arrows=doc.render(); CHECK(!equal(arrows.get(),base.get()));
+    CHECK(doc.undo());
+    Mark text; text.tool=Tool::Text; text.from={4,4}; text.text="中文 Spinel <>&"; text.font_size=20;
+    CHECK(doc.add(text)); auto words=doc.render(); CHECK(!equal(words.get(),base.get()));
+    CHECK(doc.undo()); CHECK(doc.add(rect));
+    Mark mosaic; mosaic.tool=Tool::Mosaic; mosaic.from={75,65}; mosaic.to={11,13}; mosaic.block_size=16;
+    CHECK(doc.add(mosaic)); auto covered=doc.render();
+    // Redact the rendered composite, including earlier vector annotations.
+    for (int y=13; y<29; ++y) for (int x=11; x<27; ++x) CHECK(pixel(covered.get(),x,y)==pixel(covered.get(),11,13));
+    CHECK(pixel(covered.get(),10,40)==pixel(rectangle.get(),10,40));
+    CHECK(doc.undo()); auto unredacted=doc.render(); CHECK(equal(unredacted.get(),rectangle.get()));
+    CHECK(doc.redo());
+    const auto output=(root/"标注后的截图.png").string();
+    CHECK(doc.save(output,error));
+    Document flattened; CHECK(flattened.load(output,error)); CHECK(!flattened.can_undo());
+    auto exported=flattened.render(); CHECK(equal(exported.get(),covered.get()));
+    struct stat info{}; CHECK(stat(output.c_str(),&info)==0 && (info.st_mode & 0777)==0600);
+    const auto count=std::distance(fs::directory_iterator(root),fs::directory_iterator{});
+    CHECK(!doc.save(root.string(),error)); CHECK(!error.empty());
+    CHECK(count==std::distance(fs::directory_iterator(root),fs::directory_iterator{}));
+    CHECK(!doc.load((root/"missing.png").string(),error)); CHECK(doc.width()==128);
+    Mark tiny; tiny.from={1,1}; tiny.to={1,1}; CHECK(!doc.add(tiny));
+    Mark invalid_text; invalid_text.tool=Tool::Text; invalid_text.text=""; CHECK(!doc.add(invalid_text));
+    Mark clipped=mosaic; clipped.from={-100,-100}; clipped.to={999,999}; CHECK(doc.add(clipped));
+    auto clipped_image=doc.render(); CHECK(cairo_surface_status(clipped_image.get())==CAIRO_STATUS_SUCCESS);
+    auto view=Viewport::fit(1000,600,3840,2160);
+    auto corner=view.image({view.x,view.y}); CHECK(std::abs(corner.x)<1e-9 && std::abs(corner.y)<1e-9);
+    auto end=view.image({view.x+3840*view.scale,view.y+2160*view.scale});
+    CHECK(std::abs(end.x-3840)<1e-9 && std::abs(end.y-2160)<1e-9);
+    fs::remove_all(root);
+    if (!failures) std::cout << "PASS arrows, reverse rectangles, Unicode text, composite pixelation, history, PNG export and scaled coordinates\n";
+    return failures ? 1 : 0;
+}

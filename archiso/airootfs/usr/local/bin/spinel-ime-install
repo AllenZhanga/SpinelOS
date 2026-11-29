@@ -55,7 +55,7 @@ done
 while IFS= read -r -d '' file; do
   relative=${file#"$source_prefix/"}
   case "$relative" in
-    bin/spinel-ime|bin/spinel-ime-query|bin/spinel-ime-ctl|bin/spinel-ime-try|bin/spinel-ime-session|bin/spinel-ime-install|bin/start-spinel-desktop|bin/spinel-shell|bin/spinel-webui|bin/spinel-files|bin/spinel-terminal|bin/spinel-sandbox|bin/spinel-agent-ctl|bin/spinel-os-mcp|bin/spinel-proxy-route|bin/spinel-update|bin/spinel-install|bin/spinel-wine|bin/spinel-pkg) mode=755 ;;
+    bin/spinel-ime|bin/spinel-ime-query|bin/spinel-ime-ctl|bin/spinel-ime-try|bin/spinel-ime-session|bin/spinel-ime-install|bin/start-spinel-desktop|bin/spinel-shell|bin/spinel-webui|bin/spinel-files|bin/spinel-screenshot-editor|bin/spinel-screenshot|bin/spinel-terminal|bin/spinel-sandbox|bin/spinel-agent-ctl|bin/spinel-os-mcp|bin/spinel-proxy-route|bin/spinel-update|bin/spinel-install|bin/spinel-wine|bin/spinel-proton|bin/spinel-windows|bin/spinel-pkg) mode=755 ;;
     share/spinel-ime/*|share/spinel-shell/ui/*|share/licenses/spinel-ime/*|share/doc/spinel-ime/*) mode=644 ;;
     *) echo "Unexpected runtime file: $relative" >&2; exit 1 ;;
   esac

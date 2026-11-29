@@ -32,6 +32,17 @@ with tempfile.TemporaryDirectory(prefix='spinel-system-ime-') as tmp:
     payload, installed = root / 'payload', root / 'installed'
     installed.mkdir()
     subprocess.run(['bash', str(repo / 'scripts/stage-ime.sh'), str(build), str(payload)], check=True)
+    # Local upgrades carry every shared desktop binary/helper, including the
+    # screenshot editor and entry script; all must pass the runtime allowlist.
+    runtime_names = subprocess.check_output(['bash', '-c',
+        'source "$1"; printf "%s\\n" "${SPINEL_NATIVE_BINS[@]}" "${SPINEL_HELPER_BINS[@]}"',
+        '--', str(repo / 'scripts/manifest.env')], text=True).splitlines()
+    for name in runtime_names:
+        binary = build / name
+        source = binary if binary.is_file() else repo / 'archiso/airootfs/usr/local/bin' / name
+        target = payload / 'usr/local/bin' / name
+        shutil.copyfile(source, target)
+        target.chmod(0o755)
     prefix = installed / 'usr/local'
     (prefix / 'bin').mkdir(parents=True)
     old = prefix / 'bin/spinel-ime'
@@ -62,6 +73,9 @@ with tempfile.TemporaryDirectory(prefix='spinel-system-ime-') as tmp:
     assert (installed / 'usr/share/applications/mimeapps.list').read_bytes() == (repo / 'archiso/airootfs/usr/share/applications/mimeapps.list').read_bytes()
     assert old.read_bytes() == (payload / 'usr/local/bin/spinel-ime').read_bytes()
     assert old.stat().st_mode & 0o777 == 0o755
+    for name in runtime_names:
+        assert (prefix / 'bin' / name).read_bytes() == (payload / 'usr/local/bin' / name).read_bytes()
+        assert (prefix / 'bin' / name).stat().st_mode & 0o777 == 0o755
     assert not (installed / 'etc/systemd/system/multi-user.target.wants/systemd-networkd.service').is_symlink()
     assert not (installed / 'etc/systemd/system/sockets.target.wants/systemd-networkd-varlink.socket').is_symlink()
     assert not (installed / 'etc/systemd/system/multi-user.target.wants/iwd.service').is_symlink()

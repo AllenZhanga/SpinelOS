@@ -95,6 +95,8 @@ if [ "$MODE" != "ui" ]; then
   sudo install -Dm755 /tmp/spinel-dev/spinel-webui /usr/local/bin/spinel-webui
   sudo install -Dm755 /tmp/spinel-dev/spinel-terminal /usr/local/bin/spinel-terminal
   sudo install -Dm755 /tmp/spinel-dev/spinel-files /usr/local/bin/spinel-files
+  sudo install -Dm755 /tmp/spinel-dev/spinel-screenshot-editor /usr/local/bin/spinel-screenshot-editor
+  sudo install -Dm755 /tmp/spinel-dev/spinel-screenshot /usr/local/bin/spinel-screenshot
   sudo install -Dm755 /tmp/spinel-dev/spinel-sandbox /usr/local/bin/spinel-sandbox
   if [ -f /tmp/spinel-dev/spinel-agent-ctl ]; then
     sudo install -Dm755 /tmp/spinel-dev/spinel-agent-ctl /usr/local/bin/spinel-agent-ctl
