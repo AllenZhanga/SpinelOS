@@ -1,5 +1,5 @@
 #include "wine_launcher.hpp"
-#include "steam_runtime.hpp"
+#include "windows_runtime.hpp"
 #include "common.hpp"
 #include "temp_memory.hpp"
 
@@ -9,6 +9,8 @@
 
 #include <algorithm>
 #include <sstream>
+#include <fstream>
+#include <set>
 #include <arpa/inet.h>
 
 namespace fs = std::filesystem;
@@ -16,24 +18,17 @@ namespace fs = std::filesystem;
 namespace {
 
 GSubprocess *spawn_wine(const std::vector<std::string> &args, const fs::path &working_dir,
-                       bool quiet, GError **error) {
-    const auto proton = spinel::steam::find_proton_runtime(home_dir());
-    g_autofree char *runner = g_find_program_in_path(proton ? "spinel-proton" : "wine");
+                       bool quiet, GError **error, const fs::path &target = {}) {
+    g_autofree char *runner = g_find_program_in_path("spinel-windows");
     if (!runner) {
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "请先安装 Steam，并下载 Proton 及对应的 Steam Linux Runtime。");
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "缺少 SpinelOS Windows 兼容环境管理组件。");
         return nullptr;
     }
-    g_autofree char *spinel_wine = g_find_program_in_path("spinel-wine");
-    if (!spinel_wine) {
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "缺少 SpinelOS 的 Wine 启动组件。");
-        return nullptr;
-    }
-
-    const fs::path prefix = spinel_wine_prefix();
-    std::error_code ec;
-    fs::create_directories(prefix.parent_path(), ec);
-    if (ec) {
-        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "无法创建 Wine 数据目录：%s", ec.message().c_str());
+    WindowsRuntimeProfile profile;
+    if (!windows_runtime_profile(target, profile, error)) return nullptr;
+    if (!profile.ready) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_INITIALIZED,
+                            "请先准备此应用的兼容环境。默认使用 UMU-Proton，无需安装 Steam。");
         return nullptr;
     }
 
@@ -50,17 +45,6 @@ GSubprocess *spawn_wine(const std::vector<std::string> &args, const fs::path &wo
         if (fd >= 0) g_subprocess_launcher_take_stdout_fd(launcher, fd);
     }
     if (!working_dir.empty()) g_subprocess_launcher_set_cwd(launcher, working_dir.c_str());
-    g_subprocess_launcher_setenv(launcher, "WINEPREFIX", prefix.c_str(), TRUE);
-    if (proton) {
-        g_subprocess_launcher_setenv(launcher, "SPINEL_COMPAT_BACKEND", "proton", TRUE);
-        g_subprocess_launcher_setenv(launcher, "SPINEL_PROTON_EXEC", proton->proton.c_str(), TRUE);
-        g_subprocess_launcher_setenv(launcher, "SPINEL_PROTON_RUNTIME", proton->runtime_entry.c_str(), TRUE);
-        g_subprocess_launcher_setenv(launcher, "SPINEL_PROTON_STEAM_ROOT", proton->steam_root.c_str(), TRUE);
-        const fs::path data = fs::path(g_get_user_data_dir()) / "spinelos/windows-proton";
-        g_subprocess_launcher_setenv(launcher, "SPINEL_PROTON_DATA", data.c_str(), TRUE);
-    } else {
-        g_subprocess_launcher_unsetenv(launcher, "SPINEL_COMPAT_BACKEND");
-    }
 
     // Refresh at each entry point, including applications launched by an older
     // file-manager process whose inherited environment may no longer be current.
@@ -72,7 +56,8 @@ GSubprocess *spawn_wine(const std::vector<std::string> &args, const fs::path &wo
         g_subprocess_launcher_setenv(launcher, key.c_str(), value.c_str(), TRUE);
     }
 
-    std::vector<const char *> argv{spinel_wine, runner};
+    const std::string selected_target = target.string();
+    std::vector<const char *> argv{runner, "run", "--target", selected_target.c_str(), "--"};
     for (const auto &arg : args) argv.push_back(arg.c_str());
     argv.push_back(nullptr);
     return g_subprocess_launcher_spawnv(launcher, argv.data(), error);
@@ -84,7 +69,7 @@ bool path_within(const fs::path &path, const fs::path &dir) {
 }
 
 // Wine writes two levels of escaping: desktop-entry string syntax, then Exec quoting.
-bool read_wine_shortcut(const fs::path &file, const fs::path &drive, WineShortcut &shortcut) {
+bool read_wine_shortcut(const fs::path &file, WineShortcut &shortcut) {
     g_autoptr(GKeyFile) entry = g_key_file_new();
     if (!g_key_file_load_from_file(entry, file.c_str(), G_KEY_FILE_NONE, nullptr)) return false;
     constexpr auto group = G_KEY_FILE_DESKTOP_GROUP;
@@ -103,12 +88,16 @@ bool read_wine_shortcut(const fs::path &file, const fs::path &drive, WineShortcu
     int argc = 0;
     g_auto(GStrv) argv = nullptr;
     if (!g_shell_parse_argv(exec, &argc, &argv, nullptr) || argc != 4 ||
-        std::string_view(argv[0]) != "env" || argv[1] != "WINEPREFIX=" + spinel_wine_prefix().string() ||
+        std::string_view(argv[0]) != "env" || !std::string_view(argv[1]).starts_with("WINEPREFIX=") ||
         std::string_view(argv[2]) != "wine" || g_ascii_strncasecmp(argv[3], "C:\\", 3) != 0) return false;
+    const fs::path prefix = fs::path(argv[1] + 11).lexically_normal();
+    if (!is_spinel_windows_prefix(prefix)) return false;
+    std::error_code ec;
+    const fs::path drive = fs::canonical(prefix / "drive_c", ec);
+    if (ec) return false;
 
     std::string relative = argv[3] + 3;
     std::replace(relative.begin(), relative.end(), '\\', '/');
-    std::error_code ec;
     const fs::path link = fs::canonical(drive / relative, ec);
     if (ec || !path_within(link, drive) || g_ascii_strcasecmp(link.extension().c_str(), ".lnk") != 0 ||
         !fs::is_regular_file(link, ec)) return false;
@@ -244,16 +233,18 @@ std::vector<std::pair<std::string, std::string>> wine_proxy_environment(
 }
 
 void sync_wine_proxy_settings() {
-    if (!fs::exists(spinel_wine_prefix() / "user.reg")) return;
+    if (!has_executable("spinel-windows")) return;
     g_autoptr(GError) error = nullptr;
-    g_autoptr(GSubprocess) process = spawn_wine({"--spinel-sync-proxy"}, {}, true, &error);
+    g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(
+        static_cast<GSubprocessFlags>(G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE));
+    for (const auto &[key, value] : wine_proxy_environment(collect_active_proxy_envs()))
+        g_subprocess_launcher_setenv(launcher, key.c_str(), value.c_str(), TRUE);
+    g_autoptr(GSubprocess) process = g_subprocess_launcher_spawn(launcher, &error, "spinel-windows", "sync-proxy", nullptr);
     if (!process && error) append_app_log(std::string("[Wine] 代理同步失败: ") + error->message);
 }
 
 bool wine_is_available() {
-    if (spinel::steam::find_proton_runtime(home_dir()) && has_executable("spinel-proton")) return true;
-    g_autofree char *runner = g_find_program_in_path("wine");
-    return runner != nullptr;
+    return has_executable("spinel-windows");
 }
 
 GSubprocess *launch_windows_executable(const fs::path &path, GError **error) {
@@ -268,7 +259,7 @@ GSubprocess *launch_windows_executable(const fs::path &path, GError **error) {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "无法读取目标路径：%s", ec.message().c_str());
         return nullptr;
     }
-    return spawn_wine({executable.string()}, executable.parent_path(), false, error);
+    return spawn_wine({executable.string()}, executable.parent_path(), false, error, executable);
 }
 
 fs::path spinel_wine_prefix() {
@@ -278,8 +269,6 @@ fs::path spinel_wine_prefix() {
 std::vector<WineShortcut> list_wine_shortcuts() {
     std::vector<WineShortcut> shortcuts;
     std::error_code ec;
-    const fs::path drive = fs::canonical(spinel_wine_prefix() / "drive_c", ec);
-    if (ec) return shortcuts;
     const fs::path entries = fs::path(g_get_user_data_dir()) / "applications" / "wine";
     for (fs::recursive_directory_iterator it(entries, fs::directory_options::skip_permission_denied, ec), end;
          !ec && it != end; it.increment(ec)) {
@@ -287,18 +276,53 @@ std::vector<WineShortcut> list_wine_shortcuts() {
         std::error_code stat_error;
         if (!it->is_regular_file(stat_error)) continue;
         WineShortcut app;
-        if (!read_wine_shortcut(it->path(), drive, app)) continue;
+        if (!read_wine_shortcut(it->path(), app)) continue;
         const fs::path relative = it->path().lexically_relative(entries);
         app.id = "wine:" + relative.string();
         if (relative.parent_path() != "Programs") app.folder = relative.parent_path().filename().string();
         shortcuts.push_back(std::move(app));
+    }
+    // Proton can disable winemenubuilder. Read installer-created Start Menu
+    // links directly so applications remain discoverable without that helper.
+    std::set<fs::path> seen;
+    for (const auto &shortcut : shortcuts) seen.insert(shortcut.link);
+    auto profiles = windows_runtime_profiles();
+    profiles.push_back({"legacy", "", "umu", "", {}, spinel_wine_prefix(), false});
+    std::set<fs::path> scanned;
+    for (const auto &profile : profiles) {
+        if (!scanned.insert(profile.prefix).second) continue;
+        ec.clear();
+        const fs::path drive = fs::canonical(profile.prefix / "drive_c", ec);
+        if (ec) continue;
+        std::vector<fs::path> menus{drive / "ProgramData/Microsoft/Windows/Start Menu/Programs"};
+        ec.clear();
+        for (fs::directory_iterator user(drive / "users", fs::directory_options::skip_permission_denied, ec), end;
+             !ec && user != end; user.increment(ec))
+            menus.push_back(user->path() / "AppData/Roaming/Microsoft/Windows/Start Menu/Programs");
+        for (const auto &menu : menus) {
+            ec.clear();
+            for (fs::recursive_directory_iterator it(menu, fs::directory_options::skip_permission_denied, ec), end;
+                 !ec && it != end; it.increment(ec)) {
+                if (g_ascii_strcasecmp(it->path().extension().c_str(), ".lnk") != 0) continue;
+                std::error_code link_error;
+                const fs::path link = fs::canonical(it->path(), link_error);
+                if (link_error || !path_within(link, drive) || !fs::is_regular_file(link, link_error) || !seen.insert(link).second) continue;
+                WineShortcut shortcut;
+                g_autofree char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, link.c_str(), -1);
+                shortcut.id = "wine:windows/" + std::string(hash);
+                shortcut.name = link.stem().string();
+                shortcut.folder = link.parent_path().filename().string();
+                shortcut.link = link;
+                shortcuts.push_back(std::move(shortcut));
+            }
+        }
     }
     std::ranges::sort(shortcuts, {}, &WineShortcut::id);
     return shortcuts;
 }
 
 GSubprocess *launch_wine_shortcut(const WineShortcut &shortcut, GError **error) {
-    return spawn_wine({"start", "/unix", shortcut.link.string()}, shortcut.working_dir, false, error);
+    return spawn_wine({"start", "/unix", shortcut.link.string()}, shortcut.working_dir, false, error, shortcut.link);
 }
 
 std::vector<WineInstalledApp> parse_wine_uninstall_registry(std::string_view text, std::string_view root) {
@@ -350,41 +374,46 @@ std::vector<WineInstalledApp> parse_wine_uninstall_registry(std::string_view tex
 }
 
 bool list_wine_installed_apps(std::vector<WineInstalledApp> &apps, GError **error) {
-    // Wine's uninstaller --list uses an en-US code page, dropping some Unicode names.
-    constexpr const char *roots[] = {
-        R"(HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Uninstall)",
-        R"(HKEY_LOCAL_MACHINE\Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall)",
-        R"(HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall)"
-    };
-    struct ExportDirectory {
-        fs::path path;
-        int lock = -1;
-        ~ExportDirectory() {
-            g_autofd int held_lock = lock;
+    // Read Wine's UTF-8 registry snapshots without booting a runtime, installing
+    // components or exporting branches through Windows during a list refresh.
+    auto profiles = windows_runtime_profiles();
+    profiles.push_back({"legacy", "", "umu", "", {}, spinel_wine_prefix(), false});
+    std::set<fs::path> seen;
+    for (const auto &profile : profiles) {
+        if (!seen.insert(profile.prefix).second) continue;
+        const size_t before = apps.size();
+        for (const auto &name : {"system.reg", "user.reg"}) {
+            const fs::path file = profile.prefix / name;
             std::error_code ec;
-            fs::remove_all(path, ec);
+            if (!fs::exists(file, ec)) continue;
+            std::ifstream input(file);
+            if (!input) {
+                g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "无法读取 Windows 应用注册表：%s", file.c_str());
+                return false;
+            }
+            const std::string hive = std::string(name) == "system.reg" ? "HKEY_LOCAL_MACHINE" : "HKEY_CURRENT_USER";
+            std::string text;
+            for (std::string line; std::getline(input, line);) {
+                if (line.starts_with("[")) {
+                    const size_t end = line.find(']');
+                    if (end == std::string::npos) continue;
+                    g_autofree char *section = g_strcompress(line.substr(1, end - 1).c_str());
+                    line = "[" + hive + "\\" + section + "]";
+                }
+                text += line + "\n";
+            }
+            for (const auto &branch : {"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+                                      "Software\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"}) {
+                auto entries = parse_wine_uninstall_registry(text, hive + "\\" + branch);
+                for (auto &entry : entries) {
+                    entry.target = profile.prefix == spinel_wine_prefix() ? fs::path{} : profile.target;
+                    entry.prefix = profile.prefix;
+                    apps.push_back(std::move(entry));
+                }
+            }
         }
-    };
-    g_autofree char *temporary_dir = g_dir_make_tmp("spinel-wine-apps.XXXXXX", error);
-    if (!temporary_dir) return false;
-    const ExportDirectory directory{temporary_dir, register_temp_directory(temporary_dir)};
-    for (size_t index = 0; index < std::size(roots); ++index) {
-        const fs::path file = directory.path / (std::to_string(index) + ".reg");
-        g_autoptr(GSubprocess) process = spawn_wine({"regedit", "/E", file.string(), roots[index]}, {}, true, error);
-        if (!process || !g_subprocess_wait_check(process, nullptr, error)) return false;
-        g_autofree char *contents = nullptr;
-        gsize length = 0;
-        g_autoptr(GError) read_error = nullptr;
-        if (!g_file_get_contents(file.c_str(), &contents, &length, &read_error)) {
-            // An absent uninstall branch produces no export.
-            if (g_error_matches(read_error, G_FILE_ERROR, G_FILE_ERROR_NOENT)) continue;
-            g_propagate_error(error, g_steal_pointer(&read_error));
-            return false;
-        }
-        g_autofree char *utf8 = g_convert(contents, length, "UTF-8", "UTF-16", nullptr, nullptr, error);
-        if (!utf8) return false;
-        auto branch = parse_wine_uninstall_registry(utf8, roots[index]);
-        std::ranges::move(branch, std::back_inserter(apps));
+        if (apps.size() == before && !profile.target.empty())
+            apps.push_back({{}, profile.name, profile.target, profile.prefix});
     }
     std::ranges::sort(apps, [](const auto &left, const auto &right) {
         return g_utf8_collate(left.name.c_str(), right.name.c_str()) < 0;
@@ -398,6 +427,7 @@ const WineShortcut *find_wine_app_shortcut(const WineInstalledApp &app, const st
     int best_score = 0;
     const WineShortcut *best = nullptr;
     for (const auto &shortcut : shortcuts) {
+        if (!app.prefix.empty() && !path_within(shortcut.link, app.prefix / "drive_c")) continue;
         const std::string name = match_name(shortcut.name);
         const std::string folder = match_name(shortcut.folder);
         if (name.empty() || name.starts_with("uninstall") || name.starts_with("卸载") ||
@@ -413,6 +443,6 @@ const WineShortcut *find_wine_app_shortcut(const WineInstalledApp &app, const st
     return best;
 }
 
-GSubprocess *uninstall_wine_app(const std::string &key, GError **error) {
-    return spawn_wine({"uninstaller", "--remove", key}, {}, false, error);
+GSubprocess *uninstall_wine_app(const std::string &key, GError **error, const fs::path &target) {
+    return spawn_wine({"uninstaller", "--remove", key}, {}, false, error, target);
 }

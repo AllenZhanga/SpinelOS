@@ -135,7 +135,7 @@ constexpr StoreAppEntry kCatalog[] = {
     {"qbittorrent", "qBittorrent", "浏览器与实用", "pacman", "qbittorrent",
      "轻量开源、无广告的 BT 与磁力高速下载器", "qbittorrent", "Pacman 原生", "", false},
     {"wine", "Wine 备用兼容层", "浏览器与实用", "pacman", "wine",
-     "备用 Windows 兼容层；系统优先复用 Steam 已安装的 Proton", "spinel-files", "Pacman 原生", "", false},
+     "独立安装的备用 Wine；系统 Windows 应用默认使用 UMU-Proton", "spinel-files", "Pacman 原生", "", false},
 };
 
 bool is_valid_pacman_pkg(const std::string &pkg) {

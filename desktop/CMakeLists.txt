@@ -270,6 +270,7 @@ add_executable(spinel-files
     src/files_theme.cpp
     src/spinel_dialog.cpp
     src/windows_apps_window.cpp
+    src/windows_runtime_window.cpp
     src/linux_pkg_window.cpp
     src/common.cpp
     src/sandbox_manager.cpp
@@ -405,6 +406,10 @@ endif()
 
 configure_file(../archiso/airootfs/usr/local/bin/spinel-wine spinel-wine COPYONLY)
 configure_file(../archiso/airootfs/usr/local/bin/spinel-proton spinel-proton COPYONLY)
+configure_file(../archiso/airootfs/usr/local/bin/spinel-windows spinel-windows COPYONLY)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME spinel_windows_runtime COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_windows_runtime.py")
+endif()
 configure_file(../archiso/airootfs/usr/local/bin/spinel-pkg spinel-pkg COPYONLY)
 
 add_executable(spinel-tests
@@ -480,7 +485,7 @@ add_test(NAME spinel_unit_tests_sys COMMAND spinel-tests --suite sys)
 add_test(NAME spinel_unit_tests_ai COMMAND spinel-tests --suite ai)
 
 install(TARGETS spinel-shell spinel-webui spinel-terminal spinel-files spinel-sandbox spinel-agent-ctl spinel-os-mcp DESTINATION bin)
-install(PROGRAMS ../archiso/airootfs/usr/local/bin/spinel-wine ../archiso/airootfs/usr/local/bin/spinel-proton ../archiso/airootfs/usr/local/bin/spinel-pkg DESTINATION bin)
+install(PROGRAMS ../archiso/airootfs/usr/local/bin/spinel-windows ../archiso/airootfs/usr/local/bin/spinel-wine ../archiso/airootfs/usr/local/bin/spinel-proton ../archiso/airootfs/usr/local/bin/spinel-pkg DESTINATION bin)
 install(DIRECTORY ui/ DESTINATION share/spinel-shell/ui)
 install(FILES
     ../archiso/airootfs/usr/share/applications/org.spinelos.WindowsApps.desktop

@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""Exercise runtime preparation without Steam, live downloads or user data."""
+import concurrent.futures
+import hashlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.dont_write_bytecode = True
+
+HELPER = Path(__file__).resolve().parents[2] / "archiso/airootfs/usr/local/bin/spinel-windows"
+
+
+def archive_bytes(name="release", extra=None):
+    output = io.BytesIO()
+    with tarfile.open(fileobj=output, mode="w:gz") as archive:
+        for filename, data in {
+            name + "/proton": b"#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$WINEPREFIX/actual.args\"\n",
+            name + "/toolmanifest.vdf": b'"require_tool_appid" "4183110"\n',
+        }.items():
+            member = tarfile.TarInfo(filename)
+            member.size = len(data)
+            member.mode = 0o755
+            archive.addfile(member, io.BytesIO(data))
+        if extra:
+            archive.addfile(extra, io.BytesIO(b"x") if extra.isfile() else None)
+    return output.getvalue()
+
+
+class RuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="spinel-windows-test-")
+        self.home = Path(self.temporary.name)
+        self.bin = self.home / "bin"
+        self.bin.mkdir()
+        self.environment = patch.dict(os.environ, {
+            "HOME": str(self.home), "XDG_DATA_HOME": str(self.home / "data"),
+            "XDG_CONFIG_HOME": str(self.home / "config"), "PATH": str(self.bin) + ":/usr/bin:/bin",
+        })
+        self.environment.start()
+        loader = importlib.machinery.SourceFileLoader("spinel_windows_test", str(HELPER))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        self.module = importlib.util.module_from_spec(spec)
+        loader.exec_module(self.module)
+        self.target = self.home / "Downloads/安装包 & 游戏.exe"
+        self.target.parent.mkdir()
+        self.target.write_text("application")
+        # A pre-existing Steam installation is neither a dependency nor a target.
+        self.steam = self.home / ".local/share/Steam/config/config.vdf"
+        self.steam.parent.mkdir(parents=True)
+        self.steam.write_text('"CompatToolMapping" { "0" { "name" "user-choice" } }\n')
+        self.steam_before = self.steam.read_bytes()
+        umu = self.bin / "umu-run"
+        umu.write_text("#!" + sys.executable + "\n" +
+            "from pathlib import Path\nimport os,sys,json\n"
+            "p=Path(os.environ['WINEPREFIX']);p.mkdir(parents=True,exist_ok=True)\n"
+            "(p/'drive_c').mkdir(exist_ok=True)\n"
+            "(p/'user.reg').touch(exist_ok=True)\n"
+            "(p/'umu.json').write_text(json.dumps({'proton':os.environ['PROTONPATH'], 'update':os.environ['UMU_RUNTIME_UPDATE'], 'args':sys.argv[1:]}))\n"
+            "sys.exit(7 if (p/'fail-prepare').exists() else 0)\n")
+        umu.chmod(0o755)
+        self.payloads = {}
+        self.calls = []
+        for engine, (_, repo) in self.module.ENGINES.items():
+            payload = archive_bytes(engine)
+            name = engine + "-1-x86_64.tar.gz"
+            url = "https://github.com/" + repo + "/releases/download/test-1/" + name
+            release = {"tag_name": "test-1", "assets": [{"name": name, "size": len(payload),
+                "digest": "sha256:" + hashlib.sha256(payload).hexdigest(), "browser_download_url": url}]}
+            self.payloads["https://api.github.com/repos/" + repo + "/releases/latest"] = json.dumps(release).encode()
+            self.payloads[url] = payload
+        def fetch(url):
+            self.calls.append(url)
+            return io.BytesIO(self.payloads[url])
+        self.network = patch.object(self.module, "https_open", side_effect=fetch)
+        self.network.start()
+
+    def tearDown(self):
+        self.assertEqual(self.steam.read_bytes(), self.steam_before, "Steam settings changed")
+        self.network.stop()
+        self.environment.stop()
+        self.temporary.cleanup()
+
+    def test_default_and_status_do_not_install_or_touch_steam(self):
+        profile = self.module.describe(self.module.profile_for(str(self.target)))
+        self.assertEqual(profile["engine"], "umu")
+        self.assertFalse(profile["ready"])
+        self.assertFalse(self.calls)
+        self.assertFalse(self.module.ROOT.exists())
+        self.assertFalse(self.module.CONFIG.exists())
+
+    def test_prepare_without_steam_and_share_engine(self):
+        self.module.prepare(str(self.target), "umu")
+        first = self.module.describe(self.module.profile_for(str(self.target)))
+        self.assertTrue(first["ready"])
+        setup = json.loads((Path(first["prefix"]) / "umu.json").read_text())
+        self.assertEqual(setup["update"], "0")
+        self.assertEqual(setup["args"], [r"C:\windows\system32\cmd.exe", "/c", "exit", "0"])
+        self.assertEqual(setup["proton"], str(Path(first["proton"]).parent))
+        other = self.home / "other.exe"
+        other.touch()
+        self.module.prepare(str(other), "umu")
+        second = self.module.describe(self.module.profile_for(str(other)))
+        self.assertNotEqual(first["prefix"], second["prefix"])
+        self.assertEqual(first["proton"], second["proton"])
+        self.assertEqual(len(self.calls), 2, "each app downloaded another engine")
+
+    def test_optional_engines_and_installed_shortcuts_inherit_profile(self):
+        self.module.prepare(str(self.target), "ge")
+        value = self.module.profile_for(str(self.target))
+        prefix = Path(value["prefix"])
+        link = prefix / "drive_c/ProgramData/Start Menu/installed.lnk"
+        link.parent.mkdir(parents=True)
+        link.touch()
+        self.assertEqual(self.module.profile_for(str(link))["id"], value["id"])
+        self.assertEqual(self.module.profile_for(str(link))["engine"], "ge")
+        (prefix / "user.reg").write_text("existing settings and saves")
+        self.module.prepare(str(link), "dw")
+        switched = self.module.describe(self.module.profile_for(str(self.target)))
+        self.assertEqual(switched["engine"], "dw")
+        self.assertTrue(switched["ready"])
+        self.assertEqual((prefix / ".spinel-before-umu/user.reg").read_text(), "existing settings and saves")
+        self.assertFalse((self.module.ROOT / "runners/umu").exists(), "optional selection also downloaded default")
+
+    def test_failure_preserves_selection_but_requires_repreparation(self):
+        self.module.prepare(str(self.target), "umu")
+        before = self.module.profile_for(str(self.target))
+        prefix = Path(before["prefix"])
+        (prefix / "fail-prepare").touch()
+        with self.assertRaisesRegex(RuntimeError, "准备失败"):
+            self.module.prepare(str(self.target), "ge")
+        after = self.module.profile_for(str(self.target))
+        self.assertEqual(before, after)
+        self.assertFalse(self.module.describe(after)["ready"])
+
+    def test_running_application_blocks_switch_before_install(self):
+        with patch.object(self.module, "active_servers", return_value=True):
+            with self.assertRaisesRegex(RuntimeError, "运行"):
+                self.module.prepare(str(self.target), "dw")
+        self.assertEqual(self.calls, [])
+
+    def test_corrupt_download_never_publishes_runner(self):
+        url = next(key for key in self.payloads if key.startswith("https://github.com/"))
+        self.payloads[url] = self.payloads[url][:-1] + b"X"
+        with self.assertRaisesRegex(RuntimeError, "校验失败"):
+            self.module.install_engine("umu")
+        self.assertFalse((self.module.ROOT / "runners/umu/current.json").exists())
+        self.assertEqual(list((self.module.ROOT / "runners/umu").glob(".install-*")), [])
+
+    def test_sidecar_checksum_and_wrong_architecture(self):
+        repo = self.module.ENGINES["ge"][1]
+        key = "https://api.github.com/repos/" + repo + "/releases/latest"
+        release = json.loads(self.payloads[key])
+        asset = release["assets"][0]
+        asset.pop("digest")
+        checksum_url = asset["browser_download_url"] + ".sha512sum"
+        release["assets"].append({"name": asset["name"] + ".sha512sum", "browser_download_url": checksum_url})
+        self.payloads[checksum_url] = (hashlib.sha512(self.payloads[asset["browser_download_url"]]).hexdigest() + "  " + asset["name"]).encode()
+        self.payloads[key] = json.dumps(release).encode()
+        self.assertTrue(self.module.install_engine("ge")[0].is_dir())
+        asset["name"] = "engine-aarch64.tar.gz"
+        with self.assertRaisesRegex(RuntimeError, "x86_64"):
+            self.module.release_asset("ge", release)
+
+    def test_archive_escape_links_and_special_files_are_rejected(self):
+        for kind in ["parent", "absolute", "symlink", "device"]:
+            member = tarfile.TarInfo("../../escaped" if kind == "parent" else "/escaped" if kind == "absolute" else "release/escape")
+            if kind == "symlink":
+                member.type = tarfile.SYMTYPE
+                member.linkname = "../../escaped"
+            elif kind == "device":
+                member.type = tarfile.CHRTYPE
+            else:
+                member.size = 1
+            archive = self.home / (kind + ".tar.gz")
+            archive.write_bytes(archive_bytes(extra=member))
+            destination = self.home / kind
+            destination.mkdir()
+            with self.subTest(kind=kind), self.assertRaises((RuntimeError, tarfile.TarError)):
+                self.module.extract_runner(archive, destination)
+        self.assertFalse((self.home / "escaped").exists())
+
+    def test_concurrent_install_is_shared(self):
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            values = list(pool.map(lambda _: self.module.install_engine("umu"), range(2)))
+        self.assertEqual(values[0], values[1])
+        self.assertEqual(len(self.calls), 2)
+
+    def test_existing_application_keeps_pinned_version(self):
+        self.module.prepare(str(self.target), "umu")
+        self.module.atomic_json(self.module.ROOT / "runners/umu/current.json", {"version": "future-version"})
+        value = self.module.describe(self.module.profile_for(str(self.target)))
+        self.assertEqual(value["version"], "test-1")
+        self.assertTrue(value["ready"])
+        self.module.prepare(str(self.target), "umu")
+        self.assertEqual(self.module.profile_for(str(self.target))["version"], "test-1")
+
+    def test_profile_path_escape_is_rejected(self):
+        value = self.module.profile_for(str(self.target))
+        value["prefix"] = str(self.home / "unmanaged")
+        with self.assertRaisesRegex(RuntimeError, "不属于"):
+            self.module.save_profile(value)
+        value["prefix"] = str(self.module.LEGACY)
+        value["version"] = "../../other"
+        with self.assertRaisesRegex(RuntimeError, "版本"):
+            self.module.save_profile(value)
+
+    def test_legacy_game_data_stays_in_place(self):
+        self.module.LEGACY.mkdir(parents=True)
+        (self.module.LEGACY / "user.reg").write_text("legacy registry")
+        game = self.module.LEGACY / "drive_c/Program Files/game.exe"
+        game.parent.mkdir(parents=True)
+        game.write_bytes(b"do not copy or remove installed game")
+        inode = game.stat().st_ino
+        self.module.prepare(str(game), "umu")
+        self.assertEqual(self.module.profile_for(str(game))["prefix"], str(self.module.LEGACY))
+        self.assertEqual(game.stat().st_ino, inode)
+        self.assertEqual((self.module.LEGACY / ".spinel-before-umu/user.reg").read_text(), "legacy registry")
+
+    def test_cli_handles_unicode_spaces_and_ini_escaping(self):
+        result = subprocess.run([sys.executable, str(HELPER), "status", "--target", str(self.target)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("engine=umu", result.stdout)
+        self.assertIn(str(self.target), result.stdout)
+
+    def test_registry_batch_preserves_ordering_and_both_winhttp_views(self):
+        prefix = self.home / "registry-prefix"
+        prefix.mkdir()
+        env = {"SPINEL_WINE_PROXY_ENABLED": "1", "SPINEL_WINE_PROXY_SERVER": 'http=host"&example:80',
+               "SPINEL_WINE_PROXY_BYPASS": "localhost", "SPINEL_WINE_PROXY_WININET": "01020304",
+               "SPINEL_WINE_PROXY_WINHTTP": "05060708", "SPINEL_WINE_PROXY_BOOT": "test-boot",
+               "SPINEL_WINE_PROXY_GENERATION": "2"}
+        imports = []
+        result_code = [0]
+        def run(arguments, **kwargs):
+            imports.append(Path(arguments[3]).read_text(encoding="utf-16"))
+            return subprocess.CompletedProcess(arguments, result_code[0])
+        with patch.dict(os.environ, env), patch.object(self.module.subprocess, "run", side_effect=run):
+            self.module.registry_settings(prefix, self.home / "runner", True)
+            self.assertEqual(len(imports), 1)
+            self.assertIn("Wow6432Node", imports[0])
+            self.assertEqual(imports[0].count('"WinHttpSettings"=hex:05,06,07,08'), 2)
+            self.assertIn('host\\"&example', imports[0])
+            self.module.registry_settings(prefix, self.home / "runner", True)
+            self.assertEqual(len(imports), 1, "unchanged proxy restarted the runtime")
+            os.environ.update({"SPINEL_WINE_PROXY_GENERATION": "1", "SPINEL_WINE_PROXY_ENABLED": "0"})
+            self.module.registry_settings(prefix, self.home / "runner", True)
+            self.assertEqual(len(imports), 1, "stale snapshot overwrote newer settings")
+            os.environ["SPINEL_WINE_PROXY_GENERATION"] = "3"
+            result_code[0] = 7
+            before = (prefix / ".spinelos-proxy-state").read_text()
+            with self.assertRaisesRegex(RuntimeError, "同步"):
+                self.module.registry_settings(prefix, self.home / "runner", True)
+            self.assertEqual((prefix / ".spinelos-proxy-state").read_text(), before)
+            result_code[0] = 0
+            self.module.registry_settings(prefix, self.home / "runner", True)
+            self.assertIn('"ProxyEnable"=dword:00000000', imports[-1])
+            self.assertEqual(list(prefix.glob(".registry-*.reg")), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

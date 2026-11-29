@@ -65,6 +65,9 @@ exfatprogs
 snapper
 reflector
 
+# Steam-independent Windows application launcher (Proton is installed on demand)
+umu-launcher
+
 # Desktop Apps (App Store + Built-in File Manager, Archive Manager, Editor, Viewer, PDF, Printing)
 flatpak
 # Parallel Sandbox & Cloud Continuity

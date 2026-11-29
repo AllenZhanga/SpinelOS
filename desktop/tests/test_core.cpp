@@ -1,5 +1,6 @@
 #include "test_harness.hpp"
 #include "steam_runtime.hpp"
+#include "windows_runtime.hpp"
 #include "proxy_routes.hpp"
 
 #include <atomic>
@@ -96,6 +97,39 @@ void test_wine_launch() {
                            "fi\n"
                            "printf '%s\\n' \"${http_proxy-}\" \"${SPINEL_WINE_PROXY_ENABLED-}\" > \"$WINEPREFIX/launch.proxy\"\n"
                            "printf '%s\\n' \"$#\" \"$1\" \"$PWD\" \"$WINEPREFIX\" > launch.args\n"));
+    const fs::path managed = fs::path(g_get_user_data_dir()) / "spinelos/windows/runners/umu/test";
+    EXPECT(write_text_file((managed / "proton").string(), "#!/bin/sh\nexec '" + runner.string() + "' \"$@\"\n"));
+    fs::permissions(managed / "proton", fs::perms::owner_exec, fs::perm_options::add);
+    EXPECT(write_text_file((managed / "toolmanifest.vdf").string(), "managed test runtime"));
+    EXPECT(write_text_file((managed / ".spinel-install.json").string(), "{\"engine\":\"umu\",\"version\":\"test\"}"));
+    EXPECT(write_text_file((managed.parent_path() / "current.json").string(), "{\"version\":\"test\"}"));
+    const fs::path umu = base / "bin/umu-run";
+    EXPECT(write_text_file(umu.string(), R"mock(#!/usr/bin/python3
+import json,os,re,sys
+from pathlib import Path
+p=Path(os.environ['WINEPREFIX'])
+(p/'selected-runtime').write_text(os.environ['PROTONPATH'])
+if sys.argv[1:3] == ['regedit','/S']:
+    if (p/'fail-proxy').exists():sys.exit(1)
+    for line in Path(sys.argv[3]).read_text(encoding='utf-16').splitlines():
+        match=re.match(r'^"([^"]+)"=(.*)$',line)
+        if not match or match[2]=='-':continue
+        name,value=match.groups()
+        if value.startswith('dword:'):value=str(int(value[6:],16))
+        elif value.startswith('hex:'):value=value[4:].replace(',','')
+        else:value=json.loads(value)
+        (p/'mock-registry'/name).write_text(value+'\n')
+        with (p/'proxy.calls').open('a') as output:output.write(name+'\n')
+    sys.exit(0)
+os.execv(os.environ['PROTONPATH']+'/proton',[os.environ['PROTONPATH']+'/proton',*sys.argv[1:]])
+)mock"));
+    EXPECT(write_text_file((prefix / "user.reg").string(),
+        "WINE REGISTRY Version 2\n[Software\\\\Wine\\\\Fonts\\\\Replacements]\n\"SimSun\"=\"User-picked font\"\n"));
+    fs::permissions(umu, fs::perms::owner_exec, fs::perm_options::add);
+    g_autofree char *identity = g_compute_checksum_for_string(G_CHECKSUM_SHA256, fs::canonical(program).c_str(), -1);
+    EXPECT(write_text_file((fs::path(g_get_user_config_dir()) / "spinelos/windows-apps" / (std::string(identity) + ".json")).string(),
+        "{\"id\":\"" + std::string(identity) + "\",\"name\":\"Installer\",\"target\":\"" + program.string() + "\",\"prefix\":\"" + prefix.string() + "\",\"engine\":\"umu\",\"version\":\"test\"}"));
+    EXPECT(write_text_file((prefix / ".spinel-runtime-ready.json").string(), "{\"engine\":\"umu\",\"version\":\"test\"}"));
     fs::permissions(runner, fs::perms::owner_exec, fs::perm_options::add);
     fs::permissions(font_matcher, fs::perms::owner_exec, fs::perm_options::add);
     fs::create_directory(base / "directory.exe");
@@ -238,62 +272,31 @@ void test_shared_proton_discovery() {
 }
 
 void test_shared_proton_launch() {
+    const fs::path base = fs::path(home_dir()) / "wine-test";
+    const fs::path program = base / "应用 1 & setup.ExE";
+    const fs::path prefix = spinel_wine_prefix();
     const fs::path steam = fs::path(home_dir()) / ".local/share/Steam";
-    const fs::path proton = steam / "steamapps/common/Proton - Experimental";
-    const fs::path runtime = steam / "steamapps/common/SteamLinuxRuntime_4/_v2-entry-point";
-    const fs::path wine = fs::path(home_dir()) / "wine-test/bin/wine";
-    auto executable = [](const fs::path &path, const std::string &text) {
-        EXPECT(write_text_file(path.string(), text));
-        fs::permissions(path, fs::perms::owner_exec, fs::perm_options::add);
-    };
-    executable(runtime, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$SPINEL_PROTON_DATA/runtime.args\"\nshift 2\nexec \"$@\"\n");
-    executable(proton / "proton", "#!/bin/sh\ntest \"$1\" = run || exit 1\nshift\nexec \"$SPINEL_TEST_MOCK_WINE\" \"$@\"\n");
-    EXPECT(write_text_file((proton / "toolmanifest.vdf").string(), "\"require_tool_appid\" \"4183110\"\n"));
-    EXPECT(write_text_file((steam / "steamapps/appmanifest_4183110.acf").string(), "\"installdir\" \"SteamLinuxRuntime_4\"\n"));
-    EXPECT(write_text_file((spinel_wine_prefix() / "user.reg").string(), "legacy registry\n"));
-    const char *old_path = std::getenv("PATH");
-    const bool had_path = old_path != nullptr;
-    std::string saved_path = old_path ? old_path : "";
-    setenv("PATH", SPINEL_TEST_WINE_HELPER_DIR ":/usr/bin", 1);
-    setenv("SPINEL_TEST_MOCK_WINE", wine.c_str(), 1);
+    EXPECT(write_text_file((steam / "config/config.vdf").string(), "Steam settings must remain unchanged\n"));
+    const std::string original_path = std::getenv("PATH") ? std::getenv("PATH") : "";
+    setenv("PATH", (base.string() + "/bin:" SPINEL_TEST_WINE_HELPER_DIR ":/usr/bin").c_str(), 1);
+    WindowsRuntimeProfile profile;
+    EXPECT(windows_runtime_profile(program, profile));
+    EXPECT(profile.engine == "umu" && profile.ready);
+    g_autoptr(GSubprocess) child = launch_windows_executable(program, nullptr);
+    EXPECT(child && g_subprocess_wait_check(child, nullptr, nullptr));
+    EXPECT(read_first_line((prefix / "selected-runtime").string()).find("runners/umu/test") != std::string::npos);
+    EXPECT(read_first_line((steam / "config/config.vdf").string()) == "Steam settings must remain unchanged");
+    // A second, unconfigured application gets an independent environment and
+    // asks for preparation instead of silently reusing Wine or Steam Proton.
+    const fs::path second = base / "downloaded-game.exe";
+    EXPECT(write_text_file(second.string(), "test executable"));
+    EXPECT(windows_runtime_profile(second, profile));
+    EXPECT(profile.engine == "umu" && !profile.ready && profile.prefix != prefix);
     g_autoptr(GError) error = nullptr;
-    g_autoptr(GSubprocess) child = launch_windows_executable(fs::path(home_dir()) / "wine-test/应用 1 & setup.ExE", &error);
-    EXPECT(child != nullptr);
-    if (child) EXPECT(g_subprocess_wait_check(child, nullptr, nullptr));
-    const fs::path data = fs::path(g_get_user_data_dir()) / "spinelos/windows-proton";
-    EXPECT(fs::is_symlink(data / "pfx"));
-    EXPECT(fs::equivalent(data / "pfx", spinel_wine_prefix()));
-    EXPECT(read_first_line((data / "before-proton/user.reg").string()) == "legacy registry");
-    EXPECT(read_first_line((data / "runtime.args").string()) == "--verb=run");
-    EXPECT(fs::is_regular_file(proton / "proton"));
-    // A later launch must preserve the registry snapshot from before migration.
-    EXPECT(write_text_file((spinel_wine_prefix() / "user.reg").string(), "updated registry\n"));
-    g_autoptr(GSubprocess) again = launch_windows_executable(fs::path(home_dir()) / "wine-test/应用 1 & setup.ExE", nullptr);
-    EXPECT(again && g_subprocess_wait_check(again, nullptr, nullptr));
-    EXPECT(read_first_line((data / "before-proton/user.reg").string()) == "legacy registry");
-
-    // Reproduce an active Wine server belonging to a different runtime. The
-    // adapter must refuse the switch without terminating that application.
-    const fs::path server = wine.parent_path() / "wineserver";
-    fs::copy_file("/usr/bin/sleep", server);
-    g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_NONE);
-    g_subprocess_launcher_setenv(launcher, "WINEPREFIX", spinel_wine_prefix().c_str(), TRUE);
-    const char *server_args[] = {server.c_str(), "30", nullptr};
-    g_autoptr(GSubprocess) active = g_subprocess_launcher_spawnv(launcher, server_args, nullptr);
-    EXPECT(active != nullptr);
-    if (active) {
-        g_autoptr(GSubprocess) blocked = launch_windows_executable(fs::path(home_dir()) / "wine-test/应用 1 & setup.ExE", nullptr);
-        EXPECT(blocked && !g_subprocess_wait_check(blocked, nullptr, nullptr));
-        EXPECT(kill(std::atoi(g_subprocess_get_identifier(active)), 0) == 0);
-        g_subprocess_force_exit(active);
-        EXPECT(g_subprocess_wait(active, nullptr, nullptr));
-    }
-    fs::remove(server);
-    if (had_path) setenv("PATH", saved_path.c_str(), 1); else unsetenv("PATH");
-    unsetenv("SPINEL_TEST_MOCK_WINE");
+    g_autoptr(GSubprocess) missing = launch_windows_executable(second, &error);
+    EXPECT(!missing && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_INITIALIZED));
+    setenv("PATH", original_path.c_str(), 1);
     fs::remove_all(steam);
-    fs::remove_all(data);
-    fs::remove(spinel_wine_prefix() / "user.reg");
 }
 
 void test_wine_proxy_fields() {
@@ -774,9 +777,22 @@ void test_wine_app_catalog() {
     EXPECT(shortcuts[0].link == fs::canonical(link));
     EXPECT(find_wine_app_shortcut(installed[0], shortcuts) == &shortcuts[0]);
     EXPECT(find_wine_app_shortcut(installed[1], shortcuts) == nullptr);
+    EXPECT(write_text_file((prefix / "system.reg").string(),
+        "WINE REGISTRY Version 2\n\n[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\TestApp] 1234\n"
+        "\"DisplayName\"=\"示例应用\"\n\"UninstallString\"=\"uninstall.exe\"\n"));
+    std::vector<WineInstalledApp> native_apps;
+    EXPECT(list_wine_installed_apps(native_apps, nullptr));
+    EXPECT(std::ranges::any_of(native_apps, [](const auto &app) { return app.name == "示例应用" && app.key == "TestApp"; }));
     EXPECT(std::ranges::any_of(list_desktop_apps(), [&](const auto &app) {
         return app.id == shortcuts[0].id && app.name == "7-Zip File Manager";
     }));
+    const fs::path native_link = drive / "ProgramData/Microsoft/Windows/Start Menu/Programs/独立游戏.lnk";
+    EXPECT(write_text_file(native_link.string(), "installer-created link without winemenubuilder"));
+    const auto native_shortcuts = list_wine_shortcuts();
+    EXPECT(std::ranges::any_of(native_shortcuts, [&](const auto &app) {
+        return app.link == native_link && app.name == "独立游戏" && app.id.starts_with("wine:windows/");
+    }));
+    fs::remove(native_link);
     fs::remove(link);
     EXPECT(list_wine_shortcuts().empty());
 }

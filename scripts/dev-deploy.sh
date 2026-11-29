@@ -74,7 +74,7 @@ fi
 sudo -v
 
 if [ "$MODE" != "ui" ]; then
-  for dependency in vte4 iproute2; do
+  for dependency in vte4 iproute2 umu-launcher; do
     if ! pacman -Qq "$dependency" >/dev/null 2>&1; then
       sudo pacman -S --noconfirm --needed "$dependency"
     fi
@@ -86,6 +86,7 @@ if [ "$MODE" != "ui" ]; then
   sudo systemctl restart spinel-proxy-route.service
   sudo install -Dm755 /tmp/spinel-dev/spinel-wine /usr/local/bin/spinel-wine
   sudo install -Dm755 /tmp/spinel-dev/spinel-proton /usr/local/bin/spinel-proton
+  sudo install -Dm755 /tmp/spinel-dev/spinel-windows /usr/local/bin/spinel-windows
   if [ -f /tmp/spinel-dev/spinel-pkg ]; then
     sudo install -Dm755 /tmp/spinel-dev/spinel-pkg /usr/local/bin/spinel-pkg
   fi

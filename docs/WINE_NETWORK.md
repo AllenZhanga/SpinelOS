@@ -2,7 +2,7 @@
 
 SpinelOS 启动 Windows 程序时，统一读取系统当前生效的代理：优先使用系统设置中的代理，关闭时读取外部 GSettings 代理。每次启动刷新子进程的代理环境变量，并同步共享 Wine 环境中的 WinINET、IE 连接设置和 32/64 位 WinHTTP 默认代理。代理关闭后会清除旧设置；系统代理切换时，桌面也会刷新已创建的共享环境。已运行程序可能缓存连接设置，需要重启程序。
 
-同步只针对 SpinelOS 管理的 `~/.local/share/spinelos/wine-prefix`，不修改 Steam 游戏的 Proton 环境或独立 Wine 环境。HTTP 代理与 SOCKS 代理按各自协议写入；WinHTTP 默认代理仅支持 HTTP 端点。带认证信息的 URL 保留在进程环境中，不写入 Windows 代理端点。PAC 自动配置、应用内自行指定的代理和强制直连不由这些注册表设置接管。
+同步仅针对 SpinelOS 管理的原有 `~/.local/share/spinelos/wine-prefix` 和已就绪的应用独立环境 `~/.local/share/spinelos/windows/apps/<id>`，不修改 Steam 游戏的 Proton 环境或用户自行管理的其他 Wine 环境。HTTP 代理与 SOCKS 代理按各自协议写入；WinHTTP 默认代理仅支持 HTTP 端点。带认证信息的 URL 保留在进程环境中，不写入 Windows 代理端点。PAC 自动配置、应用内自行指定的代理和强制直连不由这些注册表设置接管。
 
 `spinel-proxy-route.service` 处理另一种情况：DNS 已返回 Fake-IP，但代理 TUN 缺少有效路由。服务先订阅内核 netlink 的链路、IPv4 地址和路由事件，再检查实际连接且已启用的 TUN；短时间的重复事件合并后重新检查，正常空闲时不再周期启动 `ip` 子进程。当且仅当一个 TUN 使用 `198.18.0.0/15` 地址时，在主路由表为对应 `/16` 补充指向它的路由。因此忽略系统 HTTP 代理的程序也能将 Fake-IP 流量送到代理核心。没有 TUN、使用其他 Fake-IP 地址池或同时存在多个候选 TUN 时，不猜测出口，需要代理软件提供正确路由。
 

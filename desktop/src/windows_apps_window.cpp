@@ -2,6 +2,8 @@
 #include "files_theme.hpp"
 #include "spinel_dialog.hpp"
 #include "wine_launcher.hpp"
+#include "windows_runtime.hpp"
+#include "windows_runtime_window.hpp"
 #include "common.hpp"
 
 #include <algorithm>
@@ -97,7 +99,9 @@ void choose_executable(GtkWindow *window) {
         }
         g_autoptr(GError) error = nullptr;
         g_autoptr(GSubprocess) process = launch_windows_executable(path, &error);
-        watch_launch(window, process, error);
+        if (!process && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_INITIALIZED))
+            show_windows_runtime_dialog(window, path, true);
+        else watch_launch(window, process, error);
     }, new PendingAction(window));
 }
 
@@ -132,7 +136,9 @@ void watch_registry(WindowState &state) {
 }
 
 void confirm_uninstall(const AppRow &row) {
-    auto action = std::make_shared<PendingAction>(row.state->window, row.app);
+    auto target = row.app;
+    if (!row.shortcut.link.empty()) target.target = row.shortcut.link;
+    auto action = std::make_shared<PendingAction>(row.state->window, std::move(target));
     spinel_show_confirm(
         row.state->window,
         "卸载 " + row.app.name + "？",
@@ -146,7 +152,7 @@ void confirm_uninstall(const AppRow &row) {
             auto &state = *static_cast<WindowState *>(g_object_get_data(G_OBJECT(window), state_key));
             if (state.busy) return;
             g_autoptr(GError) error = nullptr;
-            g_autoptr(GSubprocess) process = uninstall_wine_app(action->app.key, &error);
+            g_autoptr(GSubprocess) process = uninstall_wine_app(action->app.key, &error, action->app.target);
             if (!process) {
                 show_error(window, "无法开始卸载", error);
                 return;
@@ -173,9 +179,9 @@ void populate_rows(WindowState &state, const std::vector<WineInstalledApp> &apps
     const auto shortcuts = list_wine_shortcuts();
     for (const auto &app : apps) {
         const auto *shortcut = find_wine_app_shortcut(app, shortcuts);
-        const bool unique_key = g_utf8_validate(app.key.c_str(), app.key.size(), nullptr) &&
+        const bool unique_key = !app.key.empty() && g_utf8_validate(app.key.c_str(), app.key.size(), nullptr) &&
             std::ranges::count_if(apps, [&](const WineInstalledApp &other) {
-                return g_ascii_strcasecmp(other.key.c_str(), app.key.c_str()) == 0;
+                return other.prefix == app.prefix && g_ascii_strcasecmp(other.key.c_str(), app.key.c_str()) == 0;
             }) == 1;
         GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
         gtk_widget_add_css_class(row, "windows-app-row");
@@ -199,25 +205,49 @@ void populate_rows(WindowState &state, const std::vector<WineInstalledApp> &apps
         gtk_widget_set_hexpand(name, TRUE);
         gtk_box_append(GTK_BOX(row), name);
 
-        GtkWidget *launch = gtk_button_new_with_label(shortcut ? "启动" : "选择 .exe…");
+        const bool can_launch = shortcut || (app.key.empty() && !app.target.empty());
+        GtkWidget *launch = gtk_button_new_with_label(can_launch ? "启动" : "选择 .exe…");
         gtk_widget_add_css_class(launch, "sf-tool-btn");
-        if (!shortcut) gtk_widget_set_tooltip_text(launch, "此应用没有匹配的 Windows 快捷方式");
+        if (!can_launch) gtk_widget_set_tooltip_text(launch, "此应用没有匹配的 Windows 快捷方式");
         g_signal_connect(launch, "clicked", G_CALLBACK(+[](GtkButton *, gpointer p) {
             const auto &row = *static_cast<AppRow *>(p);
             GtkWindow *window = row.state->window;
             if (row.shortcut.link.empty()) {
+                if (row.app.key.empty() && !row.app.target.empty()) {
+                    g_autoptr(GError) error = nullptr;
+                    g_autoptr(GSubprocess) process = launch_windows_executable(row.app.target, &error);
+                    if (!process && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_INITIALIZED))
+                        show_windows_runtime_dialog(window, row.app.target, true);
+                    else watch_launch(window, process, error);
+                    return;
+                }
                 choose_executable(window);
                 return;
             }
             g_autoptr(GError) error = nullptr;
             g_autoptr(GSubprocess) process = launch_wine_shortcut(row.shortcut, &error);
-            watch_launch(window, process, error);
+            if (!process && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_INITIALIZED))
+                show_windows_runtime_dialog(window, row.shortcut.link, true);
+            else watch_launch(window, process, error);
         }), data);
         gtk_box_append(GTK_BOX(row), launch);
+
+        GtkWidget *runtime = gtk_button_new_from_icon_name("preferences-system-symbolic");
+        gtk_widget_add_css_class(runtime, "sf-tool-btn");
+        gtk_widget_set_tooltip_text(runtime, "兼容设置：为此应用选择 UMU、GE 或 DW-Proton");
+        gtk_accessible_update_property(GTK_ACCESSIBLE(runtime), GTK_ACCESSIBLE_PROPERTY_LABEL, "兼容设置", -1);
+        gtk_widget_set_valign(runtime, GTK_ALIGN_CENTER);
+        g_signal_connect(runtime, "clicked", G_CALLBACK(+[](GtkButton *, gpointer p) {
+            const auto &row = *static_cast<AppRow *>(p);
+            show_windows_runtime_dialog(row.state->window,
+                row.shortcut.link.empty() ? row.app.target : row.shortcut.link);
+        }), data);
+        gtk_box_append(GTK_BOX(row), runtime);
 
         GtkWidget *remove = gtk_button_new_with_label("卸载");
         gtk_widget_add_css_class(remove, "sf-tool-danger");
         gtk_widget_set_sensitive(remove, unique_key);
+        gtk_widget_set_visible(remove, !app.key.empty());
         if (!unique_key) gtk_widget_set_tooltip_text(remove, "请在 Windows 应用卸载面板里选择这条记录");
         g_signal_connect(remove, "clicked", G_CALLBACK(+[](GtkButton *, gpointer p) {
             confirm_uninstall(*static_cast<AppRow *>(p));
@@ -233,15 +263,15 @@ void refresh_apps(WindowState &state) {
     if (state.busy) return;
     state.refresh_requested = false;
     const bool wine_available = wine_is_available();
-    gtk_widget_set_visible(state.install, !wine_available);
+    gtk_widget_set_visible(state.install, TRUE);
     if (!wine_available) {
         gtk_list_box_remove_all(state.list);
         gtk_widget_set_visible(GTK_WIDGET(state.list), FALSE);
-        set_busy(state, false, "安装 Steam 和 Proton 后即可运行和管理 Windows 应用。");
+        set_busy(state, false, "缺少 Windows 兼容环境管理组件，请升级 SpinelOS。");
         return;
     }
     std::error_code ec;
-    if (!fs::is_regular_file(spinel_wine_prefix() / "system.reg", ec)) {
+    if (!fs::is_regular_file(spinel_wine_prefix() / "system.reg", ec) && windows_runtime_profiles().empty()) {
         gtk_list_box_remove_all(state.list);
         gtk_widget_set_visible(GTK_WIDGET(state.list), FALSE);
         set_busy(state, false, "还没有安装 Windows 应用。可以在文件管理器里右键安装包，选择「运行 Windows 程序」。");
@@ -303,8 +333,7 @@ bool open_wine_store(GtkWindow *parent, GError **error) {
     g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(flags);
     if (token) g_subprocess_launcher_setenv(launcher, "DESKTOP_STARTUP_ID", token, TRUE);
     g_autoptr(GSubprocess) store = g_subprocess_launcher_spawn(launcher, error,
-        has_executable("steam") ? "steam" : "spinel-webui",
-        has_executable("steam") ? "steam://install/1493710" : "store:open:steam", nullptr);
+        "spinel-files", "--windows-runtime", nullptr);
     if (!store && context && token) g_app_launch_context_launch_failed(G_APP_LAUNCH_CONTEXT(context), token);
     return store != nullptr;
 }
@@ -331,7 +360,7 @@ void show_windows_apps_window(GtkApplication *app) {
     gtk_widget_add_css_class(GTK_WIDGET(status), "sf-muted");
     gtk_widget_set_hexpand(GTK_WIDGET(status), TRUE);
     gtk_box_append(GTK_BOX(header), GTK_WIDGET(status));
-    GtkWidget *install = gtk_button_new_with_label("安装 Windows 兼容环境");
+    GtkWidget *install = gtk_button_new_with_label("兼容环境…");
     gtk_widget_add_css_class(install, "sf-tool-btn");
     gtk_widget_set_valign(install, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(header), install);

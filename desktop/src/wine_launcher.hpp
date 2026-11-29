@@ -20,6 +20,8 @@ struct WineShortcut {
 struct WineInstalledApp {
     std::string key;
     std::string name;
+    std::filesystem::path target;
+    std::filesystem::path prefix;
 };
 
 bool is_windows_executable(const std::filesystem::path &path);
@@ -34,4 +36,5 @@ GSubprocess *launch_wine_shortcut(const WineShortcut &shortcut, GError **error);
 bool list_wine_installed_apps(std::vector<WineInstalledApp> &apps, GError **error);
 std::vector<WineInstalledApp> parse_wine_uninstall_registry(std::string_view text, std::string_view root);
 const WineShortcut *find_wine_app_shortcut(const WineInstalledApp &app, const std::vector<WineShortcut> &shortcuts);
-GSubprocess *uninstall_wine_app(const std::string &key, GError **error);
+GSubprocess *uninstall_wine_app(const std::string &key, GError **error,
+                              const std::filesystem::path &target = {});

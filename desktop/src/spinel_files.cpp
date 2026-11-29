@@ -5,6 +5,7 @@
 #include "spinel_dialog.hpp"
 #include "sandbox_manager.hpp"
 #include "wine_launcher.hpp"
+#include "windows_runtime_window.hpp"
 #include "windows_apps_window.hpp"
 #include "linux_pkg_window.hpp"
 
@@ -741,8 +742,12 @@ bool run_with_wine(FilesWin *fw, const fs::path &path) {
     g_autoptr(GError) error = nullptr;
     g_autoptr(GSubprocess) process = launch_windows_executable(path, &error);
     if (!process) {
+        if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_INITIALIZED)) {
+            show_windows_runtime_dialog(fw->win, path, true);
+            return true;
+        }
         if (open_store_for_missing_wine(fw->win, error)) {
-            gtk_label_set_text(GTK_LABEL(fw->status_label), "请完成 Steam / Proton 安装，再重新打开此文件。");
+            gtk_label_set_text(GTK_LABEL(fw->status_label), "请先准备 Windows 兼容环境，再重新打开此文件。");
             return true;
         }
         show_error_alert(fw, "无法启动 Windows 程序", error->message);
@@ -768,7 +773,7 @@ bool run_with_wine(FilesWin *fw, const fs::path &path) {
             gtk_label_set_text(GTK_LABEL(ctx->window->status_label), status.c_str());
             return;
         }
-        show_error_alert(ctx->window, "Wine 运行失败",
+        show_error_alert(ctx->window, "Windows 程序运行失败",
                          std::string(wait_error->message) + "\n日志位于 " + spinel_state_dir() + "/apps.log");
     }, new WineExit{fw, fw->alive});
     return true;
@@ -778,6 +783,8 @@ int run_external_wine(const fs::path &path) {
     g_autoptr(GError) error = nullptr;
     g_autoptr(GSubprocess) process = launch_windows_executable(path, &error);
     if (process && g_subprocess_wait_check(process, nullptr, &error)) return 0;
+    if (!process && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_INITIALIZED))
+        return run_windows_runtime_dialog(path, true);
     if (!process && open_store_for_missing_wine(nullptr, error)) return 1;
 
     const bool program_exited = process && g_subprocess_get_if_exited(process);
@@ -1751,6 +1758,7 @@ void show_context_menu(FilesWin *fw, GtkWidget *anchor, double x, double y, cons
         bool is_exec_file = !is_dir && !is_windows_exe && (::access(item_path.c_str(), X_OK) == 0);
         if (is_windows_exe) {
             add_btn("运行 Windows 程序", false, [fw, item_path]() { run_with_wine(fw, item_path); });
+            add_btn("兼容设置…", false, [fw, item_path]() { show_windows_runtime_dialog(fw->win, item_path); });
         } else if (pkg_kind != LinuxPackageKind::None) {
             const char *lbl = (pkg_kind == LinuxPackageKind::Deb) ? "安装到兼容容器 (.deb)" : "安装到兼容容器 (.rpm)";
             add_btn(lbl, false, [fw, item_path]() { show_linux_pkg_install_window(fw->app, item_path); });
@@ -3607,6 +3615,8 @@ int main(int argc, char **argv) {
     }
 
     ensure_display_env();
+    if (argc >= 2 && (std::string_view(argv[1]) == "--windows-runtime" || std::string_view(argv[1]) == "--windows-runtime-run"))
+        return run_windows_runtime_dialog(argc >= 3 ? fs::path(argv[2]) : fs::path{}, std::string_view(argv[1]) == "--windows-runtime-run");
     if (argc == 3 && std::string_view(argv[1]) == "--run-wine") {
         return run_external_wine(argv[2]);
     }

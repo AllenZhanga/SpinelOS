@@ -724,7 +724,11 @@ void launch_desktop_entry(const DesktopApp &app) {
     if (app.wine_shortcut) {
         g_autoptr(GError) error = nullptr;
         g_autoptr(GSubprocess) process = launch_wine_shortcut(*app.wine_shortcut, &error);
-        if (!process) notify_app_launch_failure(app.name, error ? error->message : "无法启动 Wine 快捷方式。");
+        if (!process && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_INITIALIZED)) {
+            spawn_argv_logged({"spinel-files", "--windows-runtime-run", app.wine_shortcut->link.string()}, "App:" + app.id);
+            return;
+        }
+        if (!process) notify_app_launch_failure(app.name, error ? error->message : "无法启动 Windows 快捷方式。");
         return;
     }
     std::vector<std::string> args;

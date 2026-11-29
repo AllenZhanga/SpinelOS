@@ -49,6 +49,7 @@ for f in \
 done
 
 echo "==> [3/5] Verifying multi-target manifest consistency..."
+python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-windows"
 consistency_errors=0
 require_token() {
   local file="$1"
@@ -79,6 +80,9 @@ for pkg in "${SPINEL_REQUIRED_IME_PKGS[@]}" podman distrobox; do
   require_token "${ROOT_DIR}/archiso/packages.custom.x86_64" "${pkg}"
   require_token "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-update" "${pkg}"
   require_token "${ROOT_DIR}/scripts/dev-deploy.sh" "${pkg}"
+done
+for file in archiso/packages.custom.x86_64 scripts/dev-deploy.sh archiso/airootfs/usr/local/bin/spinel-update; do
+  require_token "${ROOT_DIR}/${file}" "umu-launcher"
 done
 
 if [[ "${consistency_errors}" -ne 0 ]]; then

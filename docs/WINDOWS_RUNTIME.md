@@ -1,20 +1,53 @@
-# 共享 Windows 兼容运行器
+# Windows 应用兼容环境
 
-SpinelOS 的 Windows 程序入口优先复用 Steam 已安装的 Proton 及其对应的 Steam Linux Runtime，不再为每个程序复制运行器。解析 Steam 默认兼容工具、`compatibilitytools.d` 自定义工具和 `libraryfolders.vdf` 中的外置游戏库；按 Proton 的 `toolmanifest.vdf` 查找对应 Runtime。外置盘断开、Runtime 未装齐时，不会将该组合视为可用。
+SpinelOS 默认使用 **UMU-Proton + UMU Launcher + 配套 Linux Runtime**。打开下载的 EXE、游戏、普通软件或安装包均使用同一默认入口，不要求安装 Steam，不读取 Steam 的默认 Proton，不注册兼容工具，也不改写 Steam 游戏配置。
 
-在 Steam 的「设置 → 兼容性」中选择共享默认运行器。Steam 游戏继续由 Steam 启动；系统的 `.exe` 打开、已安装 Windows 应用快捷方式和卸载入口使用同一个默认 Proton。没有完整 Proton 时，仍可使用已安装的系统 Wine。缺少兼容环境时，安装入口引导安装 Steam 和 Proton，不把 Steam 作为 Wine 商店条目的替身，以免卸载备用 Wine 时误删 Steam。
+## 使用方式
 
-## 数据与依赖
+- 双击 EXE，或在文件管理器中选择「运行 Windows 程序」。环境尚未准备时显示原生「Windows 兼容设置」窗口。
+- 系统默认选中 UMU-Proton。点击「准备并运行」后安装缺少的运行器和 Runtime、创建应用环境，再启动程序。准备过程提供进度日志，失败后可以重试。
+- 在 EXE 的右键菜单选择「兼容设置…」，或在「Windows 应用」对应行点击设置图标，可为该应用改用 GE-Proton 或 DW-Proton。
+- 可选引擎只在用户准备该引擎时安装，不会同时下载三套。安装完成后，其他选择同一版本的应用共享运行器文件。
+- 安装器写入自己环境内的程序和 `.lnk` 快捷方式继承安装器配置。无需逐个识别子 EXE 是游戏还是普通软件。
 
-- 运行器只保留共享安装，不复制至游戏目录或 Windows 应用环境。
-- Steam 游戏各自保留 `steamapps/compatdata/<appid>`，保存注册表、设置与存档；不能为了省空间将它们合并或删除。
-- 系统 Windows 应用继续使用 `~/.local/share/spinelos/wine-prefix` 的 C 盘。`windows-proton/pfx` 仅为指向它的链接，不复制已安装的游戏。
-- 首次接入 Proton 前备份三个注册表文件至 `windows-proton/before-proton`，后续启动不覆盖原备份。若同一环境仍有其他运行器的 Wine server，拒绝切换，提示先正常关闭 Windows 应用。
-- Steam Linux Runtime 是 Proton 的 Linux 依赖，不是另一套 Wine；按所选 Proton 的依赖保留。升级 Proton 后仍应由 Steam 安装与之匹配的 Runtime。
+普通 Windows 软件是否可用仍取决于其 API、组件与驱动需求；运行器入口测试通过不代表所有软件兼容。没有明确游戏标识时使用 UMU 的通用配置，不通过文件名猜测并套用某款游戏的修复。
 
-代理与中文字体仍经 `spinel-wine` 统一设置；Proton 自己管理匹配的 DXVK/vkd3d，不叠加备用 Wine 的 GPU DLL。系统代理同步范围仍仅限系统 Windows 应用环境，不改写各 Steam 游戏的注册表。
+## 数据、切换与更新
 
-通过原生 CMake 构建并安装后即可使用新入口：
+使用 XDG 用户目录，不硬编码用户名：
+
+- `~/.config/spinelos/windows-apps/<id>.json`：应用选择及固定的引擎版本。
+- `~/.local/share/spinelos/windows/runners/<engine>/<version>/`：同一用户各应用共享的运行器。
+- `~/.local/share/spinelos/windows/apps/<id>/`：独立应用环境，包含注册表、虚拟 C 盘和应用设置。
+- 配套 Runtime 由 UMU 管理；不把 Steam 客户端作为依赖。
+
+应用标识由规范化的程序路径生成。首次准备从指定上游正式发布安装，记录版本；以后启动使用这个固定路径，不追随上游 latest 自动换引擎。UMU Runtime 自动更新在启动路径中关闭，首次缺失组件仍由 UMU 准备。后续系统版本若提供升级功能，必须显式验收并迁移，不能隐式改动已固定的应用版本。
+
+运行中的应用持有环境共享锁，切换/准备需要独占锁；另检查同环境的 Wine server，拒绝和其他版本同时修改一个环境。首次迁移已有注册表前，原子备份 `user.reg`、`userdef.reg`、`system.reg` 到环境内的 `.spinel-before-umu`，后续不覆盖。该备份是注册表备份，不是完整应用环境快照。
+
+准备失败不会保存新的引擎选择；环境就绪标记会失效，要求重试准备，避免把部分迁移的环境误当作可直接启动。关闭设置窗口不等于确认切换成功，以最终准备结果为准。
+
+## 原有 Windows 应用
+
+原有 `~/.local/share/spinelos/wine-prefix`、游戏文件及存档保留原位，不复制大型游戏、不自动删除 Wine 软件包。原环境中的应用仍使用该环境；首次切换到 UMU 前需要正常关闭其中的 Windows 程序。
+
+旧环境内的多个应用原本共用一个 C 盘，因此只能在关闭其他程序后切换该环境使用的引擎。需要并行使用不同引擎时，应通过各应用独立环境重新安装；不会通过复制整个旧 C 盘或合并 Steam compatdata 来伪造隔离。
+
+「Windows 应用」直接读取 Wine 的 UTF-8 注册表文件列出安装记录，刷新列表不会启动运行器或触发下载。现有程序快捷方式通过系统入口启动时沿用相应环境。
+
+## 组件来源与安装完整性
+
+- UMU-Proton：`Open-Wine-Components/umu-proton`
+- GE-Proton：`GloriousEggroll/proton-ge-custom`
+- DW-Proton：`dawn-winery/dwproton-mirror`
+
+`spinel-windows` 仅访问白名单上游的正式 Release，选择 x86_64 包，通过 HTTPS 下载，并按发布资产 SHA-256 或匹配文件名的 SHA-256/SHA-512 校验文件验证。下载中断、长度不符或校验失败时不会发布安装记录。解包限制路径、特殊文件和逃逸链接，在临时目录完成后原子发布；并发请求共享安装锁。
+
+代理和中文字体继续由 `spinel-wine` 在对应环境统一设置；后台代理刷新仅处理已就绪的环境，不触发组件安装。图形 DLL 由 Proton 管理，避免叠加备用 Wine 的 DXVK/vkd3d。
+
+## 构建、安装与分发
+
+ISO 包清单包含 `umu-launcher`；它提供 Python 及启动依赖。原生 CMake 安装仅安装 SpinelOS 自有组件；已有系统缺少 UMU 时，准备窗口通过系统包管理器申请安装 `umu-launcher`，不安装 Steam。CMake、ISO、安装器、开发部署和更新载荷均包含 `spinel-windows`、`spinel-proton` 和 `spinel-wine`。
 
 ```bash
 cmake -S desktop -B build/linux-amd64 -DCMAKE_BUILD_TYPE=Release
@@ -23,4 +56,13 @@ ctest --test-dir build/linux-amd64 --output-on-failure
 sudo cmake --install build/linux-amd64
 ```
 
-本机统一运行器是用户配置，不将第三方 Proton 版本硬编码到 ISO 或其他用户的默认设置。已安装 Wine 仍是独立系统软件包；不在普通用户的迁移流程中自动卸载它。
+命令行诊断（目标路径必须使用参数，不拼接 shell）：
+
+```bash
+spinel-windows status --target /path/to/program.exe
+spinel-windows prepare --target /path/to/program.exe --engine umu
+spinel-windows run --target /path/to/program.exe -- /path/to/program.exe
+spinel-files --windows-runtime /path/to/program.exe
+```
+
+CTest 覆盖无 Steam 的默认选择、三个引擎的安装与校验、失败重试、并发安装、应用独立环境、安装后程序继承、版本固定、旧数据保留和 Steam 配置不变；核心测试继续覆盖真实 C++ 启动入口的参数转发、代理和字体同步。
