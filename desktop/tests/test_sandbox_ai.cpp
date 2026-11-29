@@ -191,8 +191,13 @@ void test_relay_crypto_and_stream() {
 
     rc.server_addr = "127.0.0.1:7443";
     rc.allow_remote = true;
+    rc.allow_host_remote = true;
     EXPECT(save_relay_config(rc));
-    EXPECT(load_relay_config().server_addr == "127.0.0.1:7443");
+    RelayConfig loaded_rc = load_relay_config();
+    EXPECT(loaded_rc.server_addr == "127.0.0.1:7443" && loaded_rc.allow_remote && loaded_rc.allow_host_remote);
+    EXPECT(relay_state_json().find("\"allow_host_remote\":true") != std::string::npos);
+
+    EXPECT(sandbox_stream::MSG_SESSION_CONFIG == 13 && sandbox_stream::MSG_SESSION_ERROR == 14);
 
     rc.account.clear();
     rc.token.clear();
@@ -205,6 +210,12 @@ void test_relay_crypto_and_stream() {
     AppState dummy;
     std::string ipc_rep;
     EXPECT(dispatch_ipc_command(&dummy, "{\"id\":101,\"method\":\"relay:state-get\"}", {}, &ipc_rep));
+    EXPECT(ipc_rep.find("\"ok\":true") != std::string::npos);
+    EXPECT(dispatch_ipc_command(&dummy, "{\"id\":102,\"method\":\"relay:set-allow-host-remote\",\"params\":{\"allow\":\"true\"}}", {}, &ipc_rep));
+    EXPECT(ipc_rep.find("\"ok\":true") != std::string::npos && load_relay_config().allow_host_remote);
+    EXPECT(dispatch_ipc_command(&dummy, "{\"id\":103,\"method\":\"relay:set-allow-host-remote\",\"params\":{\"allow\":\"false\"}}", {}, &ipc_rep));
+    EXPECT(ipc_rep.find("\"ok\":true") != std::string::npos && !load_relay_config().allow_host_remote);
+    EXPECT(dispatch_ipc_command(&dummy, "{\"id\":104,\"method\":\"relay:connect-host:dev-peer\"}", {}, &ipc_rep));
     EXPECT(ipc_rep.find("\"ok\":true") != std::string::npos);
 }
 

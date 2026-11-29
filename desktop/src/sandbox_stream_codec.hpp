@@ -18,6 +18,8 @@ enum MsgType : uint8_t {
     MSG_BYE        = 10,
     MSG_AI_STATE   = 11,
     MSG_AI_ACTION  = 12,
+    MSG_SESSION_CONFIG = 13, // payload[0]: 0=sandbox, 1=host desktop
+    MSG_SESSION_ERROR  = 14, // UTF-8 error message from host before close
 };
 
 struct TileEncoderState {

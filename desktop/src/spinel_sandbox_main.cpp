@@ -35,7 +35,7 @@ void print_usage() {
         << "  spinel-sandbox run [--workspace <dir>] <cmd..> 在平行沙箱中运行程序\n"
         << "  spinel-sandbox pip-show | pip-hide | pip-toggle 控制桌面画中画悬浮窗\n"
         << "  spinel-sandbox hostd                          运行跨设备远程接管宿主守护服务\n"
-        << "  spinel-sandbox relay status|register|login|pair|join|devices|connect <arg>\n";
+        << "  spinel-sandbox relay status|register|login|pair|join|devices|connect [--host] <arg>\n";
 }
 
 int handle_relay_cli(int argc, char **argv) {
@@ -58,7 +58,8 @@ int handle_relay_cli(int argc, char **argv) {
         for (const auto &d : devs) {
             std::cout << d.device_id << " | " << d.name
                       << " | online=" << (d.online ? "yes" : "no")
-                      << " | remote=" << (d.allow_remote ? "on" : "off")
+                      << " | sandbox_remote=" << (d.allow_remote ? "on" : "off")
+                      << " | host_remote=" << (d.allow_host_remote ? "on" : "off")
                       << " | sandbox=" << (d.sandbox_running ? "running" : "idle")
                       << "\n";
         }
@@ -94,10 +95,14 @@ int handle_relay_cli(int argc, char **argv) {
         return 0;
     }
     if (act == "connect" && argc >= 4) {
-        notify_shell_sandbox("remote:" + std::string(argv[3]));
+        if (std::string(argv[3]) == "--host" && argc >= 5) {
+            notify_shell_sandbox("remote-host:" + std::string(argv[4]));
+        } else {
+            notify_shell_sandbox("remote:" + std::string(argv[3]));
+        }
         return 0;
     }
-    std::cerr << "用法: spinel-sandbox relay status|register <ip:port> <acc> <pwd>|login <ip:port> <acc> <pwd>|pair|join <ip:port> <code>|devices|connect <device_id>\n";
+    std::cerr << "用法: spinel-sandbox relay status|register <ip:port> <acc> <pwd>|login <ip:port> <acc> <pwd>|pair|join <ip:port> <code>|devices|connect [--host] <device_id>\n";
     return 1;
 }
 

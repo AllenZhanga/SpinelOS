@@ -9,6 +9,7 @@ extern "C" {
 #include <poll.h>
 #include <signal.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
@@ -233,27 +234,114 @@ void init_host_keymap(HostWayland &hw) {
     xkb_context_unref(ctx);
 }
 
+bool is_valid_wayland_socket_file(const std::string &rt_dir, const std::string &sock_name) {
+    if (rt_dir.empty() || sock_name.empty() || sock_name == sandbox_socket_name()) return false;
+    struct stat st{};
+    return ::stat((rt_dir + "/" + sock_name).c_str(), &st) == 0 && S_ISSOCK(st.st_mode);
+}
+
+bool resolve_host_wayland_socket(std::string &out_rt_dir, std::string &out_sock_name) {
+    ensure_display_env();
+    const char *rt = std::getenv("XDG_RUNTIME_DIR");
+    out_rt_dir = (rt && *rt) ? std::string(rt)
+                             : ("/run/user/" + std::to_string(static_cast<unsigned long>(::getuid())));
+    if (const char *wd = std::getenv("WAYLAND_DISPLAY"); wd && *wd) {
+        if (is_valid_wayland_socket_file(out_rt_dir, wd)) {
+            out_sock_name = wd;
+            return true;
+        }
+    }
+    std::vector<std::string> cands;
+    std::error_code ec;
+    for (const auto &entry : fs::directory_iterator(out_rt_dir, ec)) {
+        std::string nm = entry.path().filename().string();
+        if (nm.rfind("wayland-", 0) != 0) continue;
+        if (nm.size() > 5 && nm.rfind(".lock") == nm.size() - 5) continue;
+        if (is_valid_wayland_socket_file(out_rt_dir, nm)) cands.push_back(nm);
+    }
+    std::sort(cands.begin(), cands.end());
+    if (cands.empty()) return false;
+    out_sock_name = cands.front();
+    return true;
+}
+
+bool is_safe_host_launch_bin(const std::string &bin) {
+    if (bin.empty() || bin.size() > 128 || bin.front() == '-') return false;
+    for (unsigned char c : bin) {
+        if (std::isalnum(c) || c == '-' || c == '_' || c == '.') continue;
+        return false;
+    }
+    return true;
+}
+
+void send_session_error_and_close(E2eeTunnel *tun, const std::string &msg) {
+    if (!tun) return;
+    append_app_log("[RelayHostd] " + msg);
+    tun->send_msg(sandbox_stream::MSG_SESSION_ERROR, msg.data(), msg.size());
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    tun->close();
+}
+
 void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
     if (!tun) return;
     const uint64_t my_epoch = g_session_epoch.fetch_add(1) + 1;
-    std::string err;
-    if (!start_sandbox_session(err)) {
-        append_app_log("[RelayHostd] cannot start sandbox: " + err);
+
+    bool target_host = false;
+    bool initial_takeover = false;
+    for (int i = 0; i < 6 && !g_stop_hostd.load() && tun->is_open(); ++i) {
+        uint8_t mtype = 0;
+        std::vector<uint8_t> data;
+        if (!tun->recv_msg(mtype, data, 100)) continue;
+        if (mtype == sandbox_stream::MSG_SESSION_CONFIG && !data.empty()) {
+            target_host = (data[0] != 0);
+            break;
+        }
+        if (mtype == sandbox_stream::MSG_SET_MODE && !data.empty()) {
+            initial_takeover = (data[0] != 0);
+            break;
+        }
+        if (mtype == sandbox_stream::MSG_BYE) return;
+    }
+
+    RelayConfig fresh = load_relay_config();
+    if (target_host && !fresh.allow_host_remote) {
+        send_session_error_and_close(tun.get(), "目标设备未开启「允许远程控制主机桌面」");
+        return;
+    }
+    if (!target_host && !fresh.allow_remote) {
+        send_session_error_and_close(tun.get(), "目标设备未开启「允许远程接管平行沙箱」");
         return;
     }
 
+    std::string wl_rt;
+    std::string wl_sock;
+    std::string err;
+    if (target_host) {
+        if (!resolve_host_wayland_socket(wl_rt, wl_sock)) {
+            send_session_error_and_close(tun.get(), "宿主机 Wayland 显示服务不可用");
+            return;
+        }
+    } else {
+        if (!start_sandbox_session(err)) {
+            send_session_error_and_close(tun.get(), "无法启动平行沙箱: " + err);
+            return;
+        }
+        wl_rt = sandbox_runtime_dir();
+        wl_sock = sandbox_socket_name();
+    }
+
     HostWayland hw;
-    std::string sock = sandbox_runtime_dir() + "/" + sandbox_socket_name();
+    std::string sock = wl_rt + "/" + wl_sock;
     hw.dpy = wl_display_connect(sock.c_str());
     if (!hw.dpy) {
-        append_app_log("[RelayHostd] wl_display_connect failed: " + sock);
+        send_session_error_and_close(tun.get(), "连接 Wayland 显示失败: " + sock);
         return;
     }
     hw.reg = wl_display_get_registry(hw.dpy);
     wl_registry_add_listener(hw.reg, &kHostRegListener, &hw);
     wl_display_roundtrip(hw.dpy);
     if (!hw.sc_mgr || !hw.output) {
-        append_app_log("[RelayHostd] missing screencopy manager or output");
+        send_session_error_and_close(tun.get(), "目标桌面缺少 wlroots 抓屏协议支持");
         return;
     }
     if (hw.vp_mgr) hw.vptr = zwlr_virtual_pointer_manager_v1_create_virtual_pointer(hw.vp_mgr, hw.seat);
@@ -262,10 +350,11 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
         init_host_keymap(hw);
     }
     wl_display_flush(hw.dpy);
-    append_app_log("[RelayHostd] session started (" + tun->transport_label() + ") sock=" + sock);
+    append_app_log(std::string("[RelayHostd] ") + (target_host ? "host" : "sandbox") +
+                   " session started (" + tun->transport_label() + ") sock=" + sock);
 
     std::atomic<bool> sess_done{false};
-    std::atomic<bool> takeover_mode{false};
+    std::atomic<bool> takeover_mode{initial_takeover};
     std::atomic<bool> keyframe_req{true};
     std::mutex wl_mu;
 
@@ -346,8 +435,8 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
                                 ::close(pipefd[1]);
                                 ::dup2(pipefd[0], STDIN_FILENO);
                                 ::close(pipefd[0]);
-                                ::setenv("XDG_RUNTIME_DIR", sandbox_runtime_dir().c_str(), 1);
-                                ::setenv("WAYLAND_DISPLAY", sandbox_socket_name().c_str(), 1);
+                                ::setenv("XDG_RUNTIME_DIR", wl_rt.c_str(), 1);
+                                ::setenv("WAYLAND_DISPLAY", wl_sock.c_str(), 1);
                                 ::execlp("wl-copy", "wl-copy", "--type", "text/plain;charset=utf-8", nullptr);
                                 _exit(127);
                             }
@@ -363,8 +452,14 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
                 case sandbox_stream::MSG_LAUNCH_APP:
                     if (!data.empty()) {
                         std::string bin(data.begin(), data.end());
-                        std::string lerr;
-                        launch_in_sandbox({bin}, "", lerr);
+                        if (target_host) {
+                            if (is_safe_host_launch_bin(bin) && has_executable(bin)) {
+                                spawn_argv_detached({bin}, {{"XDG_RUNTIME_DIR", wl_rt}, {"WAYLAND_DISPLAY", wl_sock}});
+                            }
+                        } else {
+                            std::string lerr;
+                            launch_in_sandbox({bin}, "", lerr);
+                        }
                     }
                     break;
                 case sandbox_stream::MSG_AI_ACTION:
@@ -392,7 +487,7 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
     auto last_ai_push = std::chrono::steady_clock::now() - std::chrono::seconds(5);
     std::string last_ai_state;
     while (!g_stop_hostd.load() && !sess_done.load() && g_session_epoch.load() == my_epoch && tun->is_open()) {
-        if (!query_sandbox_status().running) break;
+        if (!target_host && !query_sandbox_status().running) break;
 
         if (std::chrono::steady_clock::now() - last_ai_push >= std::chrono::milliseconds(1500)) {
             last_ai_push = std::chrono::steady_clock::now();
@@ -452,7 +547,7 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
 
         if (hw.frame_ok && !hw.bgra.empty()) {
             bool kf = keyframe_req.exchange(false);
-            int max_w = takeover_mode.load() ? 1600 : 640;
+            int max_w = takeover_mode.load() ? (target_host ? 2560 : 1920) : 640;
             if (sandbox_stream::encode_tile_frame(enc, hw.bgra.data(), static_cast<int>(hw.w),
                                                   static_cast<int>(hw.h), static_cast<int>(hw.w * 4),
                                                   kf, max_w, pkt)) {

@@ -815,6 +815,9 @@ bool dispatch_ipc_command(AppState *state,
         {"relay:set-allow-remote", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
             relay_set_allow_remote_ipc(s, r.legacy_raw);
         }},
+        {"relay:set-allow-host-remote", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            relay_set_allow_host_remote_ipc(s, r.legacy_raw);
+        }},
         {"relay:set-device-name", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
             relay_set_device_name_ipc(s, r.legacy_raw);
         }},
@@ -924,7 +927,12 @@ bool dispatch_ipc_command(AppState *state,
         }},
         {"relay:connect:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
             std::string did = arg_or_param(r, "relay:connect:", {"device_id", "id"});
-            if (!did.empty()) relay_connect_remote_ipc(s, did);
+            std::string mode = r.param("mode", "sandbox");
+            if (!did.empty()) relay_connect_remote_ipc(s, did, mode == "host");
+        }},
+        {"relay:connect-host:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            std::string did = arg_or_param(r, "relay:connect-host:", {"device_id", "id"});
+            if (!did.empty()) relay_connect_remote_ipc(s, did, true);
         }},
         {"monitor:open:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
             std::string tab = arg_or_param(r, "monitor:open:", {"tab", "id"});

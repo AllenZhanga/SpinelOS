@@ -618,6 +618,7 @@ std::vector<RelayPeerDevice> parse_devices_array(const JsonVal &resp) {
         d.pub_key_hex = el.str("pub_key_hex");
         d.online = el.boolean("online");
         d.allow_remote = el.boolean("allow_remote");
+        d.allow_host_remote = el.boolean("allow_host_remote");
         d.sandbox_running = el.boolean("sandbox_running");
         d.udp_mapped = el.str("udp_mapped");
         d.last_seen = el.num("last_seen");
@@ -647,6 +648,7 @@ std::string build_device_meta_json(const std::string &type,
         << ",\"device_name\":\"" << json_escape(cfg.device_name) << "\""
         << ",\"pub_key_hex\":\"" << json_escape(pub_hex) << "\""
         << ",\"allow_remote\":" << (cfg.allow_remote ? "true" : "false")
+        << ",\"allow_host_remote\":" << (cfg.allow_host_remote ? "true" : "false")
         << ",\"sandbox_running\":" << (sb_running ? "true" : "false")
         << ",\"lan_addrs\":" << json_str_array(lan)
         << ",\"ipv6_addrs\":" << json_str_array(v6);
@@ -698,6 +700,7 @@ RelayConfig load_relay_config() {
             else if (k == "device_name" && !v.empty()) cfg.device_name = v;
             else if (k == "device_name_custom") cfg.device_name_custom = (v == "true" || v == "1");
             else if (k == "allow_remote") cfg.allow_remote = (v == "true" || v == "1");
+            else if (k == "allow_host_remote") cfg.allow_host_remote = (v == "true" || v == "1");
         }
     }
     if (cfg.device_id.empty()) {
@@ -733,6 +736,7 @@ bool save_relay_config(const RelayConfig &cfg) {
     oss << "device_name=" << cfg.device_name << "\n";
     oss << "device_name_custom=" << (cfg.device_name_custom ? "true" : "false") << "\n";
     oss << "allow_remote=" << (cfg.allow_remote ? "true" : "false") << "\n";
+    oss << "allow_host_remote=" << (cfg.allow_host_remote ? "true" : "false") << "\n";
     bool ok = write_text_file(relay_config_path(), oss.str());
     ::chmod(relay_config_path().c_str(), 0600);
     return ok;
@@ -1191,6 +1195,7 @@ void relay_logout() {
     cfg.account.clear();
     cfg.token.clear();
     cfg.allow_remote = false;
+    cfg.allow_host_remote = false;
     save_relay_config(cfg);
 }
 
@@ -1212,7 +1217,8 @@ std::string relay_state_json() {
         << "\"device_id\":\"" << json_escape(cfg.device_id) << "\","
         << "\"device_name\":\"" << json_escape(cfg.device_name) << "\","
         << "\"pub_key_hex\":\"" << json_escape(pub_hex) << "\","
-        << "\"allow_remote\":" << (cfg.allow_remote ? "true" : "false")
+        << "\"allow_remote\":" << (cfg.allow_remote ? "true" : "false") << ","
+        << "\"allow_host_remote\":" << (cfg.allow_host_remote ? "true" : "false")
         << "}";
     return oss.str();
 }
@@ -1516,7 +1522,9 @@ bool E2eeTunnel::recv_msg(uint8_t &out_type, std::vector<uint8_t> &out_data, int
     return false;
 }
 
-std::unique_ptr<E2eeTunnel> E2eeTunnel::dial_remote_host(const std::string &target_device_id, std::string &out_error) {
+std::unique_ptr<E2eeTunnel> E2eeTunnel::dial_remote_host(const std::string &target_device_id,
+                                                        std::string &out_error,
+                                                        bool host_mode) {
     RelayConfig cfg = load_relay_config();
     if (cfg.server_addr.empty() || cfg.account.empty() || cfg.token.empty()) {
         out_error = "请先在「系统设置 -> 云接力与远程沙箱」登录 Spinel ID";
@@ -1537,11 +1545,13 @@ std::unique_ptr<E2eeTunnel> E2eeTunnel::dial_remote_host(const std::string &targ
     std::string peer_pub_hex;
     bool peer_online = false;
     bool peer_allow = false;
+    bool peer_allow_host = false;
     for (const auto &d : parse_devices_array(login_resp)) {
         if (d.device_id == target_device_id) {
             peer_pub_hex = d.pub_key_hex;
             peer_online = d.online;
             peer_allow = d.allow_remote;
+            peer_allow_host = d.allow_host_remote;
             break;
         }
     }
@@ -1549,7 +1559,11 @@ std::unique_ptr<E2eeTunnel> E2eeTunnel::dial_remote_host(const std::string &targ
         out_error = "目标设备当前不在线";
         return nullptr;
     }
-    if (!peer_allow) {
+    if (host_mode && !peer_allow_host) {
+        out_error = "目标设备未开启「允许远程控制主机桌面」";
+        return nullptr;
+    }
+    if (!host_mode && !peer_allow) {
         out_error = "目标设备未开启「允许远程接管平行沙箱」";
         return nullptr;
     }
@@ -1760,7 +1774,7 @@ void run_relay_host_signaling(const std::atomic<bool> &stop_flag, const RelaySes
     while (!stop_flag.load()) {
         RelayConfig cfg = load_relay_config();
         std::string pub_hex, err;
-        if (!cfg.allow_remote || cfg.server_addr.empty() || cfg.account.empty() || cfg.token.empty() ||
+        if ((!cfg.allow_remote && !cfg.allow_host_remote) || cfg.server_addr.empty() || cfg.account.empty() || cfg.token.empty() ||
             !ensure_device_ed25519_key(pub_hex, err)) {
             std::this_thread::sleep_for(std::chrono::seconds(3));
             continue;
@@ -1794,7 +1808,7 @@ void run_relay_host_signaling(const std::atomic<bool> &stop_flag, const RelaySes
                     if (parse_json(std::string(pl.begin(), pl.end()), msg)) {
                         if (msg.str("type") == "punch_offer") {
                             RelayConfig fresh = load_relay_config();
-                            if (fresh.allow_remote) {
+                            if (fresh.allow_remote || fresh.allow_host_remote) {
                                 IncomingPunchOffer offer;
                                 offer.from_device_id = msg.str("from_device_id");
                                 offer.from_pub_hex = msg.str("from_pub_hex");
@@ -1822,7 +1836,7 @@ void run_relay_host_signaling(const std::atomic<bool> &stop_flag, const RelaySes
             if (now - last_hb >= std::chrono::seconds(15)) {
                 last_hb = now;
                 RelayConfig fresh = load_relay_config();
-                if (!fresh.allow_remote) break;
+                if (!fresh.allow_remote && !fresh.allow_host_remote) break;
                 if (!ctrl.send_control(build_device_meta_json("heartbeat", "hb", fresh, pub_hex))) break;
             }
         }

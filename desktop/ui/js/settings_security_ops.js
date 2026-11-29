@@ -535,6 +535,7 @@
     const accLbl = document.getElementById("relay-account-label");
     const devLbl = document.getElementById("relay-device-label");
     const hostDesc = document.getElementById("relay-hostd-desc");
+    const hostDesktopDesc = document.getElementById("relay-host-desktop-desc");
     const listEl = document.getElementById("relay-device-list");
 
     const logged = Boolean(data.logged_in);
@@ -556,10 +557,16 @@
       devNameInput.value = data.device_name;
     }
     setSwitchState(document.getElementById("sw-relay-allow-remote"), data.allow_remote);
+    setSwitchState(document.getElementById("sw-relay-allow-host-remote"), data.allow_host_remote);
     if (hostDesc) {
       hostDesc.textContent = data.allow_remote
-        ? (data.hostd_running ? "宿主服务在线待命中 · 其他同账号设备可一键远程画中画接管本机沙箱" : "已开启远程权限 · 正在后台连接服务器")
-        : "关闭中 · 仅本机使用，不对其他同账号设备暴露";
+        ? (data.hostd_running ? "宿主服务在线待命中 · 其他同账号设备可一键远程画中画接管本机沙箱" : "已开启沙箱远程权限 · 正在后台连接服务器")
+        : "关闭中 · 不对外暴露平行沙箱";
+    }
+    if (hostDesktopDesc) {
+      hostDesktopDesc.textContent = data.allow_host_remote
+        ? (data.hostd_running ? "宿主桌面远程控制已就绪 · 同账号设备可直接无人值守接管完整主机桌面" : "已开启主机桌面远程控制 · 正在后台连接服务器")
+        : "关闭中 · 不允许其他设备直接控制完整主机桌面";
     }
 
     if (!listEl) return;
@@ -584,16 +591,26 @@
       const sub = document.createElement("div");
       sub.className = "disk-sub";
       const netMeta = `LAN:${d.lan_count || 0} / IPv6:${d.ipv6_count || 0}${d.udp_mapped ? " / STUN已探测" : ""}`;
-      sub.textContent = `${d.online ? "在线" : "离线"} · ${d.allow_remote ? "允许远程接管" : "仅主控端"} · ${netMeta}`;
+      const capLabels = [];
+      if (d.allow_host_remote) capLabels.push("主机桌面可控制");
+      if (d.allow_remote) capLabels.push("沙箱可接管");
+      const capText = capLabels.length ? capLabels.join(" · ") : "仅主控端";
+      sub.textContent = `${d.online ? "在线" : "离线"} · ${capText} · ${netMeta}`;
       left.append(title, sub);
 
       const actions = document.createElement("div");
       actions.className = "disk-tags";
       if (!isSelf) {
+        const hostBtn = document.createElement("button");
+        hostBtn.type = "button";
+        hostBtn.className = "btn small primary";
+        hostBtn.textContent = "控制主机桌面";
+        hostBtn.disabled = !(d.online && d.allow_host_remote);
+        hostBtn.addEventListener("click", () => sendCommand(`relay:connect-host:${d.device_id}`));
         const connBtn = document.createElement("button");
         connBtn.type = "button";
-        connBtn.className = "btn small primary";
-        connBtn.textContent = "远程画中画接管";
+        connBtn.className = "btn small";
+        connBtn.textContent = "接管沙箱";
         connBtn.disabled = !(d.online && d.allow_remote);
         connBtn.addEventListener("click", () => sendCommand(`relay:connect:${d.device_id}`));
         const rmBtn = document.createElement("button");
@@ -601,7 +618,7 @@
         rmBtn.className = "btn small danger";
         rmBtn.textContent = "解绑";
         rmBtn.addEventListener("click", () => sendCommand(`relay:device-remove\ndevice_id=${d.device_id}`));
-        actions.append(connBtn, rmBtn);
+        actions.append(hostBtn, connBtn, rmBtn);
       } else {
         const selfTag = document.createElement("span");
         selfTag.className = "tag";
@@ -649,6 +666,10 @@
   document.getElementById("sw-relay-allow-remote")?.addEventListener("click", () => {
     const next = !(lastRelayState && lastRelayState.allow_remote);
     sendCommand(buildKvCommand("relay:set-allow-remote", { allow: next ? "true" : "false" }));
+  });
+  document.getElementById("sw-relay-allow-host-remote")?.addEventListener("click", () => {
+    const next = !(lastRelayState && lastRelayState.allow_host_remote);
+    sendCommand(buildKvCommand("relay:set-allow-host-remote", { allow: next ? "true" : "false" }));
   });
   const submitRelayRename = () => {
     const nm = (document.getElementById("relay-device-name-input")?.value || "").trim();

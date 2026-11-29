@@ -104,6 +104,7 @@ struct SandboxPipState {
 
     // Remote Peer Stream mode
     bool remote_mode = false;
+    bool remote_host_mode = false;
     std::string remote_device_id;
     std::string remote_status;
     std::atomic<bool> remote_stop{false};
@@ -584,6 +585,7 @@ void refresh_capture_timer(SandboxPipState *pip) {
 
 void apply_pip_window_geometry(SandboxPipState *pip);
 void sync_pip_state(SandboxPipState *pip);
+void rebuild_launch_popover_items(SandboxPipState *pip);
 
 void disconnect_remote_tunnel(SandboxPipState *pip) {
     if (!pip) return;
@@ -601,19 +603,22 @@ void disconnect_remote_tunnel(SandboxPipState *pip) {
         pip->remote_h = 0;
     }
     pip->remote_mode = false;
+    pip->remote_host_mode = false;
     pip->remote_device_id.clear();
     pip->remote_status.clear();
 }
 
-void connect_remote_tunnel(SandboxPipState *pip, const std::string &device_id) {
+void connect_remote_tunnel(SandboxPipState *pip, const std::string &device_id, bool host_mode) {
     if (!pip || device_id.empty()) return;
     disconnect_remote_tunnel(pip);
     disconnect_sandbox_wl(pip);
 
     pip->remote_stop.store(false);
     pip->remote_mode = true;
+    pip->remote_host_mode = host_mode;
+    pip->takeover = host_mode;
     pip->remote_device_id = device_id;
-    pip->remote_status = "正在连接远程沙箱…";
+    pip->remote_status = host_mode ? "正在连接远程主机桌面…" : "正在连接远程沙箱…";
     pip->visible = true;
     pip->minimized = false;
     if (pip->surface) {
@@ -622,12 +627,14 @@ void connect_remote_tunnel(SandboxPipState *pip, const std::string &device_id) {
         pip->surface_w = 0;
         pip->surface_h = 0;
     }
+    rebuild_launch_popover_items(pip);
     apply_pip_window_geometry(pip);
     sync_pip_state(pip);
 
-    pip->remote_thread = std::thread([pip, device_id]() {
+    const bool init_takeover = host_mode;
+    pip->remote_thread = std::thread([pip, device_id, host_mode, init_takeover]() {
         std::string err;
-        auto tun = E2eeTunnel::dial_remote_host(device_id, err);
+        auto tun = E2eeTunnel::dial_remote_host(device_id, err, host_mode);
         if (!tun || pip->remote_stop.load()) {
             {
                 std::lock_guard<std::mutex> lk(pip->remote_mu);
@@ -650,7 +657,9 @@ void connect_remote_tunnel(SandboxPipState *pip, const std::string &device_id) {
             pip->remote_tun = shared_tun;
             pip->remote_status = shared_tun->transport_label();
         }
-        uint8_t mode_byte = pip->takeover ? 1 : 0;
+        uint8_t target_byte = host_mode ? 1 : 0;
+        shared_tun->send_msg(sandbox_stream::MSG_SESSION_CONFIG, &target_byte, 1);
+        uint8_t mode_byte = init_takeover ? 1 : 0;
         shared_tun->send_msg(sandbox_stream::MSG_SET_MODE, &mode_byte, 1);
 
         g_idle_add(+[](gpointer d) -> gboolean {
@@ -665,8 +674,26 @@ void connect_remote_tunnel(SandboxPipState *pip, const std::string &device_id) {
         sandbox_stream::TileDecoderState dec;
         uint8_t mtype = 0;
         std::vector<uint8_t> data;
+        bool got_session_error = false;
         while (!pip->remote_stop.load() && shared_tun->is_open()) {
             if (!shared_tun->recv_msg(mtype, data, 400)) continue;
+            if (mtype == sandbox_stream::MSG_SESSION_ERROR) {
+                got_session_error = true;
+                std::string emsg(data.begin(), data.end());
+                {
+                    std::lock_guard<std::mutex> lk(pip->remote_mu);
+                    pip->remote_status = emsg.empty() ? "远程主机拒绝了连接请求" : emsg;
+                }
+                g_idle_add(+[](gpointer d) -> gboolean {
+                    auto *p = static_cast<SandboxPipState *>(d);
+                    if (p && p->remote_mode) {
+                        apply_pip_window_geometry(p);
+                        if (p->video_da) gtk_widget_queue_draw(p->video_da);
+                    }
+                    return G_SOURCE_REMOVE;
+                }, pip);
+                break;
+            }
             if (mtype == sandbox_stream::MSG_FRAME_TILE) {
                 if (sandbox_stream::decode_tile_frame(dec, data.data(), data.size())) {
                     {
@@ -696,7 +723,7 @@ void connect_remote_tunnel(SandboxPipState *pip, const std::string &device_id) {
                 }
             }
         }
-        if (!pip->remote_stop.load()) {
+        if (!pip->remote_stop.load() && !got_session_error) {
             {
                 std::lock_guard<std::mutex> lk(pip->remote_mu);
                 pip->remote_status = "远程连接已断开";
@@ -717,6 +744,53 @@ void rebuild_launch_popover_items(SandboxPipState *pip) {
     if (!pip || !pip->launch_popover || !pip->launch_popover_box) return;
     while (GtkWidget *c = gtk_widget_get_first_child(pip->launch_popover_box)) {
         gtk_box_remove(GTK_BOX(pip->launch_popover_box), c);
+    }
+
+    auto append_remote_launch_btn = [&](const char *title, const char *target_bin) {
+        GtkWidget *b = gtk_button_new_with_label(title);
+        gtk_button_set_has_frame(GTK_BUTTON(b), FALSE);
+        gtk_widget_add_css_class(b, "spinel-ctx-item");
+        g_object_set_data_full(G_OBJECT(b), "sb-cmd", g_strdup(target_bin), g_free);
+        g_object_set_data(G_OBJECT(b), "sb-pop", pip->launch_popover);
+        g_object_set_data(G_OBJECT(b), "sb-pip", pip);
+        g_signal_connect(b, "clicked", G_CALLBACK(+[](GtkButton *btn, gpointer) {
+            const char *cmd = static_cast<const char *>(g_object_get_data(G_OBJECT(btn), "sb-cmd"));
+            GtkWidget *p = static_cast<GtkWidget *>(g_object_get_data(G_OBJECT(btn), "sb-pop"));
+            auto *pip_s = static_cast<SandboxPipState *>(g_object_get_data(G_OBJECT(btn), "sb-pip"));
+            if (p) gtk_popover_popdown(GTK_POPOVER(p));
+            if (cmd && *cmd && pip_s) {
+                std::shared_ptr<E2eeTunnel> tun;
+                {
+                    std::lock_guard<std::mutex> lk(pip_s->remote_mu);
+                    tun = pip_s->remote_tun;
+                }
+                std::string target(cmd);
+                if (tun) tun->send_msg(sandbox_stream::MSG_LAUNCH_APP, target.data(), target.size());
+            }
+        }), nullptr);
+        gtk_box_append(GTK_BOX(pip->launch_popover_box), b);
+    };
+
+    if (pip->remote_mode && pip->remote_host_mode) {
+        append_remote_launch_btn("远程终端", "spinel-terminal");
+        append_remote_launch_btn("远程文件管理器", "spinel-files");
+        append_remote_launch_btn("Chromium 浏览器", "chromium");
+        gtk_box_append(GTK_BOX(pip->launch_popover_box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+        GtkWidget *cfg_b = gtk_button_new_with_label("云接力与远程控制设置…");
+        gtk_button_set_has_frame(GTK_BUTTON(cfg_b), FALSE);
+        gtk_widget_add_css_class(cfg_b, "spinel-ctx-item");
+        g_object_set_data(G_OBJECT(cfg_b), "sb-pop", pip->launch_popover);
+        g_signal_connect(cfg_b, "clicked", G_CALLBACK(+[](GtkButton *btn, gpointer d) {
+            auto *p = static_cast<SandboxPipState *>(d);
+            GtkWidget *pop_w = static_cast<GtkWidget *>(g_object_get_data(G_OBJECT(btn), "sb-pop"));
+            if (pop_w) gtk_popover_popdown(GTK_POPOVER(pop_w));
+            if (p && p->ns && p->ns->app_state) {
+                p->takeover = false;
+                shell_internal::trigger_cmd(p->ns->app_state, "settings:open:relay");
+            }
+        }), pip);
+        gtk_box_append(GTK_BOX(pip->launch_popover_box), cfg_b);
+        return;
     }
 
     SandboxConfig cfg = load_sandbox_config();
@@ -844,8 +918,11 @@ void apply_pip_window_geometry(SandboxPipState *pip) {
         gtk_widget_set_visible(pip->btn_reset, !pip->remote_mode);
         gtk_widget_set_visible(pip->net_lbl, TRUE);
         gtk_label_set_text(GTK_LABEL(pip->title_lbl),
-                           pip->remote_mode ? "正在远程操控平行桌面 · 按 Ctrl+Shift+Esc 退出"
-                                            : "正在操控平行桌面 · 按 Ctrl+Shift+Esc 退出");
+                           pip->remote_mode
+                               ? (pip->remote_host_mode
+                                      ? "正在远程控制主机桌面 · 按 Ctrl+Shift+Esc 退出"
+                                      : "正在远程操控平行桌面 · 按 Ctrl+Shift+Esc 退出")
+                               : "正在操控平行桌面 · 按 Ctrl+Shift+Esc 退出");
     } else {
         gtk_widget_set_size_request(pip->video_da, 384, 216);
         gtk_window_set_default_size(win, -1, -1);
@@ -859,7 +936,9 @@ void apply_pip_window_geometry(SandboxPipState *pip) {
         gtk_widget_set_visible(pip->btn_size, FALSE);
         gtk_widget_set_visible(pip->btn_reset, FALSE);
         gtk_widget_set_visible(pip->net_lbl, pip->remote_mode);
-        gtk_label_set_text(GTK_LABEL(pip->title_lbl), pip->remote_mode ? "远程沙箱" : "平行沙箱");
+        gtk_label_set_text(GTK_LABEL(pip->title_lbl),
+                           pip->remote_mode ? (pip->remote_host_mode ? "远程主机桌面" : "远程沙箱")
+                                            : "平行沙箱");
     }
 
     if (pip->remote_mode) {
@@ -913,7 +992,9 @@ void draw_pip_video_cb(GtkDrawingArea *, cairo_t *cr, int w, int h, gpointer dat
             : "平行桌面就绪 · 点击接管 / 拖拽移动";
         if (pip->remote_mode) {
             std::lock_guard<std::mutex> lk(pip->remote_mu);
-            hint = pip->remote_status.empty() ? "正在连接远程沙箱…" : pip->remote_status;
+            hint = pip->remote_status.empty()
+                ? (pip->remote_host_mode ? "正在连接远程主机桌面…" : "正在连接远程沙箱…")
+                : pip->remote_status;
         }
         cairo_text_extents_t ext{};
         cairo_text_extents(cr, hint.c_str(), &ext);
@@ -1143,7 +1224,8 @@ void sync_pip_state(SandboxPipState *pip) {
     if (pip->ns && pip->ns->bar_sandbox_btn && pip->ns->bar_sandbox_lbl) {
         gtk_widget_set_visible(pip->ns->bar_sandbox_btn, pill_show ? TRUE : FALSE);
         if (pip->remote_mode) {
-            gtk_label_set_text(GTK_LABEL(pip->ns->bar_sandbox_lbl), "远程沙箱");
+            gtk_label_set_text(GTK_LABEL(pip->ns->bar_sandbox_lbl),
+                               pip->remote_host_mode ? "远程主机" : "远程沙箱");
         } else if (st.running) {
             SandboxConfig cfg = load_sandbox_config();
             std::string txt = "沙箱";
@@ -1551,9 +1633,14 @@ void sandbox_pip_sync_action(NativeShellState *ns, const std::string &action) {
     if (!ns || !ns->sandbox_pip) return;
     SandboxPipState *pip = ns->sandbox_pip;
 
+    if (action.rfind("remote-host:", 0) == 0) {
+        std::string target_id = action.substr(12);
+        connect_remote_tunnel(pip, target_id, true);
+        return;
+    }
     if (action.rfind("remote:", 0) == 0) {
         std::string target_id = action.substr(7);
-        connect_remote_tunnel(pip, target_id);
+        connect_remote_tunnel(pip, target_id, false);
         return;
     }
     if (action == "local") {

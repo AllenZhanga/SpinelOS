@@ -46,17 +46,18 @@ type Account struct {
 }
 
 type DeviceRecord struct {
-	DeviceID       string   `json:"device_id"`
-	Account        string   `json:"account"`
-	Name           string   `json:"name"`
-	PubKeyHex      string   `json:"pub_key_hex"`
-	AllowRemote    bool     `json:"allow_remote"`
-	SandboxRunning bool     `json:"sandbox_running"`
-	LanAddrs       []string `json:"lan_addrs"`
-	IPv6Addrs      []string `json:"ipv6_addrs"`
-	UdpMapped      string   `json:"udp_mapped"`
-	Token          string   `json:"token"`
-	LastSeen       int64    `json:"last_seen"`
+	DeviceID        string   `json:"device_id"`
+	Account         string   `json:"account"`
+	Name            string   `json:"name"`
+	PubKeyHex       string   `json:"pub_key_hex"`
+	AllowRemote     bool     `json:"allow_remote"`
+	AllowHostRemote bool     `json:"allow_host_remote"`
+	SandboxRunning  bool     `json:"sandbox_running"`
+	LanAddrs        []string `json:"lan_addrs"`
+	IPv6Addrs       []string `json:"ipv6_addrs"`
+	UdpMapped       string   `json:"udp_mapped"`
+	Token           string   `json:"token"`
+	LastSeen        int64    `json:"last_seen"`
 }
 
 type PairCode struct {
@@ -322,9 +323,10 @@ type ControlMsg struct {
 	PairCode       string   `json:"pair_code,omitempty"`
 	DeviceID       string   `json:"device_id,omitempty"`
 	DeviceName     string   `json:"device_name,omitempty"`
-	PubKeyHex      string   `json:"pub_key_hex,omitempty"`
-	AllowRemote    bool     `json:"allow_remote,omitempty"`
-	SandboxRunning bool     `json:"sandbox_running,omitempty"`
+	PubKeyHex       string   `json:"pub_key_hex,omitempty"`
+	AllowRemote     bool     `json:"allow_remote,omitempty"`
+	AllowHostRemote bool     `json:"allow_host_remote,omitempty"`
+	SandboxRunning  bool     `json:"sandbox_running,omitempty"`
 	LanAddrs       []string `json:"lan_addrs,omitempty"`
 	IPv6Addrs      []string `json:"ipv6_addrs,omitempty"`
 	UdpMapped      string   `json:"udp_mapped,omitempty"`
@@ -535,12 +537,13 @@ func (s *RelayServer) deviceListLocked(account string) []map[string]any {
 		}
 		_, isOnline := s.online[did]
 		out = append(out, map[string]any{
-			"device_id":       d.DeviceID,
-			"name":            d.Name,
-			"pub_key_hex":     d.PubKeyHex,
-			"online":          isOnline,
-			"allow_remote":    d.AllowRemote,
-			"sandbox_running": d.SandboxRunning,
+			"device_id":         d.DeviceID,
+			"name":              d.Name,
+			"pub_key_hex":       d.PubKeyHex,
+			"online":            isOnline,
+			"allow_remote":      d.AllowRemote,
+			"allow_host_remote": d.AllowHostRemote,
+			"sandbox_running":   d.SandboxRunning,
 			"lan_addrs":       d.LanAddrs,
 			"ipv6_addrs":      d.IPv6Addrs,
 			"udp_mapped":      d.UdpMapped,
@@ -571,6 +574,7 @@ func (s *RelayServer) bindDeviceLocked(cc *ClientConn, account string, msg *Cont
 		d.PubKeyHex = msg.PubKeyHex
 	}
 	d.AllowRemote = msg.AllowRemote
+	d.AllowHostRemote = msg.AllowHostRemote
 	d.SandboxRunning = msg.SandboxRunning
 	d.LanAddrs = msg.LanAddrs
 	d.IPv6Addrs = msg.IPv6Addrs
@@ -709,6 +713,7 @@ func (s *RelayServer) handleControl(cc *ClientConn, msg *ControlMsg) {
 				d.Name = msg.DeviceName
 			}
 			d.AllowRemote = msg.AllowRemote
+			d.AllowHostRemote = msg.AllowHostRemote
 			d.SandboxRunning = msg.SandboxRunning
 			d.LanAddrs = msg.LanAddrs
 			d.IPv6Addrs = msg.IPv6Addrs

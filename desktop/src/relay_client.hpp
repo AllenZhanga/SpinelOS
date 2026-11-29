@@ -17,6 +17,7 @@ struct RelayConfig {
     std::string device_name;
     bool device_name_custom = false;
     bool allow_remote = false;
+    bool allow_host_remote = false;
 };
 
 struct RelayPeerDevice {
@@ -25,6 +26,7 @@ struct RelayPeerDevice {
     std::string pub_key_hex;
     bool online = false;
     bool allow_remote = false;
+    bool allow_host_remote = false;
     bool sandbox_running = false;
     std::vector<std::string> lan_addrs;
     std::vector<std::string> ipv6_addrs;
@@ -43,6 +45,7 @@ struct RelayStatus {
     std::string server_addr;
     std::string server_fp;
     bool allow_remote = false;
+    bool allow_host_remote = false;
 };
 
 // Identity & Config
@@ -113,7 +116,9 @@ class E2eeTunnel {
 public:
     ~E2eeTunnel();
 
-    static std::unique_ptr<E2eeTunnel> dial_remote_host(const std::string &target_device_id, std::string &out_error);
+    static std::unique_ptr<E2eeTunnel> dial_remote_host(const std::string &target_device_id,
+                                                        std::string &out_error,
+                                                        bool host_mode = false);
     static std::unique_ptr<E2eeTunnel> accept_remote_client(const RelayConfig &cfg,
                                                             void *ctrl_tls_conn,
                                                             const IncomingPunchOffer &offer,

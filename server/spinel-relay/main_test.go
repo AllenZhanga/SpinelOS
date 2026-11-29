@@ -92,17 +92,23 @@ func TestRelayAccountPairAndForward(t *testing.T) {
 	c1, br1, bw1 := dial()
 	defer c1.Close()
 	sendCtrl(t, bw1, ControlMsg{
-		Type:        "register",
-		ReqID:       "1",
-		Account:     "allen",
-		Password:    "secret123",
-		DeviceID:    "dev-desktop",
-		DeviceName:  "HomeDesktop",
-		AllowRemote: true,
+		Type:            "register",
+		ReqID:           "1",
+		Account:         "allen",
+		Password:        "secret123",
+		DeviceID:        "dev-desktop",
+		DeviceName:      "HomeDesktop",
+		AllowRemote:     true,
+		AllowHostRemote: true,
 	})
 	r1 := readResp(t, br1)
 	if r1["ok"] != true {
 		t.Fatalf("register failed: %+v", r1)
+	}
+	if devs, ok := r1["devices"].([]any); !ok || len(devs) == 0 {
+		t.Fatalf("expected devices list on register: %+v", r1)
+	} else if d0, ok := devs[0].(map[string]any); !ok || d0["allow_host_remote"] != true {
+		t.Fatalf("expected allow_host_remote=true on device record: %+v", devs[0])
 	}
 	tok1, _ := r1["token"].(string)
 

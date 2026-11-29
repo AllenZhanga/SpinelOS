@@ -36,6 +36,7 @@ std::string peer_devices_json(const std::vector<RelayPeerDevice> &devs) {
             << "\"name\":\"" << json_escape(d.name) << "\","
             << "\"online\":" << (d.online ? "true" : "false") << ","
             << "\"allow_remote\":" << (d.allow_remote ? "true" : "false") << ","
+            << "\"allow_host_remote\":" << (d.allow_host_remote ? "true" : "false") << ","
             << "\"sandbox_running\":" << (d.sandbox_running ? "true" : "false") << ","
             << "\"udp_mapped\":\"" << json_escape(d.udp_mapped) << "\","
             << "\"lan_count\":" << d.lan_addrs.size() << ","
@@ -102,7 +103,8 @@ void relay_auth_ipc(AppState *state, const std::string &payload, bool is_registe
     launch_async_task("relay:auth", [state, is_register, server, udp, fp, acc, pwd]() {
         std::string err;
         bool ok = relay_login_or_register(is_register, server, udp, fp, acc, pwd, err);
-        if (ok && load_relay_config().allow_remote) ensure_relay_hostd_running(true);
+        RelayConfig post_cfg = load_relay_config();
+        if (ok && (post_cfg.allow_remote || post_cfg.allow_host_remote)) ensure_relay_hostd_running(true);
         struct AuthCtx {
             AppState *state;
             bool ok;
@@ -186,7 +188,9 @@ void relay_pair_claim_ipc(AppState *state, const std::string &payload) {
     });
 }
 
-void relay_set_allow_remote_ipc(AppState *state, const std::string &payload) {
+namespace {
+
+bool parse_allow_flag(const std::string &payload) {
     bool allow = false;
     for (const auto &line : split_lines(payload)) {
         auto eq = line.find('=');
@@ -196,14 +200,33 @@ void relay_set_allow_remote_ipc(AppState *state, const std::string &payload) {
             allow = (v == "true" || v == "1");
         }
     }
+    return allow;
+}
+
+void set_relay_remote_permission(AppState *state, const std::string &payload, bool is_host_desktop) {
+    bool allow = parse_allow_flag(payload);
     RelayConfig cfg = load_relay_config();
-    cfg.allow_remote = allow;
+    if (is_host_desktop) cfg.allow_host_remote = allow;
+    else cfg.allow_remote = allow;
     save_relay_config(cfg);
-    ensure_relay_hostd_running(allow);
-    emit_relay_feedback(state, true,
-                        allow ? "已开启远程接管宿主服务，同一账号设备现在可远程连接本机平行沙箱。"
-                              : "已关闭本机远程接管宿主服务。");
+    ensure_relay_hostd_running(cfg.allow_remote || cfg.allow_host_remote);
+    const char *msg = is_host_desktop
+        ? (allow ? "已开启远程控制主机桌面（无人值守），同账号设备现在可直接接管本机桌面。"
+                 : "已关闭远程控制主机桌面权限。")
+        : (allow ? "已开启远程接管平行沙箱，同账号设备现在可远程连接本机平行沙箱。"
+                 : "已关闭本机远程接管平行沙箱权限。");
+    emit_relay_feedback(state, true, msg);
     push_relay_state(state, false);
+}
+
+}  // namespace
+
+void relay_set_allow_remote_ipc(AppState *state, const std::string &payload) {
+    set_relay_remote_permission(state, payload, false);
+}
+
+void relay_set_allow_host_remote_ipc(AppState *state, const std::string &payload) {
+    set_relay_remote_permission(state, payload, true);
 }
 
 void relay_set_device_name_ipc(AppState *state, const std::string &payload) {
@@ -281,10 +304,12 @@ void relay_logout_ipc(AppState *state) {
     push_relay_state(state, false);
 }
 
-void relay_connect_remote_ipc(AppState *state, const std::string &device_id) {
+void relay_connect_remote_ipc(AppState *state, const std::string &device_id, bool host_mode) {
     if (device_id.empty()) return;
-    native_shell_sync_sandbox(state, "remote:" + device_id);
-    emit_relay_feedback(state, true, "正在建立端到端加密隧道并开启远程平行沙箱画中画…");
+    native_shell_sync_sandbox(state, (host_mode ? "remote-host:" : "remote:") + device_id);
+    emit_relay_feedback(state, true,
+                        host_mode ? "正在建立端到端加密隧道并远程控制主机桌面…"
+                                  : "正在建立端到端加密隧道并开启远程平行沙箱画中画…");
 }
 
 void check_spinelos_ota_async(AppState *state) {
