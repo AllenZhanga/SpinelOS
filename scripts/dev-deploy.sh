@@ -145,6 +145,8 @@ if [ "$MODE" != "ui" ]; then
 fi
 sudo mkdir -p /usr/share/spinel-shell/ui
 sudo cp -a /tmp/spinel-dev/ui/. /usr/share/spinel-shell/ui/
+# An older CMake installation must not shadow the freshly deployed UI.
+sudo rm -rf -- /usr/local/share/spinel-shell/ui
 
 if [ "$MODE" = "full" ]; then
   echo "==> Updating SpinelDark theme, Plymouth splash, labwc/terminal config & desktop packages..."

@@ -284,6 +284,8 @@ apply_stage_and_restart() {
     mkdir -p /usr/share/spinel-shell/ui
     rm -rf /usr/share/spinel-shell/ui/*
     cp -a "${stage_dir}/ui/." /usr/share/spinel-shell/ui/
+    # Keep legacy OTA packages consistent with the shared runtime installer.
+    rm -rf -- /usr/local/share/spinel-shell/ui
   fi
 
   if [[ "${MODE}" == "full" ]]; then

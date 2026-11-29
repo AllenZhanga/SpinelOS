@@ -43,8 +43,15 @@ with tempfile.TemporaryDirectory(prefix='spinel-system-ime-') as tmp:
         target = payload / 'usr/local/bin' / name
         shutil.copyfile(source, target)
         target.chmod(0o755)
+    ui_source = payload / 'usr/local/share/spinel-shell/ui'
+    shutil.copytree(repo / 'desktop/ui', ui_source)
     prefix = installed / 'usr/local'
     (prefix / 'bin').mkdir(parents=True)
+    stale_ui = prefix / 'share/spinel-shell/ui'
+    stale_ui.mkdir(parents=True)
+    (stale_ui / 'index.html').write_text('old settings without background controls')
+    sibling = stale_ui.parent / 'preserve-adjacent-file'
+    sibling.write_text('unrelated data')
     old = prefix / 'bin/spinel-ime'
     old.write_bytes(b'old executing inode')
     units = installed / 'usr/lib/systemd/system'
@@ -68,6 +75,11 @@ with tempfile.TemporaryDirectory(prefix='spinel-system-ime-') as tmp:
         subprocess.run(['bash', str(installer), '--source', str(payload), '--root', str(installed)], check=True)
         assert reader.read() == b'old executing inode'
     assert words.read_bytes() == b'preserve personal words'
+    live_ui = installed / 'usr/share/spinel-shell/ui'
+    assert (live_ui / 'index.html').read_bytes() == (ui_source / 'index.html').read_bytes()
+    assert (live_ui / 'js/settings_background.js').read_bytes() == (ui_source / 'js/settings_background.js').read_bytes()
+    assert not stale_ui.exists(), 'old /usr/local UI still shadows the managed UI'
+    assert sibling.read_text() == 'unrelated data'
     assert choices.read_bytes() == saved_choices
     assert (installed / 'etc/xdg/mimeapps.list').read_bytes() == (repo / 'archiso/airootfs/etc/xdg/mimeapps.list').read_bytes()
     assert (installed / 'etc/systemd/user/spinel-session.target').read_bytes() == (repo / 'archiso/airootfs/etc/systemd/user/spinel-session.target').read_bytes()
@@ -101,6 +113,21 @@ with tempfile.TemporaryDirectory(prefix='spinel-system-ime-') as tmp:
     assert (installed / 'etc/systemd/system-preset/00-spinel-network.preset').read_bytes() == (repo / 'archiso/airootfs/etc/systemd/system-preset/00-spinel-network.preset').read_bytes()
     dependencies = subprocess.check_output(['ldd', str(old)], text=True)
     assert not any(name in dependencies for name in ['libfcitx', 'librime', 'libyaml-cpp', 'libwebkit', 'libgtk-', 'libQt'])
+    # IME-only payloads must not remove an existing fallback desktop UI.
+    saved_ui = root / 'saved-ui'
+    ui_source.rename(saved_ui)
+    stale_ui.mkdir()
+    (stale_ui / 'index.html').write_text('fallback desktop UI')
+    subprocess.run(['bash', str(installer), '--source', str(payload), '--root', str(installed)], check=True)
+    assert (stale_ui / 'index.html').read_text() == 'fallback desktop UI'
+    saved_ui.rename(ui_source)
+    # Retiring an old symlink must never follow it and remove the new UI.
+    shutil.rmtree(stale_ui)
+    stale_ui.symlink_to('../../../share/spinel-shell/ui')
+    subprocess.run(['bash', str(installer), '--source', str(payload), '--root', str(installed)], check=True)
+    assert not stale_ui.is_symlink()
+    assert (live_ui / 'index.html').read_bytes() == (ui_source / 'index.html').read_bytes()
+    print('PASS stale desktop UI retirement, IME-only preservation and symlink-safe reapplication')
     # Reject incomplete data before touching the installed executable or config.
     license_file = payload / 'usr/local/share/spinel-ime/sources/pinyin-simp/LICENSE'
     saved_license = license_file.read_bytes()

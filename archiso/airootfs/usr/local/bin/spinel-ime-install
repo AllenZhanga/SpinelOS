@@ -73,6 +73,11 @@ while IFS= read -r -d '' file; do
     rm -f "$temporary"; exit 1
   fi
 done < <(find "$source_prefix" -type f -print0)
+# Managed desktop updates use /usr/share. Retire the old CMake UI tree only
+# after a replacement was installed; webui otherwise loads that stale tree first.
+if [[ -f $source_prefix/share/spinel-shell/ui/index.html ]]; then
+  rm -rf -- "${root%/}/usr/local/share/spinel-shell/ui"
+fi
 install -Dm644 "$payload/etc/xdg/labwc/autostart" "${root%/}/etc/xdg/labwc/autostart"
 if [[ -f $payload/etc/systemd/user/spinel-session.target ]]; then
   install -Dm644 "$payload/etc/systemd/user/spinel-session.target" "${root%/}/etc/systemd/user/spinel-session.target"
