@@ -1,5 +1,6 @@
 #include "default_apps.hpp"
 #include "desktop_apps.hpp"
+#include "window_identity.hpp"
 #include "common.hpp"
 #include "native_shell.hpp"
 #include "sandbox_manager.hpp"
@@ -561,7 +562,8 @@ const DesktopAppInfo *find_desktop_app_for_window(const std::vector<DesktopAppIn
         if (result.ends_with(".desktop")) result.resize(result.size() - 8);
         return result;
     };
-    const auto id = normalize(app_id), label = normalize(title);
+    const auto id = spinel::window_identity::is_generic_proton_app_id(app_id) ? std::string{} : normalize(app_id);
+    const auto label = normalize(title);
     const DesktopAppInfo *best = nullptr;
     int best_score = 0;
     bool ambiguous = false;
@@ -1074,7 +1076,7 @@ std::vector<std::string> derive_app_quit_process_names(const std::string &app_id
         }
     }
 
-    std::string hay = to_lower_str(app_id + " " + title);
+    std::string hay = to_lower_str(spinel::window_identity::app_match_text(app_id, title));
     struct FamilyMap {
         const char *needle;
         const char *bins[4];
@@ -1127,6 +1129,11 @@ bool quit_app_processes(const std::string &app_id, const std::string &title) {
     std::string laid = to_lower_str(trim_copy(app_id));
     if (laid == "spinel-webui" || laid == "org.spinelos.webui") {
         return true;  // Individual WebUI window already closed cleanly; keeps other WebUI tabs safe
+    }
+    if (spinel::window_identity::is_generic_proton_app_id(laid)) {
+        // The compositor has closed this window. Generic UMU IDs are shared by
+        // unrelated applications; never use one to terminate Steam or a prefix.
+        return true;
     }
 
     if (laid.rfind("steam_app_", 0) == 0) {

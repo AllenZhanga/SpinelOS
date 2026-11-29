@@ -30,6 +30,14 @@ SpinelOS 默认使用 **UMU-Proton + UMU Launcher + 配套 Linux Runtime**。打
 
 准备失败不会保存新的引擎选择；环境就绪标记会失效，要求重试准备，避免把部分迁移的环境误当作可直接启动。关闭设置窗口不等于确认切换成功，以最终准备结果为准。
 
+## Steam 全局规则与窗口标识
+
+Steam 的全局 `CompatToolMapping/0` 使用优先级 `75`，不能设为强制覆盖原生 Linux 工具的 `250`。桌面启动及打开 Steam 前会在 Steam 未运行时迁移过高的全局优先级，保留所选引擎和各游戏的独立规则；首次修改前备份为 `config.vdf.before-spinel-global-compat`。已有配置缺少全局默认项时保持原状；格式损坏、键重复或外部管理的符号链接不自动改写。Steam 正在运行时延后到下次桌面启动或打开 Steam，避免其配置被覆盖。
+
+此迁移随现有桌面二进制分发，ISO、安装、热部署、OTA 和本机升级共用，不修改系统 Windows 应用的配置、固定引擎版本或 prefix。系统 Windows 入口继续由 `spinel-windows` 和 UMU 管理。
+
+Proton／UMU 的 `steam_app_default`、`steam_app_0` 是通用窗口标识，不代表 Steam 客户端。Dock 和窗口匹配优先按应用名称解析实际快捷方式，不能因这些标识包含 `steam` 而使用 Steam 图标、归入 Steam 固定项或退出 Steam；数字游戏标识仍可用于对应游戏的窗口匹配。
+
 ## 原有 Windows 应用
 
 原有 `~/.local/share/spinelos/wine-prefix`、游戏文件及存档保留原位，不复制大型游戏、不自动删除 Wine 软件包。原环境中的应用仍使用该环境；首次切换到 UMU 前需要正常关闭其中的 Windows 程序。

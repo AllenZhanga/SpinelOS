@@ -2,11 +2,23 @@
 
 ## 顶栏重启后的恢复
 
-Spinel Shell 继续提供 `org.kde.StatusNotifierWatcher`，不会增加额外托盘守护进程或空闲轮询。
+Spinel Shell 继续提供 `org.kde.StatusNotifierWatcher`，SNI 恢复不增加额外托盘守护进程或空闲轮询。
 
 取得 watcher 名称后，异步枚举现有的 `org.kde.StatusNotifierItem-*` 和 `org.freedesktop.StatusNotifierItem-*` 服务，在 `/StatusNotifierItem` 验证接口属性后恢复图标。应用稍后取得这些名称时也会被发现；不激活尚未启动的服务。其他自定义对象路径仍通过标准的 `RegisterStatusNotifierItem` 注册，应用可在 watcher 恢复后重新注册。
 
 本地 watcher 使用唯一连接名和对象路径去重，避免主动发现与应用重注册产生两个图标。名称所有者消失／切换时移除旧对象；重启代数和名称版本阻止旧异步应答污染新会话。若会话已有其他 watcher，则注册为 host，继续读取其标准注册列表。
+
+## Wine 与旧式 XEmbed 托盘
+
+Shell 内置 XEmbed 宿主，与现有 SNI 图标共用顶栏托盘区。仅在 Xwayland 的 `_NET_SYSTEM_TRAY_Sn` 没有所有者时注册，不抢占其他托盘。Wine 收到标准 `MANAGER` 通知后会重新注册已有图标，因此已运行的 Windows 程序无需重启，Wine 自带的独立小托盘窗口也可以退出显示。
+
+只接收主动请求停靠且声明 `_XEMBED_INFO` 的小尺寸窗口，不接管启动器主窗口。图像由 XComposite 捕获，XDamage 变化合并更新原有 GTK 绘图控件；没有 WebKit、额外守护进程或应用特判。X11 连接／托盘所有权每两秒检查一次，以兼容稍后启动或重启的 Xwayland。
+
+顶栏转发左、中、右键及滚轮，原生菜单继续由 Windows 程序提供。转发时临时把图标输入区域放在顶栏点击位置；只有确认指针仍在目标图标中时才使用 XTest，否则使用定向事件，避免点击落入其他应用。后台承载窗口不显示到 Dock，平时不占用输入区域。
+
+停靠图标加入 X11 SaveSet。Shell 正常退出或异常终止时将它们交还 X11，由 Wine 恢复自己的托盘；不关闭应用窗口、不结束 `explorer.exe`，也不修改 Windows 兼容程序的引擎、prefix、注册表或 Steam 兼容配置。
+
+桥接代码只编入现有 `spinel-shell`，XCB 扩展由现有 `libxcb` 提供，无新增安装产物或运行时配置。ISO、装机、开发部署及 OTA 继续分发同一个 Shell 二进制。Docker 的 `xorg-server-xvfb` 仅用于私有测试显示，不加入系统镜像包清单。
 
 ## 飞书退出码 34
 
@@ -25,6 +37,10 @@ Shell 只查找通用的 `spinel-app-launch` 命令，存在时按 argv 数组�
 ## 验证
 
 `spinel_tray_recovery` 继续在私有 HOME 和 D-Bus 下验证已有／稍后出现的托盘、重复注册、名称释放／接替、连续重启、旧请求和外部 watcher 共存与接管；本轮通用托盘实现未改动。
+
+`spinel_xembed_tray` 在独立 Xvfb 显示中验证托盘所有权、不误接管普通窗口、透明／不透明图像、点击、图像更新、隐藏／恢复、宿主重启、所有权交接和异常退出后的 SaveSet 恢复；保留模拟应用主窗口。没有 Xvfb 时不注册该集成测试。
+
+XEmbed 增量完成后，Docker Release 全目标构建通过，35 项 CTest 中 34 项通过，代理路由集成测试因环境条件跳过。另用独立临时 prefix 中的 Win32 `Shell_NotifyIcon` 测试程序验证真实 Wine 右键回调及原生菜单。真实桌面验收中，外壳热重启后显示原有米哈游托盘图标，小窗口不再显示；启动器及其 `explorer.exe` 进程保持运行，既有 Windows 应用配置文件哈希未变化。本机升级安装的 Shell 与已验证的构建产物校验一致；本次未发布 OTA。
 
 `spinel_app_launch_adapters` 独立验证私有实例交接、冷启动／失效锁、实例变化、原始 argv／退出码、信号保真及转发、坏配置隔离、无匹配时 exec、自身独立安装和核心无应用特判的边界。核心回归保留通用退出码 34 的失败检查。
 

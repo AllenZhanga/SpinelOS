@@ -1,4 +1,5 @@
 #include "shell_internal.hpp"
+#include "window_identity.hpp"
 #include "common.hpp"
 
 #include <gtk4-layer-shell.h>
@@ -355,7 +356,7 @@ void load_dock_pins(NativeShellState *ns) {
 }
 
 DockPinSpec resolve_pin_spec_from_item(const NativeShellState *ns, const DockItem &item) {
-    std::string hay = to_lower_copy(item.app_id + " " + item.label);
+    std::string hay = to_lower_copy(spinel::window_identity::app_match_text(item.app_id, item.label));
     if (hay.find("游戏中心") != std::string::npos || hay.find("游戏与启动中心") != std::string::npos || hay.find("游戏与应用中心") != std::string::npos || hay.find("app-games") != std::string::npos) {
         return {"游戏中心", "games:open", "games", {"org.spinelos.games"}, {"spinel 游戏中心", "游戏中心", "游戏与启动中心", "游戏与应用中心"}};
     }
@@ -952,10 +953,8 @@ void rebuild_dock_items(NativeShellState *ns, const std::vector<TrackedWindowInf
 
     const int64_t now_ms = now_monotonic_ms();
     auto window_matches_terms = [&](const TrackedWindowInfo &w, const std::vector<std::string> &terms) {
-        std::string hay = to_lower_copy(w.app_id + " " + w.title);
         for (const auto &t : terms) {
-            std::string lt = to_lower_copy(t);
-            if (!lt.empty() && hay.find(lt) != std::string::npos) return true;
+            if (spinel::window_identity::matches_term(w.app_id, w.title, t)) return true;
         }
         return false;
     };

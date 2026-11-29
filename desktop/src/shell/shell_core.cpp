@@ -1,10 +1,12 @@
 #include "shell_internal.hpp"
 #include "shell/agent_island.hpp"
 #include "shell/sni_tray.hpp"
+#include "shell/xembed_tray.hpp"
 #include "shell/sandbox_pip.hpp"
 #include "ai/agent_bus.hpp"
 #include "ai/os_atomics.hpp"
 #include "common.hpp"
+#include "window_identity.hpp"
 
 #include <pango/pangocairo.h>
 
@@ -44,6 +46,8 @@ bool contains_ci(const std::string &hay, const std::string &needle) {
 
 std::string match_app_kind(const std::string &s) {
     std::string l = to_lower_copy(s);
+    // Proton's WM_CLASS describes the compatibility host, not the Steam client.
+    if (spinel::window_identity::is_proton_app_id(l)) return "app";
     if (l.find("steam") != std::string::npos) return "steam";
     if (l.find("gamescope") != std::string::npos || l.find("gravitymark") != std::string::npos ||
         l.find("glmark2") != std::string::npos) return "gamepad";
@@ -69,6 +73,7 @@ std::string find_app_icon_path(const std::vector<DesktopAppInfo> &apps,
     for (const auto &k : keys) {
         std::string lk = to_lower_copy(trim_copy(k));
         if (lk.empty()) continue;
+        if (spinel::window_identity::is_generic_proton_app_id(lk)) continue;
         if (const auto *app = find_desktop_app_for_window(apps, k, k); app && !app->icon_path.empty())
             return app->icon_path;
         for (const auto &a : apps) {
@@ -81,6 +86,7 @@ std::string find_app_icon_path(const std::vector<DesktopAppInfo> &apps,
     for (const auto &k : keys) {
         std::string lk = to_lower_copy(trim_copy(k));
         if (lk.size() < 2) continue;
+        if (spinel::window_identity::is_proton_app_id(lk)) continue;
         for (const auto &a : apps) {
             if (a.icon_path.empty()) continue;
             std::string lid = to_lower_copy(a.id);
@@ -1145,6 +1151,9 @@ void init_native_shell(GtkApplication *app, AppState *state) {
         init_sni_tray(+[](void *d) {
             shell_internal::sync_top_bar_tray(static_cast<NativeShellState *>(d));
         }, ns);
+        init_xembed_tray(+[](void *d) {
+            shell_internal::sync_top_bar_tray(static_cast<NativeShellState *>(d));
+        }, ns);
 
         spinel::ai::DesktopContextHooks ai_hooks;
         auto invoke_main_sync = [](auto fn, auto fallback) {
@@ -1260,6 +1269,7 @@ void shutdown_native_shell(AppState *state) {
     shutdown_sandbox_pip(ns);
     shell_internal::shutdown_agent_island(ns);
     spinel::ai::stop_agent_bus_server();
+    shutdown_xembed_tray();
     shutdown_sni_tray();
     shell_internal::close_startup_splash(ns);
     if (ns->ime_sync_timer) {

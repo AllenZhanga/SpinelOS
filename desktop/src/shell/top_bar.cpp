@@ -1,6 +1,7 @@
 #include "shell_internal.hpp"
 #include "shell/agent_island.hpp"
 #include "shell/sni_tray.hpp"
+#include "shell/xembed_tray.hpp"
 #include "common.hpp"
 
 #include <gtk4-layer-shell.h>
@@ -349,6 +350,7 @@ void sync_top_bar_workspaces(NativeShellState *ns) {
 void sync_top_bar_tray(NativeShellState *ns) {
     if (!ns || !ns->bar_tray_box) return;
     rebuild_sni_tray_box(ns->bar_tray_box, 16);
+    append_xembed_tray_box(ns->bar_tray_box, 16);
     if (ns->bar_tray_sep) {
         gtk_widget_set_visible(ns->bar_tray_sep, gtk_widget_get_visible(ns->bar_tray_box));
     }

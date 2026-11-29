@@ -1,4 +1,5 @@
 #include "steam_runtime.hpp"
+#include "steam_compat_config.hpp"
 #include "steam_library.hpp"
 #include "common.hpp"
 #include "native_shell.hpp"
@@ -115,7 +116,7 @@ void ensure_steam_play_preconfig() {
     std::string pgrep_out;
     int pgrep_rc = 1;
     run_argv_capture({"pgrep", "-x", "steam"}, pgrep_out, pgrep_rc);
-    if (pgrep_rc == 0) {
+    if (pgrep_rc != 1) {
         return;  // Never touch config.vdf while Steam is running
     }
 
@@ -124,34 +125,12 @@ void ensure_steam_play_preconfig() {
     fs::path cfg_file = cfg_dir / "config.vdf";
     fs::create_directories(cfg_dir, ec);
 
-    const std::string compat_block =
-        "\t\t\t\t\"CompatToolMapping\"\n"
-        "\t\t\t\t{\n"
-        "\t\t\t\t\t\"0\"\n"
-        "\t\t\t\t\t{\n"
-        "\t\t\t\t\t\t\"name\"\t\t\"proton_experimental\"\n"
-        "\t\t\t\t\t\t\"config\"\t\t\"\"\n"
-        "\t\t\t\t\t\t\"Priority\"\t\t\"75\"\n"
-        "\t\t\t\t\t}\n"
-        "\t\t\t\t}\n";
-
+    if (fs::is_symlink(cfg_file, ec)) return;
     if (!fs::exists(cfg_file, ec)) {
-        std::ofstream ofs(cfg_file);
-        if (ofs.is_open()) {
-            ofs << "\"InstallConfigStore\"\n"
-                << "{\n"
-                << "\t\"Software\"\n"
-                << "\t{\n"
-                << "\t\t\"Valve\"\n"
-                << "\t\t{\n"
-                << "\t\t\t\"Steam\"\n"
-                << "\t\t\t{\n"
-                << compat_block
-                << "\t\t\t}\n"
-                << "\t\t}\n"
-                << "\t}\n"
-                << "}\n";
-        }
+        const std::string initial = "\"InstallConfigStore\" { \"Software\" { \"Valve\" { \"Steam\" {} } } }\n";
+        const auto configured = spinel::steam::normalize_steam_compat_config(initial);
+        if (configured) g_file_set_contents_full(cfg_file.c_str(), configured->data(), configured->size(),
+            G_FILE_SET_CONTENTS_CONSISTENT, 0600, nullptr);
         return;
     }
 
@@ -162,17 +141,21 @@ void ensure_steam_play_preconfig() {
     std::string content = buf.str();
     ifs.close();
 
-    if (content.find("\"CompatToolMapping\"") != std::string::npos) {
-        return;
+    const auto configured = spinel::steam::normalize_steam_compat_config(content);
+    if (!configured || *configured == content) return;
+    // Desktop startup and Steam launch share this migration. Never rewrite a
+    // running client's config, and retain a private original for rollback.
+    run_argv_capture({"pgrep", "-x", "steam"}, pgrep_out, pgrep_rc);
+    if (pgrep_rc != 1) return;
+    const fs::path backup = cfg_file.string() + ".before-spinel-global-compat";
+    if (!fs::exists(backup, ec)) {
+        if (!fs::copy_file(cfg_file, backup, fs::copy_options::none, ec)) return;
+        fs::permissions(backup, fs::perms::owner_read | fs::perms::owner_write, ec);
+        if (ec) return;
     }
-
-    auto steam_pos = content.find("\"Steam\"");
-    if (steam_pos == std::string::npos) return;
-    auto brace_pos = content.find('{', steam_pos);
-    if (brace_pos == std::string::npos) return;
-
-    content.insert(brace_pos + 1, "\n" + compat_block);
-    write_text_file(cfg_file.string(), content);
+    g_file_set_contents_full(cfg_file.c_str(), configured->data(), configured->size(),
+        static_cast<GFileSetContentsFlags>(G_FILE_SET_CONTENTS_CONSISTENT | G_FILE_SET_CONTENTS_DURABLE),
+        0600, nullptr);
 }
 
 std::vector<SteamGameInfo> list_steam_games() {

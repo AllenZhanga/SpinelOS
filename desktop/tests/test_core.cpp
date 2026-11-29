@@ -9,6 +9,8 @@
 
 namespace spinel_test {
 
+void run_steam_compat_tests();
+
 namespace {
 
 void test_common_utils() {
@@ -1123,6 +1125,7 @@ void test_async_tasks_and_files_ops() {
 
 void run_core_tests() {
     test_common_utils();
+    run_steam_compat_tests();
     test_wine_launch();
     test_wine_proxy_fields();
     test_shared_proton_discovery();

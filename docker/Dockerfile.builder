@@ -18,6 +18,7 @@ RUN printf 'Server = https://mirrors.aliyun.com/archlinux/$repo/os/$arch\nServer
         wayland-protocols \
         wlr-protocols \
         labwc \
+        xorg-server-xvfb \
         python \
         dbus \
         grim \

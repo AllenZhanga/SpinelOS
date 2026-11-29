@@ -17,6 +17,7 @@ pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
 pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
 pkg_check_modules(PANGOCAIRO REQUIRED IMPORTED_TARGET pangocairo)
 pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
+pkg_check_modules(XEMBED REQUIRED IMPORTED_TARGET xcb xcb-composite xcb-damage xcb-xfixes xcb-xtest)
 
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 
@@ -145,6 +146,7 @@ add_executable(spinel-shell
     src/shell/top_bar.cpp
     src/shell/agent_island.cpp
     src/shell/sni_tray.cpp
+    src/shell/xembed_tray.cpp
     src/shell/desktop_monitors.cpp
     src/shell/dock.cpp
     src/shell/launcher.cpp
@@ -188,6 +190,7 @@ target_link_libraries(spinel-shell PRIVATE
     PkgConfig::GTK4
     PkgConfig::GIO_UNIX
     PkgConfig::LAYER_SHELL
+    PkgConfig::XEMBED
     PkgConfig::WAYLAND_CLIENT
     PkgConfig::XKBCOMMON
     OpenSSL::SSL
@@ -462,6 +465,7 @@ configure_file(../archiso/airootfs/usr/local/bin/spinel-pkg spinel-pkg COPYONLY)
 add_executable(spinel-tests
     tests/spinel_tests.cpp
     tests/test_core.cpp
+    tests/test_steam_compat.cpp
     tests/test_sys.cpp
     tests/test_sandbox_ai.cpp
     src/files_ops.cpp
@@ -521,6 +525,17 @@ target_link_libraries(spinel-tray-tests PRIVATE PkgConfig::GTK4)
 target_compile_options(spinel-tray-tests PRIVATE -Wall -Wextra)
 add_test(NAME spinel_tray_recovery COMMAND spinel-tray-tests)
 set_tests_properties(spinel_tray_recovery PROPERTIES TIMEOUT 20 ENVIRONMENT "G_DEBUG=fatal-warnings")
+
+add_executable(spinel-xembed-tests tests/xembed_tray_tests.cpp src/shell/xembed_tray.cpp)
+target_include_directories(spinel-xembed-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(spinel-xembed-tests PRIVATE PkgConfig::GTK4 PkgConfig::GIO_UNIX PkgConfig::XEMBED)
+target_compile_options(spinel-xembed-tests PRIVATE -Wall -Wextra)
+find_program(XVFB_EXECUTABLE Xvfb)
+if(Python3_Interpreter_FOUND AND XVFB_EXECUTABLE)
+    add_test(NAME spinel_xembed_tray COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_xembed_tray.py" --server "${XVFB_EXECUTABLE}" --binary "$<TARGET_FILE:spinel-xembed-tests>")
+    set_tests_properties(spinel_xembed_tray PROPERTIES TIMEOUT 35 ENVIRONMENT "G_DEBUG=fatal-warnings")
+endif()
 
 if(Python3_Interpreter_FOUND AND LABWC_EXECUTABLE)
     add_executable(spinel-native-task-tests tests/native_tasks_tests.cpp
