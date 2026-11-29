@@ -584,6 +584,27 @@ void test_desktop_apps() {
     EXPECT(saw_demo);
     EXPECT(!saw_hidden);
 
+    EXPECT(write_text_file((app_dir / "exported-container-feishu.desktop").string(),
+        "[Desktop Entry]\nType=Application\nName=Feishu (on test-container)\n"
+        "Name[zh_CN]=飞书 (on test-container)\nStartupWMClass=bytedance-feishu\nExec=/usr/bin/true\n"));
+    apps = list_desktop_apps();
+    const auto *feishu = find_desktop_app_for_window(apps, "", "飞书");
+    EXPECT(feishu && feishu->id == "exported-container-feishu");
+    EXPECT(feishu && feishu->startup_wm_class == "bytedance-feishu");
+    EXPECT(find_desktop_app_for_window(apps, "BYTEDANCE-FEISHU", "a conversation") == feishu);
+    EXPECT(find_desktop_app_for_window(apps, "exported-container-feishu.desktop", "a conversation") == feishu);
+    EXPECT(!find_desktop_app_for_window(apps, "", "unrelated window"));
+    if (feishu) {
+        auto ambiguous = apps;
+        auto second = *feishu;
+        second.id = "another-container-feishu";
+        ambiguous.push_back(second);
+        EXPECT(!find_desktop_app_for_window(ambiguous, "", "飞书"));
+        const auto *exact = find_desktop_app_for_window(ambiguous, "exported-container-feishu", "飞书");
+        EXPECT(exact && exact->id == "exported-container-feishu");
+    }
+    fs::remove(app_dir / "exported-container-feishu.desktop");
+
     const fs::path portable = fs::path(home_dir()) / "Mono Cloud & 中文.AppImage";
     const fs::path shortcut = app_dir / "spinel-portable-demo.desktop";
     EXPECT(write_text_file(shortcut.string(), "[Desktop Entry]\nType=Application\nName=Portable Demo\nExec=\"" +
@@ -781,14 +802,31 @@ void test_wine_app_catalog() {
 "WindowsInstaller"=dword:00000001
 "SystemComponent"=dword:00000001
 
+[HKEY_LOCAL_MACHINE\Software\Uninstall\EscapedChinese]
+"DisplayName"="\x5d29\x574f\xff1a\x661f\x7a79\x94c1\x9053\xd83d\xde00"
+"UninstallString"="uninstall.exe"
+
+[HKEY_LOCAL_MACHINE\Software\Uninstall\MonoRuntime]
+"DisplayName"="Wine Mono Runtime"
+"WindowsInstaller"=dword:00000001
+
+[HKEY_LOCAL_MACHINE\Software\Uninstall\MonoSupport]
+"DisplayName"="Wine Mono Windows Support"
+"WindowsInstaller"=dword:00000001
+
+[HKEY_LOCAL_MACHINE\Software\Uninstall\Gecko]
+"DisplayName"="Wine Gecko (64-bit)"
+"UninstallString"="uninstall.exe"
+
 [HKEY_LOCAL_MACHINE\Software\Uninstall\7-Zip\Features]
 "DisplayName"="Not an installed application"
 "UninstallString"="uninstall.exe"
 )registry", R"(HKEY_LOCAL_MACHINE\Software\Uninstall)");
-    EXPECT(installed.size() == 2);
-    if (installed.size() != 2) return;
+    EXPECT(installed.size() == 3);
+    if (installed.size() != 3) return;
     EXPECT(installed[1].name == "示例应用");
     EXPECT(installed[1].key == "应用");
+    EXPECT(installed[2].name == "崩坏：星穹铁道😀");
     const auto shortcuts = list_wine_shortcuts();
     EXPECT(shortcuts.size() == 1);
     if (shortcuts.size() != 1) return;

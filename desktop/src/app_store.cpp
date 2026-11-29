@@ -134,8 +134,6 @@ constexpr StoreAppEntry kCatalog[] = {
      "跨平台加密即时通讯与开发者社区客户端", "telegram-desktop", "Pacman 原生", "", false},
     {"qbittorrent", "qBittorrent", "浏览器与实用", "pacman", "qbittorrent",
      "轻量开源、无广告的 BT 与磁力高速下载器", "qbittorrent", "Pacman 原生", "", false},
-    {"wine", "Wine 备用兼容层", "浏览器与实用", "pacman", "wine",
-     "独立安装的备用 Wine；系统 Windows 应用默认使用 UMU-Proton", "spinel-files", "Pacman 原生", "", false},
 };
 
 bool is_valid_pacman_pkg(const std::string &pkg) {
@@ -1678,39 +1676,7 @@ void start_store_action(AppState *state, const std::string &action, const std::s
                 cmd.insert(cmd.end(), {"-Rns", "--noconfirm", pkg});
             }
             rc = run_streaming_command(state, cmd, pwd_in);
-            if (rc == 0 && action == "install" && pkg == "wine" &&
-                !state->store_cancel_requested.load()) {
-                // DXVK / vkd3d-proton are not in the official Arch repos: fetch the upstream releases into the
-                // user data dir. spinel-wine installs them into the Wine prefix on next launch. Non-fatal on error.
-                emit_store_line(state, "==> 正在下载 GPU 加速组件 DXVK / vkd3d-proton（让 Wine 程序使用显卡渲染）...");
-                const std::string gpu_script =
-                    "set -u; "
-                    "D=\"${XDG_DATA_HOME:-$HOME/.local/share}/spinelos/gpu\"; mkdir -p \"$D\"; cd \"$D\"; "
-                    "STG=$(mktemp -d /tmp/spinel-gpu-XXXXXX); trap 'rm -rf \"$STG\"' EXIT; "
-                    "fetch() { "  // fetch <name> <repo> <fallback-url> <asset-regex>
-                    "  _name=\"$1\"; _repo=\"$2\"; _fb=\"$3\"; _re=\"$4\"; "
-                    "  _url=$(curl -fsSL --connect-timeout 15 \"https://api.github.com/repos/$_repo/releases/latest\" "
-                    "    2>/dev/null | grep -m1 -oE \"$_re\" || true); "
-                    "  [ -n \"$_url\" ] || _url=\"$_fb\"; "
-                    "  _base=$(basename \"$_url\" | sed -E 's/\\.tar\\.(gz|zst)$//'); "
-                    "  if [ -d \"$D/$_base\" ]; then echo \"==> $_name 已是最新: $_base\"; return 0; fi; "
-                    "  echo \"==> 正在下载 $_url ...\"; "
-                    "  curl -fL --silent --show-error --connect-timeout 15 --retry 2 -o \"$STG/$_name.tar\" \"$_url\" || return 1; "
-                    "  mkdir -p \"$STG/x-$_name\"; bsdtar -xf \"$STG/$_name.tar\" -C \"$STG/x-$_name\" || return 1; "
-                    "  rm -rf \"$D/$_base\"; mv \"$STG/x-$_name/$_base\" \"$D/$_base\" || return 1; "
-                    "  echo \"==> 已安装 $_base\"; "
-                    "}; "
-                    "ok=1; "
-                    "fetch dxvk doitsujin/dxvk "
-                    "  https://github.com/doitsujin/dxvk/releases/download/v3.2/dxvk-3.2.tar.gz "
-                    "  'https://[^\"]+/dxvk-[0-9.]+\\.tar\\.gz' || ok=0; "
-                    "fetch vkd3d HansKristian-Work/vkd3d-proton "
-                    "  https://github.com/HansKristian-Work/vkd3d-proton/releases/download/v3.1/vkd3d-proton-3.1.tar.zst "
-                    "  'https://[^\"]+/vkd3d-proton-[0-9.]+\\.tar\\.zst' || ok=0; "
-                    "if [ \"$ok\" = 1 ]; then echo '==> GPU 加速组件就绪，首次运行 Windows 程序时会自动装入 Wine 环境。'; "
-                    "else echo '[提示] DXVK / vkd3d-proton 下载失败（需访问 GitHub，可在系统设置开启代理后重装 Wine 重试）；Wine 仍可使用，但 3D 程序将回退到较慢的 OpenGL 渲染。'; fi";
-                run_streaming_command(state, {"sh", "-c", gpu_script}, "", proxy_envs);
-            }
+
         }
 
         if (state->store_cancel_requested.load()) {
@@ -1774,8 +1740,6 @@ void launch_store_app(AppState *state, const std::string &app_id) {
     }
     if (app_id == "steam") {
         launch_steam_client(state);
-    } else if (app_id == "wine") {
-        spawn_argv_logged({entry->launch_cmd, "--windows-apps"}, "Store:wine");
     } else if (app_id == "chromium" || app_id == "firefox" || app_id == "chrome") {
         launch_browser_command({entry->pkg}, "Store:" + app_id);
     } else if (app_id == "vscode") {

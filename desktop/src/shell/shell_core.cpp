@@ -69,6 +69,8 @@ std::string find_app_icon_path(const std::vector<DesktopAppInfo> &apps,
     for (const auto &k : keys) {
         std::string lk = to_lower_copy(trim_copy(k));
         if (lk.empty()) continue;
+        if (const auto *app = find_desktop_app_for_window(apps, k, k); app && !app->icon_path.empty())
+            return app->icon_path;
         for (const auto &a : apps) {
             if (a.icon_path.empty()) continue;
             if (to_lower_copy(a.id) == lk || to_lower_copy(a.icon_name) == lk || to_lower_copy(a.name) == lk) {

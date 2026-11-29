@@ -40,6 +40,7 @@ struct DesktopApp {
     std::string icon_path;
     std::string icon_uri;
     std::string category;
+    std::string startup_wm_class;
     fs::path desktop_file;
     std::string working_dir;
     std::string try_exec;
@@ -406,6 +407,7 @@ bool parse_desktop_file(const fs::path &path, DesktopApp &app, bool for_catalog 
         else if (k == "DBusActivatable") app.dbus_activatable = (v == "true");
         else if (k == "Icon") app.icon_name = v;
         else if (k == "Categories") app.category = v;
+        else if (k == "StartupWMClass") app.startup_wm_class = v;
         else if (k == "Terminal") app.terminal = (v == "true");
         else if (k == "OnlyShowIn") only_show_in = v;
     }
@@ -545,10 +547,40 @@ std::vector<DesktopAppInfo> list_desktop_apps() {
     for (auto &a : apps) {
         out.push_back(DesktopAppInfo{
             std::move(a.id), std::move(a.name), std::move(a.icon_name),
-            std::move(a.icon_path), std::move(a.icon_uri), std::move(a.category)
+            std::move(a.icon_path), std::move(a.icon_uri), std::move(a.category), std::move(a.startup_wm_class)
         });
     }
     return out;
+}
+
+const DesktopAppInfo *find_desktop_app_for_window(const std::vector<DesktopAppInfo> &apps,
+                                                 const std::string &app_id, const std::string &title) {
+    auto normalize = [](const std::string &value) {
+        g_autofree char *folded = g_utf8_casefold(value.c_str(), -1);
+        std::string result = trim_copy(folded ? folded : "");
+        if (result.ends_with(".desktop")) result.resize(result.size() - 8);
+        return result;
+    };
+    const auto id = normalize(app_id), label = normalize(title);
+    const DesktopAppInfo *best = nullptr;
+    int best_score = 0;
+    bool ambiguous = false;
+    for (const auto &app : apps) {
+        const auto desktop_id = normalize(app.id), name = normalize(app.name);
+        std::string base_name = name;
+        // Distrobox app exports qualify the visible name with the container.
+        // Match the unqualified name, but keep the qualified desktop ID to launch.
+        const auto qualifier = base_name.rfind(" (on ");
+        if (qualifier != std::string::npos && base_name.ends_with(')')) base_name.resize(qualifier);
+        int score = 0;
+        if (!id.empty() && id == desktop_id) score = 120;
+        else if (!id.empty() && id == normalize(app.startup_wm_class)) score = 110;
+        else if (!label.empty() && (label == name || label == base_name)) score = 100;
+        else if (id.size() >= 3 && desktop_id.find(id) != std::string::npos) score = 70;
+        if (score > best_score) { best = &app; best_score = score; ambiguous = false; }
+        else if (score > 0 && score == best_score) ambiguous = true;
+    }
+    return ambiguous ? nullptr : best;
 }
 
 void push_desktop_apps(AppState *state) {

@@ -125,10 +125,47 @@ std::string match_name(const std::string &name) {
     return result;
 }
 
+std::string decode_registry_string(std::string_view value) {
+    std::string result;
+    auto hex_unit = [&](size_t at) -> int {
+        if (at + 6 > value.size() || value[at] != '\\' || value[at + 1] != 'x') return -1;
+        int unit = 0;
+        for (size_t j = at + 2; j < at + 6; ++j) {
+            const int digit = g_ascii_xdigit_value(value[j]);
+            if (digit < 0) return -1;
+            unit = unit * 16 + digit;
+        }
+        return unit;
+    };
+    for (size_t i = 0; i < value.size();) {
+        if (const int unit = hex_unit(i); unit >= 0) {
+            gunichar codepoint = unit;
+            i += 6;
+            if (unit >= 0xd800 && unit <= 0xdbff) {
+                const int low = hex_unit(i);
+                if (low >= 0xdc00 && low <= 0xdfff) {
+                    codepoint = 0x10000 + ((unit - 0xd800) << 10) + low - 0xdc00;
+                    i += 6;
+                } else codepoint = 0xfffd;
+            }
+            if (!g_unichar_validate(codepoint) || codepoint == 0) codepoint = 0xfffd;
+            char utf8[6];
+            result.append(utf8, g_unichar_to_utf8(codepoint, utf8));
+        } else if (value[i] == '\\' && i + 1 < value.size()) {
+            const char escaped = value[i + 1];
+            if (escaped == '\\' || escaped == '"') { result += escaped; i += 2; }
+            else if (escaped == 'n' || escaped == 'r' || escaped == 't') {
+                result += escaped == 'n' ? '\n' : escaped == 'r' ? '\r' : '\t';
+                i += 2;
+            } else result += value[i++];
+        } else result += value[i++];
+    }
+    return result;
+}
+
 std::string registry_display_name(const std::string &value) {
     if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
-        g_autofree char *name = g_strcompress(value.substr(1, value.size() - 2).c_str());
-        return trim_copy(name);
+        return trim_copy(decode_registry_string(std::string_view(value).substr(1, value.size() - 2)));
     }
     if (!value.starts_with("hex(2):") && !value.starts_with("hex(1):")) return {};
     std::string bytes;
@@ -336,7 +373,11 @@ std::vector<WineInstalledApp> parse_wine_uninstall_registry(std::string_view tex
     bool system_component = false;
     bool has_uninstaller = false;
     auto add_current = [&] {
-        if (!current.key.empty() && !current.name.empty() && !system_component && has_uninstaller) {
+        // These are prefix implementation dependencies, not independently
+        // launchable user applications. Keep their files and registrations.
+        const bool runtime_component = g_ascii_strncasecmp(current.name.c_str(), "Wine Mono ", 10) == 0 ||
+                                       g_ascii_strncasecmp(current.name.c_str(), "Wine Gecko", 10) == 0;
+        if (!current.key.empty() && !current.name.empty() && !system_component && !runtime_component && has_uninstaller) {
             apps.push_back(std::move(current));
         }
     };
@@ -401,7 +442,7 @@ bool list_wine_installed_apps(std::vector<WineInstalledApp> &apps, GError **erro
                 if (line.starts_with("[")) {
                     const size_t end = line.find(']');
                     if (end == std::string::npos) continue;
-                    g_autofree char *section = g_strcompress(line.substr(1, end - 1).c_str());
+                    const auto section = decode_registry_string(std::string_view(line).substr(1, end - 1));
                     line = "[" + hive + "\\" + section + "]";
                 }
                 text += line + "\n";
@@ -410,6 +451,11 @@ bool list_wine_installed_apps(std::vector<WineInstalledApp> &apps, GError **erro
                                       "Software\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"}) {
                 auto entries = parse_wine_uninstall_registry(text, hive + "\\" + branch);
                 for (auto &entry : entries) {
+                    if (profile.prefix == spinel_wine_prefix() && std::ranges::any_of(profiles, [&](const auto &managed) {
+                            return managed.prefix != profile.prefix && !managed.target.empty() &&
+                                   path_within(managed.target, profile.prefix / "drive_c") &&
+                                   match_name(managed.name) == match_name(entry.name);
+                        })) continue;
                     entry.target = profile.prefix == spinel_wine_prefix() ? fs::path{} : profile.target;
                     entry.prefix = profile.prefix;
                     apps.push_back(std::move(entry));

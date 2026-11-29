@@ -2,6 +2,8 @@
 
 SpinelOS 默认使用 **UMU-Proton + UMU Launcher + 配套 Linux Runtime**。打开下载的 EXE、游戏、普通软件或安装包均使用同一默认入口，不要求安装 Steam，不读取 Steam 的默认 Proton，不注册兼容工具，也不改写 Steam 游戏配置。
 
+系统应用商店不再提供独立 Wine 备用项，也不为其下载单独的 DXVK/vkd3d 副本。Proton 自带的 Wine 和 Mono/Gecko 等内部组件属于兼容引擎，不能作为清理独立 Wine 的目标。「Windows 应用」隐藏这些内部依赖，正确解码注册表中的 UTF-16 转义名称；同一游戏已登记专用环境时不再重复显示旧共享环境的安装记录。
+
 ## 使用方式
 
 - 双击 EXE、BAT/CMD 批处理、MSI 安装包或 LNK 快捷方式，或在文件管理器中选择「运行 Windows 程序」。环境尚未准备时显示原生「Windows 兼容设置」窗口。

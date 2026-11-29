@@ -390,27 +390,7 @@ DockPinSpec resolve_pin_spec_from_item(const NativeShellState *ns, const DockIte
     }
 
     if (ns) {
-        std::string low_id = to_lower_copy(item.app_id);
-        std::string low_lbl = to_lower_copy(item.label);
-        const DesktopAppInfo *found = nullptr;
-        for (const auto &a : ns->desktop_apps) {
-            std::string aid = to_lower_copy(a.id);
-            std::string aname = to_lower_copy(a.name);
-            if ((!low_id.empty() && (aid == low_id || aid == low_id + ".desktop")) ||
-                (!low_lbl.empty() && aname == low_lbl)) {
-                found = &a;
-                break;
-            }
-        }
-        if (!found && !low_id.empty()) {
-            for (const auto &a : ns->desktop_apps) {
-                std::string aid = to_lower_copy(a.id);
-                if (aid.find(low_id) != std::string::npos) {
-                    found = &a;
-                    break;
-                }
-            }
-        }
+        const auto *found = find_desktop_app_for_window(ns->desktop_apps, item.app_id, item.label);
         if (found) {
             DockPinSpec spec;
             spec.title = !found->name.empty() ? found->name : item.label;
@@ -419,8 +399,9 @@ DockPinSpec resolve_pin_spec_from_item(const NativeShellState *ns, const DockIte
             if (!found->id.empty()) spec.icon_keys.push_back(found->id);
             if (!found->icon_name.empty()) spec.icon_keys.push_back(found->icon_name);
             if (!item.app_id.empty()) spec.win_match.push_back(to_lower_copy(item.app_id));
+            if (!found->startup_wm_class.empty()) spec.win_match.push_back(to_lower_copy(found->startup_wm_class));
             if (!found->name.empty()) spec.win_match.push_back(to_lower_copy(found->name));
-            if (spec.win_match.empty() && !item.label.empty()) spec.win_match.push_back(to_lower_copy(item.label));
+            if (item.app_id.empty() && !item.label.empty()) spec.win_match.push_back(to_lower_copy(item.label));
             return spec;
         }
     }
