@@ -1,5 +1,7 @@
 # Spinel OS 演进路线图与架构重构规划
 
+> 当前架构审计与迭代验收以 [ARCHITECTURE_AUDIT.md](ARCHITECTURE_AUDIT.md) 为准。以下保留历史规划；历史基线不代表当前默认后端。
+
 > **定位目标**：将 Spinel OS 从“轻量级 Wayland 桌面发行版（Alpha）”演进为可长期作为日常主力的 **Office（办公） + AI（Coding & AI Agent OS） + Game（游戏）三合一桌面操作系统**。
 
 ---
@@ -38,7 +40,7 @@
 3. **多工作区与窗口生产力**
    - 顶栏工作区指示与滚轮/快捷键切换（`Super + 1~4` / `Super + Shift + 1~4` / `Ctrl + Alt + ←/→`），`Alt+Tab` 窗口切换器支持直接 `Delete` 关窗，顶栏动态窗口控制菜单。
 4. **Spinel 自研输入法**
-   - 按 [IME_PLAN.md](IME_PLAN.md) 依次推进转换核心、词库存储与学习、Wayland 服务、应用兼容及日用验收。M1 核心已实现，生产输入链路在后续验收完成后切换。
+   - 按 [IME_PLAN.md](IME_PLAN.md) 依次推进转换核心、词库存储与学习、Wayland 服务、应用兼容及日用验收。当前已切换为默认自研输入服务，支持简全混拼和单词级中英候选；支持与验收范围见输入法文档。
 
 ---
 

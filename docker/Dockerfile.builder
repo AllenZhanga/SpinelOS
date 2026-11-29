@@ -27,3 +27,8 @@ RUN printf 'Server = https://mirrors.aliyun.com/archlinux/$repo/os/$arch\nServer
     && pacman -Scc --noconfirm
 
 WORKDIR /workspace
+
+# Headless compositor tests need no host scheduling capabilities. A file cap
+# outside Docker's bounding set prevents exec entirely; the ISO installs its
+# own unmodified labwc package, independently of this test-tool copy.
+RUN if [ -n "$(getcap /usr/bin/labwc)" ]; then setcap -r /usr/bin/labwc; fi

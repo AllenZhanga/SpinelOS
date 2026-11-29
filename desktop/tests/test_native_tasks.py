@@ -28,6 +28,14 @@ root=Path(os.environ['TASK_TEST_ROOT'])
 mode=(root/'mode').read_text()
 (root/'query.pid').write_text(str(os.getpid()))
 if sys.argv[1]=='list' and mode=='badlist':print('invalid INI reply');sys.exit(0)
+if sys.argv[1]=='prepare':
+    (root/'prepare-started').write_text(str(os.getpid()))
+    time.sleep(.2)
+    for i in range(160):
+        print('progress:'+'x'*4096,flush=True)
+        print('stderr:'+'y'*1024,file=sys.stderr,flush=True)
+    (root/'prepare-done').write_text('done')
+    sys.exit(7 if mode=='prepare-fail' else 0)
 if sys.argv[1]!='status':
     (root/'unexpected-operation').write_text(sys.argv[1]);sys.exit(9)
 if mode=='slow':time.sleep(30)

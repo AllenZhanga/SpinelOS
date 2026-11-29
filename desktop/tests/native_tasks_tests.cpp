@@ -31,8 +31,37 @@ GtkWidget *button(GtkWidget *widget, const char *name) {
         if (auto *found = button(child, name)) return found;
     return nullptr;
 }
+bool label_contains(GtkWidget *widget, const char *text) {
+    if (GTK_IS_LABEL(widget) && std::string(gtk_label_get_text(GTK_LABEL(widget))).find(text) != std::string::npos) return true;
+    for (auto *child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child))
+        if (label_contains(child, text)) return true;
+    return false;
+}
 int main(int argc, char **argv) {
-    if (argc != 2 || !g_getenv("SPINEL_TEST_ISOLATED")) return 2;
+    if (!g_getenv("SPINEL_TEST_ISOLATED")) return 2;
+    if (argc == 3 && std::string(argv[1]) == "--standalone-close") {
+        const fs::path root(argv[2]);
+        struct Closing { fs::path root; bool started = false; } closing{root};
+        g_timeout_add(10, +[](gpointer data) -> gboolean {
+            auto &state = *static_cast<Closing *>(data);
+            auto *windows = gtk_window_get_toplevels();
+            for (guint i = 0; i < g_list_model_get_n_items(windows); ++i) {
+                g_autoptr(GtkWindow) window = GTK_WINDOW(g_list_model_get_item(windows, i));
+                if (g_strcmp0(gtk_window_get_title(window), "Windows 兼容设置") != 0) continue;
+                if (!state.started) {
+                    auto *apply = button(GTK_WIDGET(window), "准备并保存");
+                    if (apply && gtk_widget_get_sensitive(apply)) {
+                        state.started = true; g_signal_emit_by_name(apply, "clicked");
+                    }
+                } else if (fs::exists(state.root / "prepare-started")) {
+                    gtk_window_destroy(window); return G_SOURCE_REMOVE;
+                }
+            }
+            return G_SOURCE_CONTINUE;
+        }, &closing);
+        return run_windows_runtime_dialog(root / "app.exe", false);
+    }
+    if (argc != 2) return 2;
     const fs::path root(argv[1]);
     gtk_init();
     g_autoptr(GtkApplication) app = gtk_application_new("org.spinelos.TaskTests", G_APPLICATION_NON_UNIQUE);
@@ -111,6 +140,36 @@ int main(int argc, char **argv) {
     if (dialog) if (auto *retry = button(GTK_WIDGET(dialog), "重试读取")) g_signal_emit_by_name(retry, "clicked");
     CHECK(until([&] { auto *apply = dialog ? button(GTK_WIDGET(dialog), "准备并保存") : nullptr; return apply && gtk_widget_get_sensitive(apply); }));
     if (dialog) gtk_window_destroy(dialog);
+    // Keep pumping both pipes after closing the progress view. Output exceeds
+    // the pipe capacity and bounded retained tail, so a dropped reader fails.
+    write(root / "mode", "prepare");
+    show_windows_runtime_dialog(parent, root / "app.exe"); dialog = nullptr;
+    for (auto *it = gtk_application_get_windows(app); it; it = it->next)
+        if (g_strcmp0(gtk_window_get_title(GTK_WINDOW(it->data)), "Windows 兼容设置") == 0) dialog = GTK_WINDOW(it->data);
+    CHECK(until([&] { auto *apply = dialog ? button(GTK_WIDGET(dialog), "准备并保存") : nullptr; return apply && gtk_widget_get_sensitive(apply); }));
+    if (dialog) {
+        g_signal_emit_by_name(button(GTK_WIDGET(dialog), "准备并保存"), "clicked");
+        CHECK(until([&] { return fs::exists(root / "prepare-started"); }));
+        gtk_window_destroy(dialog);
+    }
+    CHECK(until([&] { return fs::exists(root / "prepare-done"); }));
+    fs::remove(root / "prepare-started"); fs::remove(root / "prepare-done");
+    write(root / "mode", "prepare-fail");
+    show_windows_runtime_dialog(parent, root / "app.exe"); dialog = nullptr;
+    for (auto *it = gtk_application_get_windows(app); it; it = it->next)
+        if (g_strcmp0(gtk_window_get_title(GTK_WINDOW(it->data)), "Windows 兼容设置") == 0) dialog = GTK_WINDOW(it->data);
+    CHECK(until([&] { auto *apply = dialog ? button(GTK_WIDGET(dialog), "准备并保存") : nullptr; return apply && gtk_widget_get_sensitive(apply); }));
+    if (dialog) g_signal_emit_by_name(button(GTK_WIDGET(dialog), "准备并保存"), "clicked");
+    CHECK(until([&] { return dialog && label_contains(GTK_WIDGET(dialog), "环境需重新准备"); }));
+    CHECK(dialog && gtk_widget_get_sensitive(button(GTK_WIDGET(dialog), "准备并保存")));
+    if (dialog) gtk_window_destroy(dialog);
+    fs::remove(root / "prepare-started"); fs::remove(root / "prepare-done");
+    write(root / "mode", "prepare");
+    // A standalone application must remain alive even after its last window.
+    g_autoptr(GSubprocess) standalone = g_subprocess_new(G_SUBPROCESS_FLAGS_NONE, nullptr,
+        argv[0], "--standalone-close", root.c_str(), nullptr);
+    CHECK(standalone && g_subprocess_wait_check(standalone, nullptr, nullptr));
+    CHECK(fs::exists(root / "prepare-done"));
     gtk_window_destroy(parent);
     wait_all_async_tasks(2000);
     if (!failures) std::cout << "PASS early/realized/reentrant destruction, parent-close transfer, query heartbeat/deadline/cancel and retry\n";

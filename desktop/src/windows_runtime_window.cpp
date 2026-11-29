@@ -4,57 +4,13 @@
 #include "files_theme.hpp"
 #include "spinel_dialog.hpp"
 #include "common.hpp"
+#include "process_task.hpp"
+#include "widget_task.hpp"
 
 #include <memory>
-#include <type_traits>
+#include <array>
 
 namespace {
-void cancel_finalized_query(gpointer data, GObject *) { g_cancellable_cancel(G_CANCELLABLE(data)); }
-template<typename T> void release_result(T *value) {
-    if constexpr (std::is_same_v<T, GSubprocess>) { if (value) g_object_unref(value); }
-    else delete value;
-}
-template<typename T>
-void window_task(GtkWindow *window, std::function<T *(GCancellable *, GError **)> work,
-                 std::function<void(GtkWindow *, T *, const GError *)> done) {
-    struct Job {
-        GWeakRef window;
-        GCancellable *cancel = g_cancellable_new();
-        gulong closed = 0;
-        std::function<T *(GCancellable *, GError **)> work;
-        std::function<void(GtkWindow *, T *, const GError *)> done;
-        ~Job() {
-            g_autoptr(GtkWindow) owner = GTK_WINDOW(g_weak_ref_get(&window));
-            if (owner) {
-                if (closed) g_signal_handler_disconnect(owner, closed);
-                g_object_weak_unref(G_OBJECT(owner), cancel_finalized_query, cancel);
-            }
-            g_weak_ref_clear(&window); g_object_unref(cancel);
-        }
-    };
-    auto *job = new Job{}; g_weak_ref_init(&job->window, window);
-    job->work = std::move(work); job->done = std::move(done);
-    job->closed = g_signal_connect_swapped(window, "unrealize", G_CALLBACK(g_cancellable_cancel), job->cancel);
-    g_object_weak_ref(G_OBJECT(window), cancel_finalized_query, job->cancel);
-    g_autoptr(GTask) task = g_task_new(nullptr, job->cancel, +[](GObject *, GAsyncResult *result, gpointer) {
-        auto *job = static_cast<Job *>(g_task_get_task_data(G_TASK(result)));
-        g_autoptr(GError) error = nullptr;
-        std::unique_ptr<T, decltype(&release_result<T>)> value(static_cast<T *>(g_task_propagate_pointer(G_TASK(result), &error)), release_result<T>);
-        g_autoptr(GtkWindow) window = GTK_WINDOW(g_weak_ref_get(&job->window));
-        if (!window || g_cancellable_is_cancelled(job->cancel)) return;
-        job->done(window, value.get(), error);
-    }, nullptr);
-    g_task_set_task_data(task, job, +[](gpointer data) { delete static_cast<Job *>(data); });
-    g_task_run_in_thread(task, +[](GTask *task, gpointer, gpointer data, GCancellable *cancel) {
-        auto &job = *static_cast<Job *>(data); GError *error = nullptr;
-        T *value = nullptr;
-        try { value = job.work(cancel, &error); }
-        catch (const std::exception &failure) { g_set_error(&error, G_IO_ERROR, G_IO_ERROR_FAILED, "%s", failure.what()); }
-        catch (...) { g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_FAILED, "兼容环境操作发生未知错误。"); }
-        if (value) g_task_return_pointer(task, value, +[](gpointer data) { release_result(static_cast<T *>(data)); });
-        else g_task_return_error(task, error ? error : g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED, "兼容环境操作失败。"));
-    });
-}
 struct RuntimeDialog {
     GtkWindow *window;
     GtkDropDown *engine;
@@ -64,15 +20,7 @@ struct RuntimeDialog {
     std::filesystem::path target;
     bool run_after;
     bool busy = false, profile_loaded = false;
-    GSubprocess *process = nullptr;
-    GCancellable *cancel = g_cancellable_new();
-    ~RuntimeDialog() {
-        // Closing progress does not interrupt extraction halfway through or
-        // terminate Windows applications. The helper completes atomically.
-        g_cancellable_cancel(cancel);
-        g_clear_object(&cancel);
-        g_clear_object(&process);
-    }
+
 };
 
 struct DialogRef {
@@ -83,29 +31,21 @@ struct DialogRef {
 
 constexpr const char *engines[] = {"umu", "ge", "dw", "we"};
 
-void stream_line(GDataInputStream *stream, RuntimeDialog &state) {
-    g_data_input_stream_read_line_async(stream, G_PRIORITY_DEFAULT, state.cancel,
-        +[](GObject *object, GAsyncResult *result, gpointer data) {
-            std::unique_ptr<DialogRef> ref(static_cast<DialogRef *>(data));
-            g_autoptr(GError) error = nullptr;
-            gsize size = 0;
-            g_autofree char *line = g_data_input_stream_read_line_finish(G_DATA_INPUT_STREAM(object), result, &size, &error);
-            g_autoptr(GtkWindow) window = GTK_WINDOW(g_weak_ref_get(&ref->window));
-            if (!window || !line) return;
-            auto &state = *static_cast<RuntimeDialog *>(g_object_get_data(G_OBJECT(window), "runtime-dialog"));
-            g_autofree char *valid = g_utf8_make_valid(line, size);
-            GtkTextIter end;
-            gtk_text_buffer_get_end_iter(state.output, &end);
-            gtk_text_buffer_insert(state.output, &end, valid, -1);
-            gtk_text_buffer_insert(state.output, &end, "\n", 1);
-            if (gtk_text_buffer_get_char_count(state.output) > 24000) {
-                GtkTextIter start, cut;
-                gtk_text_buffer_get_start_iter(state.output, &start);
-                gtk_text_buffer_get_iter_at_offset(state.output, &cut, 12000);
-                gtk_text_buffer_delete(state.output, &start, &cut);
-            }
-            stream_line(G_DATA_INPUT_STREAM(object), state);
-        }, new DialogRef(state.window));
+void append_progress(const std::shared_ptr<DialogRef> &ref, const std::string &text) {
+    g_autoptr(GtkWindow) window = GTK_WINDOW(g_weak_ref_get(&ref->window));
+    if (!window || !gtk_widget_get_realized(GTK_WIDGET(window))) return;
+    auto *state = static_cast<RuntimeDialog *>(g_object_get_data(G_OBJECT(window), "runtime-dialog"));
+    if (!state) return;
+    g_autofree char *valid = g_utf8_make_valid(text.data(), text.size());
+    GtkTextIter end;
+    gtk_text_buffer_get_end_iter(state->output, &end);
+    gtk_text_buffer_insert(state->output, &end, valid, -1);
+    if (gtk_text_buffer_get_char_count(state->output) > 24000) {
+        GtkTextIter start, cut;
+        gtk_text_buffer_get_start_iter(state->output, &start);
+        gtk_text_buffer_get_iter_at_offset(state->output, &cut, 12000);
+        gtk_text_buffer_delete(state->output, &start, &cut);
+    }
 }
 
 void load_profile(RuntimeDialog &state);
@@ -116,61 +56,72 @@ void apply(RuntimeDialog &state) {
     const guint selected = gtk_drop_down_get_selected(state.engine);
     if (selected >= std::size(engines)) return;
     g_autoptr(GError) error = nullptr;
-    const auto flags = static_cast<GSubprocessFlags>(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_MERGE);
-    g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(flags);
-    // Fresh system proxy snapshot, rather than the file manager's startup env.
-    for (const char *key : {"http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"})
-        g_subprocess_launcher_unsetenv(launcher, key);
-    for (const auto &[key, value] : collect_active_proxy_envs())
-        g_subprocess_launcher_setenv(launcher, key.c_str(), value.c_str(), TRUE);
-    state.process = g_subprocess_launcher_spawn(launcher, &error, "spinel-windows", "prepare", "--target",
-                                               state.target.c_str(), "--engine", engines[selected], nullptr);
-    if (!state.process) {
-        spinel_show_alert(state.window, "无法准备兼容环境", error->message);
-        return;
+    spinel::process::Options options;
+    options.argv = {"spinel-windows", "prepare", "--target", state.target.string(), "--engine", engines[selected]};
+    options.timeout_ms = 30 * 60 * 1000;
+    options.keep_output_tail = true;
+    options.own_process_group = true;
+    options.application = G_APPLICATION(gtk_window_get_application(state.window));
+    if (!options.application) options.application = g_application_get_default();
+    options.unset_environment = {"http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"};
+    options.environment = collect_active_proxy_envs();
+    auto ref = std::make_shared<DialogRef>(state.window);
+    // Output ownership remains with the task even after the window disappears.
+    auto pending = std::make_shared<std::array<std::string, 2>>();
+    const bool started = spinel::process::start(options, [ref, pending](bool err, const std::string &chunk) {
+        auto &buffer = (*pending)[err ? 1 : 0]; buffer += chunk;
+        auto newline = buffer.find_last_of('\n');
+        if (newline != std::string::npos) {
+            append_progress(ref, buffer.substr(0, newline + 1)); buffer.erase(0, newline + 1);
+        }
+        if (buffer.size() > 8192) { append_progress(ref, buffer); buffer.clear(); }
+    }, [ref, pending](spinel::process::Result result) {
+        for (const auto &buffer : *pending) if (!buffer.empty()) append_progress(ref, buffer);
+        if (!result.ok()) {
+            append_app_log("[Windows prepare] " + result.message + "\n" + result.err);
+            if (result.outcome == spinel::process::Outcome::TimedOut)
+                append_progress(ref, "\n准备超时，请检查日志并重新准备。\n");
+        }
+        g_autoptr(GtkWindow) window = GTK_WINDOW(g_weak_ref_get(&ref->window));
+        if (!window || !gtk_widget_get_realized(GTK_WIDGET(window))) {
+            return;
+        }
+        auto &state = *static_cast<RuntimeDialog *>(g_object_get_data(G_OBJECT(window), "runtime-dialog"));
+        const bool success = result.ok();
+        state.busy = false;
+        gtk_widget_set_sensitive(state.apply, TRUE);
+        gtk_widget_set_sensitive(GTK_WIDGET(state.engine), TRUE);
+        gtk_label_set_text(state.status, success ? "已保存。此应用以后使用所选兼容引擎。" :
+                           "准备失败；原配置保留，环境需重新准备后才能运行。请查看下方信息。");
+        if (success && state.run_after && !state.target.empty()) {
+            const auto target = state.target;
+            state.busy = true; gtk_widget_set_sensitive(state.apply, FALSE);
+            gtk_widget_set_sensitive(GTK_WIDGET(state.engine), FALSE);
+            gtk_label_set_text(state.status, "兼容环境已准备，正在启动程序…");
+            run_windows_action(window, [target](GCancellable *cancel, GError **error) {
+                if (g_ascii_strcasecmp(target.extension().c_str(), ".lnk") == 0) {
+                    WineShortcut shortcut; shortcut.link = target;
+                    return launch_wine_shortcut(shortcut, error, cancel);
+                }
+                return launch_windows_executable(target, error, cancel);
+            }, [](GtkWindow *window, GSubprocess *process, const GError *error) {
+                auto &state = *static_cast<RuntimeDialog *>(g_object_get_data(G_OBJECT(window), "runtime-dialog"));
+                state.busy = false; gtk_widget_set_sensitive(state.apply, TRUE);
+                gtk_widget_set_sensitive(GTK_WIDGET(state.engine), TRUE);
+                if (!process) {
+                    gtk_label_set_text(state.status, "环境已准备，但启动失败。可重试。");
+                    spinel_show_alert(window, "无法启动 Windows 程序", error->message);
+                } else gtk_window_destroy(window);
+            });
+        }
+    }, &error);
+    if (!started) {
+        spinel_show_alert(state.window, "无法准备兼容环境", error->message); return;
     }
     state.busy = true;
     gtk_widget_set_sensitive(state.apply, FALSE);
     gtk_widget_set_sensitive(GTK_WIDGET(state.engine), FALSE);
-    gtk_label_set_text(state.status, "正在准备兼容环境；首次使用需要下载组件，请稍候…");
-    g_autoptr(GDataInputStream) stream = g_data_input_stream_new(g_subprocess_get_stdout_pipe(state.process));
-    stream_line(stream, state);
-    g_subprocess_wait_check_async(state.process, state.cancel,
-        +[](GObject *object, GAsyncResult *result, gpointer data) {
-            std::unique_ptr<DialogRef> ref(static_cast<DialogRef *>(data));
-            g_autoptr(GError) error = nullptr;
-            const bool success = g_subprocess_wait_check_finish(G_SUBPROCESS(object), result, &error);
-            g_autoptr(GtkWindow) window = GTK_WINDOW(g_weak_ref_get(&ref->window));
-            if (!window) return;
-            auto &state = *static_cast<RuntimeDialog *>(g_object_get_data(G_OBJECT(window), "runtime-dialog"));
-            state.busy = false;
-            g_clear_object(&state.process);
-            gtk_widget_set_sensitive(state.apply, TRUE);
-            gtk_widget_set_sensitive(GTK_WIDGET(state.engine), TRUE);
-            gtk_label_set_text(state.status, success ? "已保存。此应用以后使用所选兼容引擎。" :
-                               "准备失败，原选择已保留。请查看下方信息后重试。");
-            if (success && state.run_after && !state.target.empty()) {
-                const auto target = state.target;
-                state.busy = true; gtk_widget_set_sensitive(state.apply, FALSE);
-                gtk_widget_set_sensitive(GTK_WIDGET(state.engine), FALSE);
-                gtk_label_set_text(state.status, "兼容环境已准备，正在启动程序…");
-                run_windows_action(window, [target](GCancellable *cancel, GError **error) {
-                    if (g_ascii_strcasecmp(target.extension().c_str(), ".lnk") == 0) {
-                        WineShortcut shortcut; shortcut.link = target;
-                        return launch_wine_shortcut(shortcut, error, cancel);
-                    }
-                    return launch_windows_executable(target, error, cancel);
-                }, [](GtkWindow *window, GSubprocess *process, const GError *error) {
-                    auto &state = *static_cast<RuntimeDialog *>(g_object_get_data(G_OBJECT(window), "runtime-dialog"));
-                    state.busy = false; gtk_widget_set_sensitive(state.apply, TRUE);
-                    gtk_widget_set_sensitive(GTK_WIDGET(state.engine), TRUE);
-                    if (!process) {
-                        gtk_label_set_text(state.status, "环境已准备，但启动失败。可重试。");
-                        spinel_show_alert(window, "无法启动 Windows 程序", error->message);
-                    } else gtk_window_destroy(window);
-                });
-            }
-        }, new DialogRef(state.window));
+    gtk_label_set_text(state.status, "正在准备兼容环境；关闭窗口后仍会继续，请稍候…");
 }
 void load_profile(RuntimeDialog &state) {
     state.busy = true; gtk_widget_set_sensitive(state.apply, FALSE);
@@ -197,15 +148,16 @@ void load_profile(RuntimeDialog &state) {
 
 void query_windows_profile(GtkWindow *window, const std::filesystem::path &target,
                           std::function<void(GtkWindow *, const WindowsRuntimeProfile *, const GError *)> done) {
-    window_task<WindowsRuntimeProfile>(window, [target](GCancellable *cancel, GError **error) -> WindowsRuntimeProfile * {
+    spinel::ui::widget_task<WindowsRuntimeProfile>(GTK_WIDGET(window), [target](GCancellable *cancel, GError **error) -> WindowsRuntimeProfile * {
         auto result = std::make_unique<WindowsRuntimeProfile>();
         if (!windows_runtime_profile(target, *result, error, cancel)) return nullptr;
         return result.release();
-    }, std::move(done));
+    }, [done = std::move(done)](GtkWidget *owner, WindowsRuntimeProfile *profile, const GError *error) { done(GTK_WINDOW(owner), profile, error); });
 }
 void run_windows_action(GtkWindow *window, std::function<GSubprocess *(GCancellable *, GError **)> work,
                         std::function<void(GtkWindow *, GSubprocess *, const GError *)> done) {
-    window_task<GSubprocess>(window, std::move(work), std::move(done));
+    spinel::ui::widget_task<GSubprocess>(GTK_WIDGET(window), std::move(work),
+        [done = std::move(done)](GtkWidget *owner, GSubprocess *process, const GError *error) { done(GTK_WINDOW(owner), process, error); });
 }
 
 void show_windows_runtime_dialog(GtkWindow *parent, const std::filesystem::path &target, bool run_after) {

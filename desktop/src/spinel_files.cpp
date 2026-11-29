@@ -1,6 +1,7 @@
 #include "common.hpp"
 #include "file_associations.hpp"
 #include "files_ops.hpp"
+#include "files_directory_model.hpp"
 #include "files_theme.hpp"
 #include "files_transfer_window.hpp"
 #include "files_properties_window.hpp"
@@ -44,15 +45,8 @@ namespace fs = std::filesystem;
 
 namespace {
 
-struct DirItem {
-    std::string name;
-    fs::path path;
-    bool is_dir = false;
-    bool is_symlink = false;
-    bool is_exec = false;
-    std::uintmax_t size = 0;
-    std::time_t mtime = 0;
-};
+using spinel::files::DirItem;
+using spinel::files::scan_dir_posix;
 
 struct MountItem {
     std::string label;
@@ -232,53 +226,6 @@ FileBadge classify_item(const DirItem &it) {
         return {"application-x-executable-symbolic", "sf-ico-exec"};
     }
     return {"text-x-generic-symbolic", "sf-ico-file"};
-}
-
-// Fast POSIX directory scan (1 fstatat syscall per entry, zero chrono clock conversions)
-std::vector<DirItem> scan_dir_posix(const fs::path &dir, std::string *error = nullptr) {
-    std::vector<DirItem> out;
-    DIR *dp = opendir(dir.c_str());
-    if (!dp) {
-        if (error) *error = g_strerror(errno);
-        return out;
-    }
-    int dfd = dirfd(dp);
-    struct dirent *de = nullptr;
-    while ((de = readdir(dp)) != nullptr) {
-        const char *name = de->d_name;
-        if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) {
-            continue;
-        }
-        DirItem it;
-        it.name = name;
-        it.path = dir / name;
-
-        struct stat lst{};
-        if (fstatat(dfd, name, &lst, AT_SYMLINK_NOFOLLOW) == 0) {
-            it.is_symlink = S_ISLNK(lst.st_mode);
-            struct stat st = lst;
-            if (it.is_symlink) {
-                struct stat target_st{};
-                if (fstatat(dfd, name, &target_st, 0) == 0) st = target_st;
-            }
-            it.is_dir = S_ISDIR(st.st_mode);
-            if (!it.is_dir && S_ISREG(st.st_mode)) {
-                it.size = static_cast<std::uintmax_t>(st.st_size);
-                it.is_exec = (st.st_mode & S_IXUSR) != 0;
-            }
-            it.mtime = st.st_mtime;
-        } else {
-            it.is_dir = (de->d_type == DT_DIR);
-        }
-        out.push_back(std::move(it));
-    }
-    closedir(dp);
-
-    std::sort(out.begin(), out.end(), [](const DirItem &a, const DirItem &b) {
-        if (a.is_dir != b.is_dir) return a.is_dir > b.is_dir;
-        return to_lower_copy(a.name) < to_lower_copy(b.name);
-    });
-    return out;
 }
 
 std::vector<MountItem> scan_external_mounts() {
@@ -2297,7 +2244,7 @@ void refresh_current_dir(FilesWin *fw) {
     };
 
     std::thread([fw, alive, gen_ptr, gen, dir]() {
-        auto scanned = scan_dir_posix(dir);
+        auto scanned = scan_dir_posix(dir, nullptr, [alive, gen_ptr, gen] { return !alive->load() || gen_ptr->load() != gen; });
         if (!alive->load() || gen_ptr->load() != gen) return;
         auto *res = new ScanResultIdle{fw, alive, gen_ptr, gen, std::move(scanned)};
         g_idle_add(+[](gpointer d) -> gboolean {
@@ -2735,7 +2682,7 @@ void load_column(const std::shared_ptr<DirectoryColumn> &column) {
     };
     std::thread([column, alive, generation, path]() {
         std::string error;
-        auto items = scan_dir_posix(path, &error);
+        auto items = scan_dir_posix(path, &error, [alive] { return !alive->load(); });
         auto *result = new Result{column, alive, generation, std::move(items), std::move(error)};
         g_idle_add(+[](gpointer data) -> gboolean {
             std::unique_ptr<Result> result(static_cast<Result *>(data));
