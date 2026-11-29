@@ -110,7 +110,7 @@ ssh -t <user>@<server> 'cd ~/spinel-relay-pkg && sudo ./install-ubuntu.sh'
 
 输入法 Runtime、授权默认词库及系统会话入口统一由 `scripts/stage-ime.sh` 暂存。ISO 构建直接安装到 airootfs；OTA 在构建容器内暂存后收集到包内 `usr/local/`；热部署与本机升级复用同一布局。设备端 `spinel-ime-install` 先校验新文件，再依赖检查卸载旧 Fcitx 包；不要重新添加旧输入法或 yaml-cpp 到包清单。
 
-当前机器可从宿主机仓库运行 `./scripts/upgrade-local.sh`，完成编译、CTest、组件和默认输入会话安装，然后重启。这是用户信任的本地源码安装，不绕过或修改 OTA 验签。发布机缺少既有签名密钥时，不得把本机升级描述成云端 OTA 已发布。
+当前机器可从宿主机仓库运行 `./scripts/upgrade-local.sh`，增量构建并安装运行组件、默认词库和输入会话，然后重启。默认不编译测试程序，也不运行 CTest；需要完整验收时使用 `./scripts/upgrade-local.sh --verify`，全目标构建及 CTest 通过后才会暂存／安装。`--stage-only` 仅暂存、不安装，可与 `--verify` 组合。这是用户信任的本地源码安装，不绕过或修改 OTA 验签。提交和发布前仍按开发规范执行完整验证。发布机缺少既有签名密钥时，不得把本机升级描述成云端 OTA 已发布。
 
 旧设备的首次切换需要先更新设备端 `spinel-update`：旧脚本只认识过去固定的 bin/full 清单，不认识新的 Runtime 布局。请先使用本机源码升级入口，或使用此发行包生成的 `bootstrap.sh`（它先安装新 updater，再调用 offline --full）。不要把这次格式迁移当作旧 updater 无需引导即可完成的普通热更新。已经切换的新版 updater 会拒绝缺少自研 Runtime 的旧包，避免旧云端清单把系统改回已删除的后端。
 
@@ -120,7 +120,7 @@ ssh -t <user>@<server> 'cd ~/spinel-relay-pkg && sudo ./install-ubuntu.sh'
 | 操作 | 结果 | 不会自动完成的事项 |
 | --- | --- | --- |
 | Git 提交／推送 | 代码进入仓库 | 不代表本机安装或云端 OTA 发布 |
-| `scripts/upgrade-local.sh` | 本机源码构建、测试、安装组件和配置 | 不上传云端，不制作 ISO |
+| `scripts/upgrade-local.sh` | 本机运行组件增量构建及安装；`--verify` 增加全目标构建与 CTest | 不上传云端，不制作 ISO |
 | ISO workflow / `scripts/build-iso.sh` | 制作新装／Live 镜像；先构建并运行 CTest | 不升级当前系统，不更新 OTA 服务 |
 | `scripts/release-ota.sh` | 完整历史、干净提交、现有匹配密钥下打包签名，配置上传目标后发布 | 不替代客户端安装与发布后验收 |
 

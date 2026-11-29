@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
-# Build and verify as the user, then apply only the reviewed local payload as root.
+# Build runtime components as the user; full regression testing is opt-in.
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$repo/scripts/manifest.env"
 build="$repo/build/system-upgrade"
 stage_only=false
+verify=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --verify) verify=true; shift ;;
     --stage-only) stage_only=true; shift ;;
     --build-dir) build=${2:?}; shift 2 ;;
-    --help) echo 'Usage: upgrade-local.sh [--stage-only] [--build-dir DIRECTORY]'; exit 0 ;;
+    --help)
+      echo 'Usage: upgrade-local.sh [--verify] [--stage-only] [--build-dir DIRECTORY]'
+      echo 'Default: incrementally build and install runtime components, without compiling or running tests.'
+      echo '  --verify      Build all targets and pass the full CTest suite before staging or installation.'
+      echo '  --stage-only  Prepare a payload without installing it; combine with --verify for acceptance testing.'
+      exit 0 ;;
     *) exit 2 ;;
   esac
 done
@@ -17,8 +24,16 @@ done
 [[ $EUID != 0 ]] || { echo 'Run as your desktop user; only installation uses sudo.' >&2; exit 1; }
 if [[ -f /run/.containerenv || -f /.dockerenv ]]; then echo 'Run on the host, outside a container.' >&2; exit 1; fi
 cmake -S "$repo/desktop" -B "$build" -DCMAKE_BUILD_TYPE=Release
-cmake --build "$build" -j4
-ctest --test-dir "$build" --output-on-failure
+if [[ $verify == true ]]; then
+  cmake --build "$build" -j4
+  ctest --test-dir "$build" --output-on-failure
+else
+  echo '==> Building runtime components only (use --verify for full regression testing).'
+  # The dictionary is an ALL target, not a dependency of the IME executable.
+  # Build it explicitly so a fresh build has the same complete Runtime payload.
+  cmake --build "$build" -j4 --target \
+    "${SPINEL_NATIVE_BINS[@]}" "${SPINEL_IME_NATIVE_BINS[@]}" spinel-ime-dictionary
+fi
 mkdir -p "$repo/build"
 payload=$(mktemp -d "$repo/build/system-upgrade-stage.XXXXXX")
 trap 'rm -rf "$payload"' EXIT
@@ -32,7 +47,11 @@ cp -a "$repo/desktop/ui/." "$payload/usr/local/share/spinel-shell/ui/"
 bash "$repo/scripts/source-version.sh" "$repo" > "$payload/etc/spinelos/version"
 if [[ $stage_only == true ]]; then
   trap - EXIT
-  echo "Verified upgrade payload: $payload"
+  if [[ $verify == true ]]; then
+    echo "Verified upgrade payload: $payload"
+  else
+    echo "Staged upgrade payload (full tests not requested): $payload"
+  fi
   exit 0
 fi
 sudo bash "$payload/usr/local/bin/spinel-ime-install" --source "$payload"

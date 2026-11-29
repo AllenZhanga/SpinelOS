@@ -140,7 +140,7 @@ python3 scripts/iso-vm-test.py --run build/iso-new-uefi start --boot installed
 
 安装后确认根文件系统来自 `/dev/vda*` 而非 archiso，账户／subuid／subgid 正确，NetworkManager active、networkd/iwd inactive，自研输入服务启动且未残留 Fcitx。重新验证中文、Ctrl+V、按钮布局，再进行升级及第二次重启。
 
-本地升级包由 `./scripts/upgrade-local.sh --stage-only` 生成；将输出目录复制进测试共享目录，以 `start --share DIRECTORY` 只读传入。来宾挂载 `mount -t 9p -o trans=virtio,ro SPINEL_TEST /run/spinel-test` 后调用包内真实 `spinel-ime-install --source`，记录升级前后版本及配置／合法 personal.log 的校验和。升级期间不向旧工作进程输入新数据；重启后再检查服务、学习数据、网络互斥和应用输入。签名 OTA、系统包／内核升级需另验，不能由组件事务代替。
+本地验收升级包由 `./scripts/upgrade-local.sh --verify --stage-only` 生成，完成全目标构建和 CTest 后仅暂存、不安装宿主机；日常 `--stage-only` 使用默认快速构建，不代表完整测试通过。将输出目录复制进测试共享目录，以 `start --share DIRECTORY` 只读传入。来宾挂载 `mount -t 9p -o trans=virtio,ro SPINEL_TEST /run/spinel-test` 后调用包内真实 `spinel-ime-install --source`，记录升级前后版本及配置／合法 personal.log 的校验和。升级期间不向旧工作进程输入新数据；重启后再检查服务、学习数据、网络互斥和应用输入。签名 OTA、系统包／内核升级需另验，不能由组件事务代替。
 
 ## 本地证据
 
