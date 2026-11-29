@@ -323,6 +323,7 @@ if [[ -f "$SFS_PATH" ]]; then
     install -Dm644 /usr/local/lib/systemd/system/spinel-proxy-route.service /mnt/usr/local/lib/systemd/system/spinel-proxy-route.service
   fi
   [[ -x /usr/local/bin/spinel-wine ]] && cp -f /usr/local/bin/spinel-wine /mnt/usr/local/bin/spinel-wine
+  [[ -x /usr/local/bin/spinel-proton ]] && cp -f /usr/local/bin/spinel-proton /mnt/usr/local/bin/spinel-proton
   [[ -x /usr/local/bin/spinel-pkg ]] && cp -f /usr/local/bin/spinel-pkg /mnt/usr/local/bin/spinel-pkg
   [[ -x /usr/local/bin/spinel-update ]] && cp -f /usr/local/bin/spinel-update /mnt/usr/local/bin/spinel-update
   if [[ -d /etc/spinelos ]]; then

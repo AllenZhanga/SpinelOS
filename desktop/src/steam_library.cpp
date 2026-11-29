@@ -1,3 +1,4 @@
+#include "steam_runtime.hpp"
 #include "steam_library.hpp"
 #include "common.hpp"
 #include "native_shell.hpp"
@@ -41,34 +42,11 @@ bool is_digits(const std::string &s) {
     return true;
 }
 
-bool parse_vdf_kv_line(const std::string &line, std::string &key, std::string &val) {
-    std::vector<std::string> tokens;
-    size_t i = 0;
-    while (i < line.size()) {
-        if (line[i] == '"') {
-            ++i;
-            std::string tok;
-            while (i < line.size() && line[i] != '"') {
-                if (line[i] == '\\' && i + 1 < line.size()) {
-                    tok += line[i + 1];
-                    i += 2;
-                } else {
-                    tok += line[i];
-                    ++i;
-                }
-            }
-            tokens.push_back(std::move(tok));
-            if (i < line.size() && line[i] == '"') ++i;
-        } else {
-            ++i;
-        }
-    }
-    if (tokens.size() >= 2) {
-        key = tokens[0];
-        val = tokens[1];
-        return true;
-    }
-    return false;
+using spinel::steam::parse_vdf_kv_line;
+using spinel::steam::discover_library_folders;
+
+std::vector<fs::path> discover_steam_roots() {
+    return spinel::steam::discover_steam_roots(home_dir());
 }
 
 bool is_runtime_or_tool(const std::string &appid, const std::string &name) {
@@ -80,57 +58,6 @@ bool is_runtime_or_tool(const std::string &appid, const std::string &name) {
     return false;
 }
 
-std::vector<fs::path> discover_steam_roots() {
-    std::string h = home_dir();
-    std::vector<fs::path> candidates = {
-        fs::path(h) / ".local/share/Steam",
-        fs::path(h) / ".steam/steam",
-        fs::path(h) / ".var/app/com.valvesoftware.Steam/.local/share/Steam"
-    };
-    std::vector<fs::path> valid;
-    std::set<std::string> seen;
-    for (const auto &p : candidates) {
-        std::error_code ec;
-        if (fs::exists(p / "steamapps", ec)) {
-            fs::path canon = fs::weakly_canonical(p, ec);
-            std::string key = canon.empty() ? p.string() : canon.string();
-            if (seen.insert(key).second) {
-                valid.push_back(p);
-            }
-        }
-    }
-    return valid;
-}
-
-std::vector<fs::path> discover_library_folders(const std::vector<fs::path> &roots) {
-    std::vector<fs::path> libs;
-    std::set<std::string> seen;
-
-    auto add_lib = [&](const fs::path &p) {
-        std::error_code ec;
-        if (!fs::exists(p / "steamapps", ec)) return;
-        fs::path canon = fs::weakly_canonical(p, ec);
-        std::string key = canon.empty() ? p.string() : canon.string();
-        if (seen.insert(key).second) {
-            libs.push_back(p);
-        }
-    };
-
-    for (const auto &root : roots) {
-        add_lib(root);
-        fs::path vdf = root / "steamapps/libraryfolders.vdf";
-        std::ifstream ifs(vdf);
-        if (!ifs.is_open()) continue;
-        std::string line;
-        while (std::getline(ifs, line)) {
-            std::string k, v;
-            if (parse_vdf_kv_line(line, k, v) && k == "path" && !v.empty()) {
-                add_lib(fs::path(v));
-            }
-        }
-    }
-    return libs;
-}
 
 std::string find_local_cover_path(const std::vector<fs::path> &roots, const std::string &appid) {
     for (const auto &root : roots) {

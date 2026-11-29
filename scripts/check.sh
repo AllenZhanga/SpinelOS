@@ -41,6 +41,7 @@ for f in \
   "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-install" \
   "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-update" \
   "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-wine" \
+  "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-proton" \
   "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-pkg" \
   "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-lock" \
   "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-screenshot"; do

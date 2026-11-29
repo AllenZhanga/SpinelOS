@@ -1,4 +1,5 @@
 #include "test_harness.hpp"
+#include "steam_runtime.hpp"
 #include "proxy_routes.hpp"
 
 #include <atomic>
@@ -186,6 +187,113 @@ void test_wine_launch() {
     fs::remove(proxy_config);
     if (had_path) setenv("PATH", original_path.c_str(), 1);
     else unsetenv("PATH");
+}
+
+void test_shared_proton_discovery() {
+    const fs::path base = fs::path(home_dir()) / "proton-discovery";
+    const fs::path steam = base / ".local/share/Steam";
+    const fs::path library = base / "外置盘 Game Library";
+    const fs::path common = library / "steamapps/common";
+    auto executable = [](const fs::path &path) {
+        EXPECT(write_text_file(path.string(), "#!/bin/sh\nexit 0\n"));
+        fs::permissions(path, fs::perms::owner_exec, fs::perm_options::add);
+    };
+    EXPECT(write_text_file((steam / "steamapps/libraryfolders.vdf").string(),
+        "\"libraryfolders\"\n{\n\"1\"\n{\n\"path\" \"" + library.string() + "\"\n}\n}\n"));
+    EXPECT(write_text_file((library / "steamapps/appmanifest_4183110.acf").string(),
+        "\"AppState\"\n{\n\"installdir\" \"SteamLinuxRuntime_4\"\n}\n"));
+    const fs::path runtime = common / "SteamLinuxRuntime_4/_v2-entry-point";
+    executable(runtime);
+    const fs::path official = common / "Proton - Experimental";
+    executable(official / "proton");
+    EXPECT(write_text_file((official / "toolmanifest.vdf").string(),
+        "\"manifest\"\n{\n\"require_tool_appid\" \"4183110\"\n}\n"));
+    auto config = [&](const std::string &name) {
+        EXPECT(write_text_file((steam / "config/config.vdf").string(),
+            "\"CompatToolMapping\"\n{\n\"123\"\n{\n\"name\" \"other\"\n}\n\"0\"\n{\n\"name\" \"" + name + "\"\n}\n}\n"));
+    };
+    config("proton_experimental");
+    auto found = spinel::steam::find_proton_runtime(base.string());
+    EXPECT(found && found->proton == official / "proton" && found->runtime_entry == runtime);
+    const fs::path shared = base / "shared-runner";
+    executable(shared / "proton");
+    EXPECT(write_text_file((shared / "toolmanifest.vdf").string(),
+        "\"require_tool_appid\" \"4183110\"\n"));
+    const fs::path registered = steam / "compatibilitytools.d/renamed-tool-directory";
+    EXPECT(write_text_file((shared / "compatibilitytool.vdf").string(),
+        "\"compatibilitytools\" { \"compat_tools\" { \"test-dwproton\" { \"install_path\" \".\" } } }\n"));
+    fs::create_directories(registered.parent_path());
+    fs::create_directory_symlink(shared, registered);
+    config("test-dwproton");
+    found = spinel::steam::find_proton_runtime(base.string());
+    EXPECT(found && fs::canonical(found->proton) == shared / "proton");
+    // A disconnected library must not leave an apparently usable runtime.
+    fs::rename(library, base / "unmounted");
+    EXPECT(!spinel::steam::find_proton_runtime(base.string()));
+    fs::rename(base / "unmounted", library);
+    EXPECT(write_text_file((library / "steamapps/appmanifest_4183110.acf").string(),
+        "\"installdir\" \"../../outside\"\n"));
+    EXPECT(!spinel::steam::find_proton_runtime(base.string()));
+    fs::remove_all(base);
+}
+
+void test_shared_proton_launch() {
+    const fs::path steam = fs::path(home_dir()) / ".local/share/Steam";
+    const fs::path proton = steam / "steamapps/common/Proton - Experimental";
+    const fs::path runtime = steam / "steamapps/common/SteamLinuxRuntime_4/_v2-entry-point";
+    const fs::path wine = fs::path(home_dir()) / "wine-test/bin/wine";
+    auto executable = [](const fs::path &path, const std::string &text) {
+        EXPECT(write_text_file(path.string(), text));
+        fs::permissions(path, fs::perms::owner_exec, fs::perm_options::add);
+    };
+    executable(runtime, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$SPINEL_PROTON_DATA/runtime.args\"\nshift 2\nexec \"$@\"\n");
+    executable(proton / "proton", "#!/bin/sh\ntest \"$1\" = run || exit 1\nshift\nexec \"$SPINEL_TEST_MOCK_WINE\" \"$@\"\n");
+    EXPECT(write_text_file((proton / "toolmanifest.vdf").string(), "\"require_tool_appid\" \"4183110\"\n"));
+    EXPECT(write_text_file((steam / "steamapps/appmanifest_4183110.acf").string(), "\"installdir\" \"SteamLinuxRuntime_4\"\n"));
+    EXPECT(write_text_file((spinel_wine_prefix() / "user.reg").string(), "legacy registry\n"));
+    const char *old_path = std::getenv("PATH");
+    const bool had_path = old_path != nullptr;
+    std::string saved_path = old_path ? old_path : "";
+    setenv("PATH", SPINEL_TEST_WINE_HELPER_DIR ":/usr/bin", 1);
+    setenv("SPINEL_TEST_MOCK_WINE", wine.c_str(), 1);
+    g_autoptr(GError) error = nullptr;
+    g_autoptr(GSubprocess) child = launch_windows_executable(fs::path(home_dir()) / "wine-test/应用 1 & setup.ExE", &error);
+    EXPECT(child != nullptr);
+    if (child) EXPECT(g_subprocess_wait_check(child, nullptr, nullptr));
+    const fs::path data = fs::path(g_get_user_data_dir()) / "spinelos/windows-proton";
+    EXPECT(fs::is_symlink(data / "pfx"));
+    EXPECT(fs::equivalent(data / "pfx", spinel_wine_prefix()));
+    EXPECT(read_first_line((data / "before-proton/user.reg").string()) == "legacy registry");
+    EXPECT(read_first_line((data / "runtime.args").string()) == "--verb=run");
+    EXPECT(fs::is_regular_file(proton / "proton"));
+    // A later launch must preserve the registry snapshot from before migration.
+    EXPECT(write_text_file((spinel_wine_prefix() / "user.reg").string(), "updated registry\n"));
+    g_autoptr(GSubprocess) again = launch_windows_executable(fs::path(home_dir()) / "wine-test/应用 1 & setup.ExE", nullptr);
+    EXPECT(again && g_subprocess_wait_check(again, nullptr, nullptr));
+    EXPECT(read_first_line((data / "before-proton/user.reg").string()) == "legacy registry");
+
+    // Reproduce an active Wine server belonging to a different runtime. The
+    // adapter must refuse the switch without terminating that application.
+    const fs::path server = wine.parent_path() / "wineserver";
+    fs::copy_file("/usr/bin/sleep", server);
+    g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_NONE);
+    g_subprocess_launcher_setenv(launcher, "WINEPREFIX", spinel_wine_prefix().c_str(), TRUE);
+    const char *server_args[] = {server.c_str(), "30", nullptr};
+    g_autoptr(GSubprocess) active = g_subprocess_launcher_spawnv(launcher, server_args, nullptr);
+    EXPECT(active != nullptr);
+    if (active) {
+        g_autoptr(GSubprocess) blocked = launch_windows_executable(fs::path(home_dir()) / "wine-test/应用 1 & setup.ExE", nullptr);
+        EXPECT(blocked && !g_subprocess_wait_check(blocked, nullptr, nullptr));
+        EXPECT(kill(std::atoi(g_subprocess_get_identifier(active)), 0) == 0);
+        g_subprocess_force_exit(active);
+        EXPECT(g_subprocess_wait(active, nullptr, nullptr));
+    }
+    fs::remove(server);
+    if (had_path) setenv("PATH", saved_path.c_str(), 1); else unsetenv("PATH");
+    unsetenv("SPINEL_TEST_MOCK_WINE");
+    fs::remove_all(steam);
+    fs::remove_all(data);
+    fs::remove(spinel_wine_prefix() / "user.reg");
 }
 
 void test_wine_proxy_fields() {
@@ -935,6 +1043,8 @@ void run_core_tests() {
     test_common_utils();
     test_wine_launch();
     test_wine_proxy_fields();
+    test_shared_proton_discovery();
+    test_shared_proton_launch();
     test_proxy_routes();
     test_input_defaults();
     test_file_associations();

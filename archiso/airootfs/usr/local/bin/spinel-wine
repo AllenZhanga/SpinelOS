@@ -80,6 +80,11 @@ if [[ ! -f "$marker" ]] && ! configure_fonts; then
   printf '%s\n' '无法为 SpinelOS Wine 环境设置中文字体。' >&2
 fi
 
+# Proton supplies its own matching DXVK/vkd3d libraries and driver setup.
+if [[ "${SPINEL_COMPAT_BACKEND:-}" == proton ]]; then
+  exec "$wine" "$@"
+fi
+
 # ---- GPU 加速：DXVK (D3D9/10/11) + vkd3d-proton (D3D12) ----
 gpu_dir="${XDG_DATA_HOME:-$HOME/.local/share}/spinelos/gpu"
 

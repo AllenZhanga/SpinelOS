@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Wine
-Name[zh_CN]=Wine（Windows 程序）
+Name=Run Windows Program
+Name[zh_CN]=运行 Windows 程序
 Exec=spinel-files --run-wine %f
 Icon=org.spinelos.WindowsApps
 Terminal=false

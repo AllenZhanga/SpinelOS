@@ -1,4 +1,5 @@
 #include "wine_launcher.hpp"
+#include "steam_runtime.hpp"
 #include "common.hpp"
 #include "temp_memory.hpp"
 
@@ -16,9 +17,10 @@ namespace {
 
 GSubprocess *spawn_wine(const std::vector<std::string> &args, const fs::path &working_dir,
                        bool quiet, GError **error) {
-    g_autofree char *runner = g_find_program_in_path("wine");
+    const auto proton = spinel::steam::find_proton_runtime(home_dir());
+    g_autofree char *runner = g_find_program_in_path(proton ? "spinel-proton" : "wine");
     if (!runner) {
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "请先在应用商店安装 Wine。");
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "请先安装 Steam，并下载 Proton 及对应的 Steam Linux Runtime。");
         return nullptr;
     }
     g_autofree char *spinel_wine = g_find_program_in_path("spinel-wine");
@@ -49,6 +51,16 @@ GSubprocess *spawn_wine(const std::vector<std::string> &args, const fs::path &wo
     }
     if (!working_dir.empty()) g_subprocess_launcher_set_cwd(launcher, working_dir.c_str());
     g_subprocess_launcher_setenv(launcher, "WINEPREFIX", prefix.c_str(), TRUE);
+    if (proton) {
+        g_subprocess_launcher_setenv(launcher, "SPINEL_COMPAT_BACKEND", "proton", TRUE);
+        g_subprocess_launcher_setenv(launcher, "SPINEL_PROTON_EXEC", proton->proton.c_str(), TRUE);
+        g_subprocess_launcher_setenv(launcher, "SPINEL_PROTON_RUNTIME", proton->runtime_entry.c_str(), TRUE);
+        g_subprocess_launcher_setenv(launcher, "SPINEL_PROTON_STEAM_ROOT", proton->steam_root.c_str(), TRUE);
+        const fs::path data = fs::path(g_get_user_data_dir()) / "spinelos/windows-proton";
+        g_subprocess_launcher_setenv(launcher, "SPINEL_PROTON_DATA", data.c_str(), TRUE);
+    } else {
+        g_subprocess_launcher_unsetenv(launcher, "SPINEL_COMPAT_BACKEND");
+    }
 
     // Refresh at each entry point, including applications launched by an older
     // file-manager process whose inherited environment may no longer be current.
@@ -239,6 +251,7 @@ void sync_wine_proxy_settings() {
 }
 
 bool wine_is_available() {
+    if (spinel::steam::find_proton_runtime(home_dir()) && has_executable("spinel-proton")) return true;
     g_autofree char *runner = g_find_program_in_path("wine");
     return runner != nullptr;
 }

@@ -2,6 +2,7 @@
 #include "files_theme.hpp"
 #include "spinel_dialog.hpp"
 #include "wine_launcher.hpp"
+#include "common.hpp"
 
 #include <algorithm>
 #include <memory>
@@ -69,7 +70,7 @@ void watch_launch(GtkWindow *window, GSubprocess *process, const GError *error) 
         g_autoptr(GError) error = nullptr;
         if (g_subprocess_wait_check_finish(G_SUBPROCESS(source), result, &error)) return;
         g_autoptr(GtkWindow) window = GTK_WINDOW(g_weak_ref_get(&action->window));
-        if (window) show_error(window, "Wine 启动程序失败", error);
+        if (window) show_error(window, "Windows 程序启动失败", error);
     }, new PendingAction(window));
 }
 
@@ -90,8 +91,8 @@ void choose_executable(GtkWindow *window) {
         g_autofree char *path = g_file_get_path(file);
         if (!path) {
             g_autoptr(GError) error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
-                                                        "请先将此文件复制到本地，再用 Wine 打开。");
-            show_error(window, "无法用 Wine 启动", error);
+                                                        "请先将此文件复制到本地，再打开。");
+            show_error(window, "无法启动 Windows 程序", error);
             return;
         }
         g_autoptr(GError) error = nullptr;
@@ -135,7 +136,7 @@ void confirm_uninstall(const AppRow &row) {
     spinel_show_confirm(
         row.state->window,
         "卸载 " + row.app.name + "？",
-        "Wine 将运行此应用自己的卸载程序。",
+        "将运行此应用自己的卸载程序。",
         "卸载",
         SpinelDialogTone::Danger,
         [action](bool confirmed) {
@@ -159,7 +160,7 @@ void confirm_uninstall(const AppRow &row) {
                     g_autoptr(GtkWindow) window = GTK_WINDOW(g_weak_ref_get(&act->window));
                     if (!window) return;
                     auto &state = *static_cast<WindowState *>(g_object_get_data(G_OBJECT(window), state_key));
-                    if (!success) show_error(window, "Wine 卸载程序执行失败", error);
+                    if (!success) show_error(window, "Windows 应用卸载失败", error);
                     set_busy(state, false, success ? "请按 Windows 卸载程序的提示操作。" : "卸载程序执行失败。");
                     if (state.refresh_requested) schedule_refresh(state);
                 }, new PendingAction(window, action->app));
@@ -200,7 +201,7 @@ void populate_rows(WindowState &state, const std::vector<WineInstalledApp> &apps
 
         GtkWidget *launch = gtk_button_new_with_label(shortcut ? "启动" : "选择 .exe…");
         gtk_widget_add_css_class(launch, "sf-tool-btn");
-        if (!shortcut) gtk_widget_set_tooltip_text(launch, "此应用没有匹配的 Wine 快捷方式");
+        if (!shortcut) gtk_widget_set_tooltip_text(launch, "此应用没有匹配的 Windows 快捷方式");
         g_signal_connect(launch, "clicked", G_CALLBACK(+[](GtkButton *, gpointer p) {
             const auto &row = *static_cast<AppRow *>(p);
             GtkWindow *window = row.state->window;
@@ -217,7 +218,7 @@ void populate_rows(WindowState &state, const std::vector<WineInstalledApp> &apps
         GtkWidget *remove = gtk_button_new_with_label("卸载");
         gtk_widget_add_css_class(remove, "sf-tool-danger");
         gtk_widget_set_sensitive(remove, unique_key);
-        if (!unique_key) gtk_widget_set_tooltip_text(remove, "请在 Wine 卸载面板里选择这条卸载记录");
+        if (!unique_key) gtk_widget_set_tooltip_text(remove, "请在 Windows 应用卸载面板里选择这条记录");
         g_signal_connect(remove, "clicked", G_CALLBACK(+[](GtkButton *, gpointer p) {
             confirm_uninstall(*static_cast<AppRow *>(p));
         }), data);
@@ -236,14 +237,14 @@ void refresh_apps(WindowState &state) {
     if (!wine_available) {
         gtk_list_box_remove_all(state.list);
         gtk_widget_set_visible(GTK_WIDGET(state.list), FALSE);
-        set_busy(state, false, "安装 Wine 后即可运行和管理 Windows 应用。");
+        set_busy(state, false, "安装 Steam 和 Proton 后即可运行和管理 Windows 应用。");
         return;
     }
     std::error_code ec;
     if (!fs::is_regular_file(spinel_wine_prefix() / "system.reg", ec)) {
         gtk_list_box_remove_all(state.list);
         gtk_widget_set_visible(GTK_WIDGET(state.list), FALSE);
-        set_busy(state, false, "还没有安装 Windows 应用。可以在文件管理器里右键安装包，选择「用 Wine 运行」。");
+        set_busy(state, false, "还没有安装 Windows 应用。可以在文件管理器里右键安装包，选择「运行 Windows 程序」。");
         return;
     }
     watch_registry(state);
@@ -258,13 +259,13 @@ void refresh_apps(WindowState &state) {
             if (!window) return;
             auto &state = *static_cast<WindowState *>(g_object_get_data(G_OBJECT(window), state_key));
             if (!apps) {
-                set_busy(state, false, error ? error->message : "Wine 无法读取已安装应用。");
+                set_busy(state, false, error ? error->message : "无法读取已安装的 Windows 应用。");
                 if (state.refresh_requested) schedule_refresh(state);
                 return;
             }
             populate_rows(state, *apps);
             const std::string message = apps->empty() ?
-                "还没有安装 Windows 应用。可以在文件管理器里右键安装包，选择「用 Wine 运行」。" :
+                "还没有安装 Windows 应用。可以在文件管理器里右键安装包，选择「运行 Windows 程序」。" :
                 std::to_string(apps->size()) + " 个已安装应用";
             set_busy(state, false, message.c_str());
             if (state.refresh_requested) schedule_refresh(state);
@@ -301,7 +302,9 @@ bool open_wine_store(GtkWindow *parent, GError **error) {
                                                      G_SUBPROCESS_FLAGS_STDERR_SILENCE);
     g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(flags);
     if (token) g_subprocess_launcher_setenv(launcher, "DESKTOP_STARTUP_ID", token, TRUE);
-    g_autoptr(GSubprocess) store = g_subprocess_launcher_spawn(launcher, error, "spinel-webui", "store:open:wine", nullptr);
+    g_autoptr(GSubprocess) store = g_subprocess_launcher_spawn(launcher, error,
+        has_executable("steam") ? "steam" : "spinel-webui",
+        has_executable("steam") ? "steam://install/1493710" : "store:open:steam", nullptr);
     if (!store && context && token) g_app_launch_context_launch_failed(G_APP_LAUNCH_CONTEXT(context), token);
     return store != nullptr;
 }
@@ -328,7 +331,7 @@ void show_windows_apps_window(GtkApplication *app) {
     gtk_widget_add_css_class(GTK_WIDGET(status), "sf-muted");
     gtk_widget_set_hexpand(GTK_WIDGET(status), TRUE);
     gtk_box_append(GTK_BOX(header), GTK_WIDGET(status));
-    GtkWidget *install = gtk_button_new_with_label("安装 Wine");
+    GtkWidget *install = gtk_button_new_with_label("安装 Windows 兼容环境");
     gtk_widget_add_css_class(install, "sf-tool-btn");
     gtk_widget_set_valign(install, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(header), install);

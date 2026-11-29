@@ -742,15 +742,15 @@ bool run_with_wine(FilesWin *fw, const fs::path &path) {
     g_autoptr(GSubprocess) process = launch_windows_executable(path, &error);
     if (!process) {
         if (open_store_for_missing_wine(fw->win, error)) {
-            gtk_label_set_text(GTK_LABEL(fw->status_label), "请在应用商店安装 Wine，安装完成后重新打开此文件。");
+            gtk_label_set_text(GTK_LABEL(fw->status_label), "请完成 Steam / Proton 安装，再重新打开此文件。");
             return true;
         }
-        show_error_alert(fw, "无法用 Wine 启动", error->message);
+        show_error_alert(fw, "无法启动 Windows 程序", error->message);
         return false;
     }
 
     g_autofree char *name = g_filename_display_basename(path.c_str());
-    const std::string status = "已交给 Wine 启动 " + std::string(name) + "。首次运行会初始化虚拟 C 盘。";
+    const std::string status = "正在启动 Windows 程序 " + std::string(name) + "。首次运行会初始化虚拟 C 盘。";
     gtk_label_set_text(GTK_LABEL(fw->status_label), status.c_str());
 
     struct WineExit {
@@ -783,7 +783,7 @@ int run_external_wine(const fs::path &path) {
     const bool program_exited = process && g_subprocess_get_if_exited(process);
     const int status = program_exited ? g_subprocess_get_exit_status(process) : 1;
     g_autofree char *name = g_filename_display_basename(path.c_str());
-    const std::string title = program_exited ? "Windows 程序已退出" : "无法用 Wine 启动";
+    const std::string title = program_exited ? "Windows 程序已退出" : "无法启动 Windows 程序";
     const std::string detail = std::string(name) + "\n" +
         (program_exited ? "退出代码 " + std::to_string(status) : std::string(error->message)) +
         "\n日志位于 " + spinel_state_dir() + "/apps.log";
@@ -809,7 +809,7 @@ bool launch_file_app(FilesWin *fw, GAppInfo *app, GFile *file) {
     if (is_wine_open_app(app)) {
         g_autofree char *path = g_file_get_path(file);
         if (!path) {
-            show_error_alert(fw, "无法用 Wine 启动", "请先将此文件复制到本地，再用 Wine 打开。");
+            show_error_alert(fw, "无法启动 Windows 程序", "请先将此文件复制到本地，再打开。");
             return false;
         }
         return run_with_wine(fw, path);
@@ -1750,7 +1750,7 @@ void show_context_menu(FilesWin *fw, GtkWidget *anchor, double x, double y, cons
         LinuxPackageKind pkg_kind = detect_linux_package_kind(item_path);
         bool is_exec_file = !is_dir && !is_windows_exe && (::access(item_path.c_str(), X_OK) == 0);
         if (is_windows_exe) {
-            add_btn("用 Wine 运行", false, [fw, item_path]() { run_with_wine(fw, item_path); });
+            add_btn("运行 Windows 程序", false, [fw, item_path]() { run_with_wine(fw, item_path); });
         } else if (pkg_kind != LinuxPackageKind::None) {
             const char *lbl = (pkg_kind == LinuxPackageKind::Deb) ? "安装到兼容容器 (.deb)" : "安装到兼容容器 (.rpm)";
             add_btn(lbl, false, [fw, item_path]() { show_linux_pkg_install_window(fw->app, item_path); });

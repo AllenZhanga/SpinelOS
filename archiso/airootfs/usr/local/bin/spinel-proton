@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+prefix="${WINEPREFIX:?缺少 Windows 应用环境路径}"
+proton="${SPINEL_PROTON_EXEC:?缺少共享 Proton 路径}"
+runtime="${SPINEL_PROTON_RUNTIME:?缺少 Steam Linux Runtime 路径}"
+steam_root="${SPINEL_PROTON_STEAM_ROOT:?缺少 Steam 路径}"
+data="${SPINEL_PROTON_DATA:?缺少 Proton 数据路径}"
+runner_dir="$(readlink -f -- "$(dirname -- "$proton")")"
+
+# Wine servers from different builds cannot share a prefix. Never terminate an
+# existing application to migrate it; let the user close it and retry instead.
+check_active_server() {
+    local pid item server_prefix executable
+    while IFS= read -r pid; do
+        [[ -r "/proc/$pid/environ" ]] || continue
+        server_prefix="${HOME}/.wine"
+        while IFS= read -r -d '' item; do
+            [[ "$item" != WINEPREFIX=* ]] || server_prefix="${item#WINEPREFIX=}"
+        done < "/proc/$pid/environ"
+        [[ "$(readlink -m -- "$server_prefix")" == "$(readlink -m -- "$prefix")" ]] || continue
+        executable="$(readlink -f -- "/proc/$pid/exe")" || continue
+        if [[ "$executable" != "$runner_dir/"* ]]; then
+            printf '%s\n' '请先关闭正在运行的 Windows 应用，再切换共享 Proton。' >&2
+            return 1
+        fi
+    done < <(pgrep -u "$UID" -x 'wineserver|wineserver64' || true)
+}
+
+# The application data stays in the existing C: drive. Only the compatibility
+# metadata is new, and Proton's DLLs remain in Steam's shared installation.
+(
+    flock -x 7
+    check_active_server
+    mkdir -p -- "$prefix" "$data"
+    if [[ -e "$data/pfx" || -L "$data/pfx" ]]; then
+        [[ "$(readlink -f -- "$data/pfx")" == "$(readlink -f -- "$prefix")" ]] || {
+            printf '%s\n' 'Proton 环境路径与 Windows 应用环境不一致。' >&2
+            exit 1
+        }
+    else
+        ln -s -- "$prefix" "$data/pfx"
+    fi
+    if [[ -f "$prefix/user.reg" && ! -d "$data/before-proton" ]]; then
+        umask 077
+        backup="$(mktemp -d "$data/.before-proton.XXXXXX")"
+        trap 'rm -rf -- "$backup"' EXIT
+        for registry in user.reg userdef.reg system.reg; do
+            [[ ! -f "$prefix/$registry" ]] || cp -p -- "$prefix/$registry" "$backup/$registry"
+        done
+        mv -- "$backup" "$data/before-proton"
+        trap - EXIT
+    fi
+) 7>"$prefix.spinel-runtime.lock"
+
+export STEAM_COMPAT_DATA_PATH="$data"
+export STEAM_COMPAT_CLIENT_INSTALL_PATH="$steam_root"
+export STEAM_COMPAT_SHADER_PATH="$data/shadercache"
+export SteamAppId=0 SteamGameId=0
+export PROTON_FSR4_UPGRADE=0
+unset UMU_ID UMU_USE_STEAM PROTONPATH
+exec "$runtime" --verb=run -- "$proton" run "$@"

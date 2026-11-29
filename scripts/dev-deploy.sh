@@ -85,6 +85,7 @@ if [ "$MODE" != "ui" ]; then
   sudo systemctl enable spinel-proxy-route.service
   sudo systemctl restart spinel-proxy-route.service
   sudo install -Dm755 /tmp/spinel-dev/spinel-wine /usr/local/bin/spinel-wine
+  sudo install -Dm755 /tmp/spinel-dev/spinel-proton /usr/local/bin/spinel-proton
   if [ -f /tmp/spinel-dev/spinel-pkg ]; then
     sudo install -Dm755 /tmp/spinel-dev/spinel-pkg /usr/local/bin/spinel-pkg
   fi
