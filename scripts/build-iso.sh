@@ -6,7 +6,10 @@ cd "${ROOT_DIR}"
 BUILD_SOURCE_VERSION="$(bash "${ROOT_DIR}/scripts/source-version.sh" "${ROOT_DIR}")"
 
 echo "==> Building Arch Linux ISO builder image..."
-docker build --platform linux/amd64 -t spinelos-builder -f docker/Dockerfile.builder .
+# The builder installs tools only; project files are bind-mounted by docker run.
+# A plain Dockerfile on stdin creates an empty filesystem context, so cached
+# packages, ISO files and VM disks never get tarred/sent to the daemon.
+docker build --platform linux/amd64 -t spinelos-builder - < docker/Dockerfile.builder
 
 mkdir -p "${ROOT_DIR}/.cache/pacman"
 

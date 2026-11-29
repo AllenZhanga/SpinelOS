@@ -375,6 +375,9 @@ add_subdirectory(../input-method "${CMAKE_CURRENT_BINARY_DIR}/input-method")
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
+    add_test(NAME spinel_iso_builder_context COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_iso_builder_context.py"
+        --repo "${CMAKE_CURRENT_SOURCE_DIR}/..")
     add_test(NAME spinel_installer_account COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_installer_account.py"
         --installer "${CMAKE_CURRENT_SOURCE_DIR}/../archiso/airootfs/usr/local/bin/spinel-install")

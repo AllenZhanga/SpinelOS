@@ -1,0 +1,5 @@
+# The tools-only builder has no COPY/ADD. Also bound the context for developers
+# who invoke docker build -f docker/Dockerfile.builder . directly.
+**
+!docker/
+!docker/Dockerfile.builder
