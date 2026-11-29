@@ -292,9 +292,10 @@ void Seat::flush_packets() {
     frame->serial = serial;
     owner.trace(*this, "frame_send", static_cast<std::uint32_t>(frame->text.size()));
     if (!frame->text.empty()) zwp_input_method_v2_commit_string(method, frame->text.c_str());
-    // An empty preedit can delete a selection. A freshly attached worker must
-    // preserve selected application text rather than treating it as its own.
-    if (!frame->preedit.empty() || !frame->text.empty() || surrounding_cursor == surrounding_anchor) {
+    // End composition with done and no preedit event. GTK treats an explicit
+    // empty string as an active preedit, which makes VTE hide its normal cursor.
+    // A recovery frame still needs to invalidate Chromium's cached preedit.
+    if (!frame->preedit.empty() || (frame->recover_preedit && surrounding_cursor == surrounding_anchor)) {
         // On worker recovery Chromium may have reset its protocol cache while
         // keeping old DOM preedit. Hidden cursor distinguishes cancellation
         // from its cached (empty, 0, 0) state. Normal activation stays unchanged.
@@ -320,6 +321,10 @@ void Seat::flush_packets() {
             if (!self.frame->text.empty()) {
                 self.await_application(StateWait::Commit);
             }
+            // Recovery's explicit empty preedit clears Chromium's stale DOM
+            // composition. Follow it with a normal idle frame so GTK also ends
+            // preedit and restores the terminal cursor without another keypress.
+            if (self.frame->recover_preedit && self.frame->preedit.empty()) self.dirty = true;
             self.frame.reset();
         }
         if (self.frame || self.dirty || !self.outgoing.empty()) self.schedule_flush();

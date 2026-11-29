@@ -46,6 +46,7 @@ struct Application {
     void *pixels = MAP_FAILED;
     bool text_focus = false, keyboard_focus = false, configured = false, surrounding_dirty = false;
     bool edit_raw = false, hold_reports = false, reject_commits = false;
+    bool preedit_active = false, pending_preedit_active = false;
     std::size_t commit_batches = 0;
     std::uint32_t purpose = 0, hints = 0, serial = 0;
     std::string preedit, pending_preedit, pending_commit, committed;
@@ -139,12 +140,18 @@ struct Application {
         static const zwp_text_input_v3_listener input_listener = {
             .enter = +[](void *data, zwp_text_input_v3 *, wl_surface *) { auto &self=*static_cast<Application *>(data); self.text_focus=true; self.configure_input(); },
             .leave = +[](void *data, zwp_text_input_v3 *, wl_surface *) { auto &self=*static_cast<Application *>(data); self.text_focus=false; self.preedit.clear(); },
-            .preedit_string = +[](void *data, zwp_text_input_v3 *, const char *text, std::int32_t, std::int32_t) { static_cast<Application *>(data)->pending_preedit=text ? text : ""; },
+            .preedit_string = +[](void *data, zwp_text_input_v3 *, const char *text, std::int32_t, std::int32_t) {
+                auto &self = *static_cast<Application *>(data);
+                self.pending_preedit = text ? text : "";
+                self.pending_preedit_active = text != nullptr;
+            },
             .commit_string = +[](void *data, zwp_text_input_v3 *, const char *text) { static_cast<Application *>(data)->pending_commit += text ? text : ""; },
             .delete_surrounding_text = +[](void *, zwp_text_input_v3 *, std::uint32_t, std::uint32_t) {},
             .done = +[](void *data, zwp_text_input_v3 *, std::uint32_t serial) {
                 auto &self=*static_cast<Application *>(data);
                 self.preedit=std::move(self.pending_preedit); self.pending_preedit.clear();
+                self.preedit_active = self.pending_preedit_active;
+                self.pending_preedit_active = false;
                 self.surrounding_dirty |= !self.pending_commit.empty();
                 if (!self.pending_commit.empty()) ++self.commit_batches;
                 if (!self.reject_commits) self.committed += self.pending_commit;
@@ -261,6 +268,7 @@ int main(int argc,char **argv) {
         Application app;app.initialize();
         until(app,injector,[&] { return app.configured&&app.text_focus&&app.keyboard_focus; },"test field did not get focus");
         pump(app,injector,100);
+        require(!app.preedit_active, "idle activation left GTK in preedit and hid the terminal cursor");
 
         Child conflicting;
         conflicting.start(argv[1],argv[2],personal,false,false);
@@ -281,6 +289,7 @@ int main(int argc,char **argv) {
         app.hold_reports = true;
         injector.tap(KEY_SPACE);
         until(app,injector,[&] { return app.committed=="输入法"&&app.preedit.empty(); },"Chinese candidate did not commit");
+        require(!app.preedit_active, "candidate commit left an explicit empty preedit active");
         require(app.raw_keys.empty(),"candidate selection leaked raw keys");
         std::cout<<"PASS fast shurufa and Chinese commit\n";
 
@@ -450,6 +459,7 @@ int main(int argc,char **argv) {
         until(app,injector,[&] { return app.preedit=="shurufa"; },"composition failed before Escape");
         injector.tap(KEY_ESC);
         until(app,injector,[&] { return app.preedit.empty(); },"Escape did not clear composition");
+        require(!app.preedit_active, "Escape left an explicit empty preedit active");
         pump(app,injector,50);require(app.committed.empty(),"Escape committed text");
 
         injector.toggle();pump(app,injector,40);app.raw_keys.clear();injector.type("abc");
