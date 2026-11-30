@@ -22,6 +22,10 @@ target_link_libraries(spinel-default-apps-probe PRIVATE PkgConfig::GIO_UNIX)
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
+    add_test(NAME spinel_package_uninstall COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_package_uninstall.py" --helper
+        "${CMAKE_CURRENT_SOURCE_DIR}/../archiso/airootfs/usr/local/bin/spinel-pkg")
+    set_tests_properties(spinel_package_uninstall PROPERTIES TIMEOUT 15)
     add_test(NAME spinel_login_policy COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_login_policy.py" --repo "${CMAKE_CURRENT_SOURCE_DIR}/..")
     set_tests_properties(spinel_login_policy PROPERTIES TIMEOUT 15)
@@ -73,6 +77,7 @@ add_executable(spinel-tests
     tests/spinel_tests.cpp
     tests/test_core.cpp
     tests/test_store.cpp
+    tests/test_app_management.cpp
     src/app_store.cpp
     tests/test_steam_compat.cpp
     tests/test_background_services.cpp

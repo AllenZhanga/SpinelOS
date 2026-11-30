@@ -1,3 +1,4 @@
+#include "app_management.hpp"
 #include "app_store.hpp"
 #include "common.hpp"
 #include "process_task.hpp"
@@ -741,6 +742,18 @@ void start_store_action(AppState *state, const std::string &action, const std::s
         else if (k == "password") password = v;
     }
 
+    std::string container_distro;
+    if (backend == "container") {
+        const auto managed = registered_container_apps(fs::path(g_get_user_data_dir()) / "spinelos/linux-pkgs");
+        const auto target = managed.find(app_id);
+        if (action != "remove" || target == managed.end()) {
+            emit_store_line(state, "[ERROR] 找不到可卸载的兼容应用登记，请刷新应用列表。");
+            emit_store_done(state, 1, app_id, action);
+            return;
+        }
+        container_distro = target->second.distro;
+        pkg = target->second.package; // Never trust package names supplied by the view.
+    }
     const StoreAppEntry *catalog_entry = find_catalog_entry(app_id);
     if (catalog_entry) {
         backend = catalog_entry->backend;
@@ -788,6 +801,8 @@ void start_store_action(AppState *state, const std::string &action, const std::s
                 emit_store_done(state, 1, app_id, action);
                 return;
             }
+        } else if (backend == "container") {
+            // Resolved and validated from the package registry above.
         } else {
             backend = "pacman";
             if (!is_valid_pacman_pkg(pkg)) {
@@ -801,7 +816,7 @@ void start_store_action(AppState *state, const std::string &action, const std::s
     auto session = store_session(state);
     auto operation = std::make_shared<StoreTask>(app_id, action); session->operation = operation;
     operation->start(g_application_get_default(), [action, app_id, backend, pkg, password,
-            is_sys_maint, is_svc_op, is_webapp_op, svc_unit, catalog_entry](StoreTask &job) {
+            is_sys_maint, is_svc_op, is_webapp_op, svc_unit, catalog_entry, container_distro](StoreTask &job) {
         auto *state = &job;
         if (job.cancelled()) { job.result(130, "cancel"); return; }
         int rc = 1;
@@ -824,7 +839,10 @@ void start_store_action(AppState *state, const std::string &action, const std::s
             return run_streaming_command(state, mcmd, pwd_in) == 0;
         };
 
-        if (is_webapp_op && catalog_entry) {
+        if (backend == "container") {
+            emit_store_line(state, "==> 正在卸载兼容应用，个人文件和账户配置将保留...");
+            rc = run_streaming_command(state, {"spinel-pkg", "uninstall", container_distro, pkg});
+        } else if (is_webapp_op && catalog_entry) {
             bool ok = (action == "webapp-pin") ? write_webapp_desktop_file(*catalog_entry)
                                                : remove_webapp_desktop_file(catalog_entry->id);
             emit_store_line(state, ok ? ("==> 已更新桌面快捷方式: " + std::string(catalog_entry->name))

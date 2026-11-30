@@ -553,7 +553,10 @@
     const logWrap = dom.wrap;
     const logBox = dom.box;
     const logTitle = dom.title;
-    if (logWrap) logWrap.classList.remove("hidden");
+    if (logWrap) {
+      logWrap.classList.remove("hidden");
+      logWrap.scrollIntoView?.({ block: "nearest" });
+    }
     if (logBox) logBox.textContent = "";
     const verbMap = {
       install: "正在下载安装",
@@ -584,6 +587,42 @@
       `password=${password}`
     ].join("\n"));
   }
+
+  const uninstallDialog = document.getElementById("app-uninstall-dialog");
+  const uninstallCancel = document.getElementById("app-uninstall-cancel");
+  const uninstallConfirm = document.getElementById("app-uninstall-confirm");
+  let uninstallApp = null, uninstallAnchor = null;
+  function closeUninstallDialog() {
+    uninstallDialog?.classList.add("hidden");
+    uninstallApp = null;
+    if (uninstallAnchor?.isConnected) uninstallAnchor.focus();
+    else document.getElementById("launchpad-heading")?.focus();
+    uninstallAnchor = null;
+  }
+  function requestInstalledAppUninstall(app) {
+    if (!app || state.storeState.busy || app.uninstall_backend !== "container" || !uninstallDialog) return;
+    uninstallApp = app;
+    uninstallAnchor = document.activeElement;
+    document.getElementById("app-uninstall-title").textContent = "卸载「" + app.name + "」？";
+    uninstallDialog.classList.remove("hidden");
+    uninstallCancel.focus();
+  }
+  uninstallCancel?.addEventListener("click", closeUninstallDialog);
+  uninstallConfirm?.addEventListener("click", () => {
+    const app = uninstallApp;
+    closeUninstallDialog();
+    if (app) requestStoreOp("remove", { id: app.id, name: app.name, backend: "container", pkg: "" });
+  });
+  uninstallDialog?.addEventListener("click", (event) => {
+    if (event.target === uninstallDialog) closeUninstallDialog();
+  });
+  uninstallDialog?.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") { event.preventDefault(); closeUninstallDialog(); }
+    if (event.key === "Tab") {
+      event.preventDefault();
+      (document.activeElement === uninstallCancel ? uninstallConfirm : uninstallCancel).focus();
+    }
+  });
 
   function requestStoreOp(action, op) {
     if (state.storeState.busy) return;
@@ -778,6 +817,7 @@
   UI.hooks.renderStoreApps = renderStoreApps;
   UI.hooks.setStoreCategory = (cat) => { storeCategory = cat || "all"; };
   UI.hooks.switchStoreSubview = switchStoreSubview;
+  UI.hooks.requestInstalledAppUninstall = requestInstalledAppUninstall;
   UI.hooks.requestStoreOp = requestStoreOp;
   UI.hooks.executeStoreOp = executeStoreOp;
 })();

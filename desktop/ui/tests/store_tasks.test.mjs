@@ -19,11 +19,21 @@ function view(mode = "store") {
   for (const id of ["upd-driver-chip", "upd-update-chip", "btn-sys-update"]) {
     elements.set(id, { textContent: "", style: {} });
   }
+  for (const id of ["app-uninstall-dialog", "app-uninstall-title", "app-uninstall-cancel", "app-uninstall-confirm"]) {
+    const classes = new Set(id === "app-uninstall-dialog" ? ["hidden"] : []);
+    const element = { textContent: "", events: {}, isConnected: true,
+      addEventListener(event, callback) { this.events[event] = callback; },
+      focus() { document.activeElement = this; },
+      classList: { add: name => classes.add(name), remove: name => classes.delete(name),
+        contains: name => classes.has(name), toggle: (name, enabled) => enabled ? classes.add(name) : classes.delete(name) }
+    };
+    elements.set(id, element);
+  }
   const state = { storeState: { apps: [], busy: false } };
   const document = { getElementById: id => elements.get(id), querySelectorAll: () => [], addEventListener() {} };
   const window = { SpinelUI: { mode, state, hooks: {}, sendCommand: command => commands.push(command) } };
   runInNewContext(source, { window, document });
-  return { window, elements, commands, state };
+  return { window, elements, commands, state, document };
 }
 const running = { busy: true, cancel_requested: false, protected_step: true, percent: 42, exit_code: 1,
   id: "nodejs", action: "install", log: "<img onerror=bad()>\nfixture output", label: "正在安装" };
@@ -90,4 +100,25 @@ test("application refresh does not render system metadata; settings retains accu
   assert.equal(elements.get("btn-sys-update").textContent, "一键更新软件包 (2)");
   window.__spinelStoreData({ busy: false }); // Application-only data must not clear settings metadata.
   assert.match(elements.get("upd-update-chip").textContent, /可更新 2 项/);
+});
+
+
+test("managed program removal requires confirmation and is distinct from hiding a shortcut", () => {
+  const { window, elements, commands, document } = view();
+  const app = { id: "spinel-ubuntu-fixture", name: "<img src=x>示例应用", uninstall_backend: "container" };
+  const dialog = elements.get("app-uninstall-dialog");
+  window.SpinelUI.hooks.requestInstalledAppUninstall(app);
+  assert.equal(dialog.classList.contains("hidden"), false);
+  assert.equal(elements.get("app-uninstall-title").textContent, "卸载「" + app.name + "」？");
+  assert.equal(commands.length, 0);
+  elements.get("app-uninstall-cancel").events.click();
+  assert.equal(commands.length, 0);
+  assert.equal(dialog.classList.contains("hidden"), true);
+  window.SpinelUI.hooks.requestInstalledAppUninstall(app);
+  elements.get("app-uninstall-confirm").events.click();
+  assert.equal(commands.length, 1);
+  assert.match(commands[0], /^store:remove/);
+  assert.match(commands[0], /backend=container/);
+  assert.match(commands[0], /id=spinel-ubuntu-fixture/);
+  assert.equal(dialog.classList.contains("hidden"), true);
 });
