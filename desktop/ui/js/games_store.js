@@ -304,6 +304,46 @@
     };
   }
 
+  function renderUpdateSummary(ss) {
+    const drvText = ss.driver_summary
+      ? `显卡: ${ss.driver_summary}${ss.kernel_summary ? ` · 内核 ${ss.kernel_summary}` : ""}`
+      : "";
+    ["upd-driver-chip"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el && drvText) el.textContent = drvText;
+    });
+
+    const rawUpd = ss.updates_total;
+    const totalUpd = (rawUpd === undefined || rawUpd === null) ? -1 : Number(rawUpd);
+    const gpuUpds = Array.isArray(ss.gpu_updates) ? ss.gpu_updates : [];
+    const sysUpdBtn = document.getElementById("btn-sys-update");
+    ["upd-update-chip"].forEach((id) => {
+      const updChip = document.getElementById(id);
+      if (!updChip) return;
+      if (totalUpd < 0) {
+        updChip.textContent = "未获取软件包更新状态";
+        updChip.style.background = "";
+        updChip.style.color = "";
+      } else if (totalUpd > 0) {
+        updChip.textContent = gpuUpds.length > 0
+          ? `可更新 ${totalUpd} 项（含显卡/内核 ${gpuUpds.length} 项）`
+          : `可更新 ${totalUpd} 项`;
+        updChip.style.background = "rgba(245, 158, 11, 0.18)";
+        updChip.style.color = "#f59e0b";
+      } else {
+        updChip.textContent = "本地索引无待更新软件包";
+        updChip.style.background = "";
+        updChip.style.color = "";
+      }
+    });
+    if (sysUpdBtn) {
+      sysUpdBtn.textContent = totalUpd > 0 ? `一键更新软件包 (${totalUpd})` : "一键更新软件包";
+    }
+    const rebootBtn = document.getElementById("btn-upd-reboot");
+    if (rebootBtn && ss.reboot_required) rebootBtn.classList.remove("hidden");
+
+  }
+
   function renderStoreApps() {
     const ss = state.storeState;
     const customBtn = document.getElementById("btn-store-custom");
@@ -327,42 +367,7 @@
     const offlineBtn = document.getElementById("btn-spinel-ota-offline");
     if (offlineBtn) offlineBtn.disabled = ss.busy;
 
-    const drvText = ss.driver_summary
-      ? `显卡: ${ss.driver_summary}${ss.kernel_summary ? ` · 内核 ${ss.kernel_summary}` : ""}`
-      : "";
-    ["store-driver-chip", "upd-driver-chip"].forEach((id) => {
-      const el = document.getElementById(id);
-      if (el && drvText) el.textContent = drvText;
-    });
-
-    const rawUpd = ss.updates_total;
-    const totalUpd = (rawUpd === undefined || rawUpd === null) ? -1 : Number(rawUpd);
-    const gpuUpds = Array.isArray(ss.gpu_updates) ? ss.gpu_updates : [];
-    const sysUpdBtn = document.getElementById("btn-sys-update");
-    ["store-update-chip", "upd-update-chip"].forEach((id) => {
-      const updChip = document.getElementById(id);
-      if (!updChip) return;
-      if (totalUpd < 0) {
-        updChip.textContent = "索引检查中...";
-        updChip.style.background = "";
-        updChip.style.color = "";
-      } else if (totalUpd > 0) {
-        updChip.textContent = gpuUpds.length > 0
-          ? `可更新 ${totalUpd} 项（含显卡/内核 ${gpuUpds.length} 项）`
-          : `可更新 ${totalUpd} 项`;
-        updChip.style.background = "rgba(245, 158, 11, 0.18)";
-        updChip.style.color = "#f59e0b";
-      } else {
-        updChip.textContent = "系统与驱动已是最新";
-        updChip.style.background = "";
-        updChip.style.color = "";
-      }
-    });
-    if (sysUpdBtn) {
-      sysUpdBtn.textContent = totalUpd > 0 ? `一键更新软件包 (${totalUpd})` : "一键更新软件包";
-    }
-    const rebootBtn = document.getElementById("btn-upd-reboot");
-    if (rebootBtn && ss.reboot_required) rebootBtn.classList.remove("hidden");
+    if (UI.mode === "settings") renderUpdateSummary(ss);
 
     const grid = document.getElementById("store-app-grid");
     if (!grid) return;

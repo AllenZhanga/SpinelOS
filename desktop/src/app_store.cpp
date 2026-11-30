@@ -579,25 +579,27 @@ const StoreAppEntry *find_catalog_entry(const std::string &id) {
 std::string build_store_catalog_js(bool busy,
                                    bool flatpak_ok,
                                    bool sudo_nopass,
-                                   const GpuDriverUpdateInfo &gi,
+                                   const GpuDriverUpdateInfo *updates,
                                    const std::unordered_set<std::string> &installed_pkgs,
                                    const std::unordered_map<std::string, bool> &svc_active_map) {
     std::ostringstream js;
     js << "window.__spinelStoreData && window.__spinelStoreData({"
        << "\"flatpak_ready\":" << (flatpak_ok ? "true" : "false") << ","
        << "\"sudo_nopass\":" << (sudo_nopass ? "true" : "false") << ","
-       << "\"busy\":" << (busy ? "true" : "false") << ","
-       << "\"driver_summary\":\"" << json_escape(gi.driver_summary) << "\","
-       << "\"kernel_summary\":\"" << json_escape(gi.kernel_running) << "\","
-       << "\"reboot_required\":" << (gi.reboot_required ? "true" : "false") << ","
-       << "\"updates_total\":" << gi.updates_total << ","
-       << "\"gpu_updates\":[";
-    for (size_t i = 0; i < gi.gpu_updates.size(); ++i) {
-        if (i > 0) js << ",";
-        js << "\"" << json_escape(gi.gpu_updates[i]) << "\"";
+       << "\"busy\":" << (busy ? "true" : "false") << ",";
+    if (updates) {
+        js << "\"driver_summary\":\"" << json_escape(updates->driver_summary) << "\","
+           << "\"kernel_summary\":\"" << json_escape(updates->kernel_running) << "\","
+           << "\"reboot_required\":" << (updates->reboot_required ? "true" : "false") << ","
+           << "\"updates_total\":" << updates->updates_total << ","
+           << "\"gpu_updates\":[";
+        for (size_t i = 0; i < updates->gpu_updates.size(); ++i) {
+            if (i > 0) js << ",";
+            js << "\"" << json_escape(updates->gpu_updates[i]) << "\"";
+        }
+        js << "],";
     }
-    js << "],"
-       << "\"apps\":[";
+    js << "\"apps\":[";
 
     bool first = true;
     for (const auto &app : kCatalog) {
@@ -698,19 +700,22 @@ void push_store_catalog(AppState *state) {
         if (session->operation) render_store_task(state, session->operation->snapshot());
         if (std::exchange(session->refresh_again, false)) push_store_catalog(state);
     }, owner);
-    g_task_run_in_thread(task, +[](GTask *task, gpointer, gpointer, GCancellable *cancel) {
+    // Capture view interest on the main context; the worker never reads AppState.
+    g_task_set_task_data(task, GINT_TO_POINTER(state->settings_view != nullptr), nullptr);
+    g_task_run_in_thread(task, +[](GTask *task, gpointer, gpointer data, GCancellable *cancel) {
         try {
             const bool fp_ok = has_flatpak_cli();
             const auto pkgs = load_installed_pacman_pkgs(cancel);
             const bool sudo_np = check_sudo_nopasswd(cancel);
-            auto gi = collect_gpu_driver_update_info(cancel);
+            std::optional<GpuDriverUpdateInfo> updates;
+            if (GPOINTER_TO_INT(data)) updates = collect_gpu_driver_update_info(cancel);
             std::unordered_map<std::string, bool> services;
             for (const auto &app : kCatalog) {
                 if (g_cancellable_is_cancelled(cancel)) break;
                 if (app.service_unit && *app.service_unit && !services.contains(app.service_unit))
                     services[app.service_unit] = is_store_service_active(app.service_unit, cancel);
             }
-            g_task_return_pointer(task, new std::string(build_store_catalog_js(false, fp_ok, sudo_np, gi, pkgs, services)),
+            g_task_return_pointer(task, new std::string(build_store_catalog_js(false, fp_ok, sudo_np, updates ? &*updates : nullptr, pkgs, services)),
                 +[](gpointer data) { delete static_cast<std::string *>(data); });
         } catch (const std::exception &error) { g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "%s", error.what()); }
         catch (...) { g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "Store refresh failed"); }

@@ -520,11 +520,10 @@ std::string redact_sensitive_text(const std::string &raw) {
 }
 
 GpuDriverUpdateInfo collect_gpu_driver_update_info(GCancellable *cancel) {
-    const auto query = [cancel](const std::vector<std::string> &argv, std::string &out, int &rc) {
+    const auto query = [cancel](const std::vector<std::string> &argv) {
         spinel::process::Options options; options.argv = argv; options.cancel = cancel;
         options.output_limit = 4 * 1024 * 1024; options.own_process_group = true;
-        auto result = spinel::process::run(options); out = std::move(result.out); rc = result.exit_code;
-        return result.outcome == spinel::process::Outcome::Success || result.outcome == spinel::process::Outcome::Failed;
+        return spinel::process::run(options);
     };
     GpuDriverUpdateInfo info;
     std::error_code ec;
@@ -535,9 +534,9 @@ GpuDriverUpdateInfo collect_gpu_driver_update_info(GCancellable *cancel) {
 
     std::map<std::string, std::string> pkg_vers;
     if (has_executable("pacman")) {
-        std::string q_out;
-        int q_rc = 1;
-        query({"pacman", "-Q", "linux", "nvidia-open", "nvidia", "nvidia-utils", "mesa", "vulkan-radeon", "vulkan-intel"}, q_out, q_rc);
+        auto installed = query({"pacman", "-Q", "linux", "nvidia-open", "nvidia", "nvidia-utils", "mesa", "vulkan-radeon", "vulkan-intel"});
+        const auto q_out = installed.outcome == spinel::process::Outcome::Success ||
+                           installed.outcome == spinel::process::Outcome::Failed ? installed.out : "";
         for (const auto &line : split_lines(q_out)) {
             std::istringstream iss(line);
             std::string pkg, ver;
@@ -547,10 +546,14 @@ GpuDriverUpdateInfo collect_gpu_driver_update_info(GCancellable *cancel) {
             info.kernel_installed = it->second;
         }
 
-        std::string qu_out;
-        int qu_rc = 1;
-        if (query({"pacman", "-Qu"}, qu_out, qu_rc) && qu_rc == 0) {
-            for (const auto &line : split_lines(qu_out)) {
+        auto updates = query({"pacman", "-Qu"});
+        // pacman returns 1 with empty streams when the local index has no updates.
+        // Errors, cancellation and timeouts must not become a "latest" result.
+        const bool no_updates = updates.outcome == spinel::process::Outcome::Failed &&
+            updates.exit_code == 1 && updates.out.empty() && updates.err.empty();
+        if (updates.ok() || no_updates) {
+            info.updates_total = 0;
+            for (const auto &line : split_lines(updates.out)) {
                 std::string t = trim_copy(line);
                 if (t.empty()) continue;
                 ++info.updates_total;
@@ -685,7 +688,11 @@ std::vector<DoctorCheckItem> run_system_health_checks() {
             if (!gi.gpu_updates.empty()) {
                 upd.detail += "（含显卡驱动/内核 " + std::to_string(gi.gpu_updates.size()) + " 项）";
             }
-            upd.fix_hint = "前往「应用商店 → 一键更新系统」同步升级至最新版驱动与内核";
+            upd.fix_hint = "前往「系统设置 → 系统更新」同步升级软件包与驱动";
+        } else if (gi.updates_total < 0) {
+            upd.status = "warn";
+            upd.detail = "未能读取本地软件源的更新状态";
+            upd.fix_hint = "检查软件包数据库后，在「系统设置 → 系统更新」重新读取";
         } else {
             upd.status = "ok";
             upd.detail = "已对照本地软件源索引，内核与显卡驱动均为最新";

@@ -1487,7 +1487,7 @@
         <div class="footer-actions wrap">
           <button type="button" class="btn small primary" id="btn-sys-update" data-store-sys="sys-update">一键更新软件包</button>
           <button type="button" class="btn small" id="btn-mirror-test" data-store-sys="mirror-test">测速优选国内镜像</button>
-          <button type="button" class="btn small" id="btn-keyring-fix" data-store-sys="keyring-fix">修复密钥环</button>
+          <button type="button" class="btn small" id="btn-keyring-fix" data-store-sys="keyring-fix">修复软件源签名密钥</button>
         </div>
       </section>
 
@@ -1810,8 +1810,6 @@
           <button type="button" class="tab-btn active" data-store-view="installed">我的应用</button>
           <button type="button" class="tab-btn" data-store-view="market">应用市场</button>
         </div>
-        <button type="button" class="btn small" data-cmd="games:open">游戏中心</button>
-        <button type="button" class="btn small" data-cmd="settings:open:updates">系统更新 →</button>
       </div>
     </header>
 
@@ -1826,10 +1824,6 @@
             <button class="tab-btn" data-store-cat="AI 与大模型">AI 与大模型</button>
             <button class="tab-btn" data-store-cat="游戏与性能">游戏与性能</button>
             <button class="tab-btn" data-store-cat="浏览器与实用">浏览器与实用</button>
-          </div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span class="status-chip" id="store-driver-chip">驱动检测中...</span>
-            <span class="status-chip" id="store-update-chip">索引检查中</span>
           </div>
         </div>
 

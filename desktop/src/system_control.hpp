@@ -104,7 +104,7 @@ struct GpuDriverUpdateInfo {
     std::string kernel_running;
     std::string kernel_installed;
     bool reboot_required = false;
-    int updates_total = 0;
+    int updates_total = -1; // Unknown until a package query completes successfully.
     std::vector<std::string> gpu_updates;
 };
 

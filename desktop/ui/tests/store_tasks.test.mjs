@@ -16,6 +16,9 @@ function view(mode = "store") {
     }
     elements.set(`btn-${prefix === "upd" ? "upd" : "store"}-cancel`, { textContent: "", classList: { toggle() {} } });
   }
+  for (const id of ["upd-driver-chip", "upd-update-chip", "btn-sys-update"]) {
+    elements.set(id, { textContent: "", style: {} });
+  }
   const state = { storeState: { apps: [], busy: false } };
   const document = { getElementById: id => elements.get(id), querySelectorAll: () => [], addEventListener() {} };
   const window = { SpinelUI: { mode, state, hooks: {}, sendCommand: command => commands.push(command) } };
@@ -67,4 +70,24 @@ test("a new operation resets a previous cancellation request", () => {
   assert.equal(state.storeState.busy, true);
   assert.equal(commands.length, 1);
   assert.match(commands[0], /^store:install/);
+});
+
+
+test("application refresh does not render system metadata; settings retains accurate update states", () => {
+  const store = view("store");
+  store.window.__spinelStoreData({ driver_summary: "fixture GPU", kernel_summary: "fixture kernel", updates_total: 2 });
+  assert.equal(store.elements.get("upd-driver-chip").textContent, "");
+  assert.equal(store.elements.get("upd-update-chip").textContent, "");
+
+  const { window, elements } = view("settings");
+  window.__spinelStoreData({ driver_summary: "fixture GPU", kernel_summary: "fixture kernel", updates_total: -1 });
+  assert.match(elements.get("upd-driver-chip").textContent, /fixture GPU.*fixture kernel/);
+  assert.match(elements.get("upd-update-chip").textContent, /未获取/);
+  window.__spinelStoreData({ updates_total: 0 });
+  assert.match(elements.get("upd-update-chip").textContent, /本地索引无待更新/);
+  window.__spinelStoreData({ updates_total: 2, gpu_updates: ["linux 1 -> 2"] });
+  assert.match(elements.get("upd-update-chip").textContent, /可更新 2 项.*1 项/);
+  assert.equal(elements.get("btn-sys-update").textContent, "一键更新软件包 (2)");
+  window.__spinelStoreData({ busy: false }); // Application-only data must not clear settings metadata.
+  assert.match(elements.get("upd-update-chip").textContent, /可更新 2 项/);
 });
