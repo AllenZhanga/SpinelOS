@@ -4,6 +4,8 @@
 
 > **规划与现有入口的边界（2026-11-30）**：统一工作助理和模型无关的 Agent 框架见 [AGENT_FRAMEWORK_PLAN.md](AGENT_FRAMEWORK_PLAN.md)，首版不做长期记忆或行为学习。本手册描述已有 OS 能力入口；MCP 配置、会话发现及待办上报不表示已能自动向任意专业 Agent 派单，也不表示任务可跨重启自动续跑。
 
+> **2026-12-01**：[独立调度软件技术设计](AGENT_TECHNICAL_DESIGN.md) 正在审查，Node.js＋TypeScript 已选定，运行时未开发。现有 OS 沙箱与远程输入不是已验收的本地多 Agent GUI 控制服务，勿据此启动或改动个人会话。
+
 ---
 
 ## 一、图形化管理入口

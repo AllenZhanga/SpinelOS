@@ -61,6 +61,8 @@
 > 完整使用与排查说明见 [docs/AI_OS_GUIDE.md](docs/AI_OS_GUIDE.md) · [docs/AI_OS_PLAN.md](docs/AI_OS_PLAN.md)
 >
 > **后续开发计划（尚未实现）**：[模型无关的工作助理与 Agent 框架](docs/AGENT_FRAMEWORK_PLAN.md)，统一接收任务、调度模型／专业 Agent／系统工具并验证交付；第一版不做长期记忆、行为学习或用户画像。
+>
+> **技术方案审查中**：[Node.js＋TypeScript 独立调度软件](docs/AGENT_TECHNICAL_DESIGN.md)，支持 GUI／正式协议接入设计，优先验证沙箱与主桌面输入隔离；Codex、Antigravity 的适用接入条件分别核实，用户确认方案后再开发。
 
 - **顶栏 AI 灵动岛**：实时聚合运行中的 AI Coding 会话（自动识别 Antigravity、Codex、Claude Code、`spinel-os-mcp` 工具调用及 `/proc` 探针），支持一键跳转对应窗口/工作区或沙箱 PiP 接管，并弹出 **Tier 3 交互审批卡片**（允许 / 快照后允许 / 沙箱运行 / 拒绝）。
 - **`spinel-os-mcp` (`stdio`) 与一键无损写入配置**：向外部 Agent 暴露 18 项受控系统能力（桌面上下文、截图、剪贴板、体检、沙箱、Btrfs 还原点、本地服务控制），配合 `Tier 0–3` 分级权限与去噪审计日志；支持在 **系统设置 → 权限与安全** 或 `spinel-agent-ctl mcp-install <client>` 一键无损写入 **Antigravity**（`~/.gemini/config/mcp_config.json`）、**Codex**、**Claude Code**、**DeepSeekHarness**、**Gemini CLI** 配置。

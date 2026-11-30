@@ -2,7 +2,7 @@
 
 > 当前架构审计与迭代验收以 [ARCHITECTURE_AUDIT.md](ARCHITECTURE_AUDIT.md) 为准。以下保留历史规划；历史基线不代表当前默认后端。
 
-> **2026-11-30 AI 方向更新**：自研模型无关的工作助理与 Agent 框架，第一版去掉长期记忆、行为学习和用户画像；当前范围与验收以 [AGENT_FRAMEWORK_PLAN.md](AGENT_FRAMEWORK_PLAN.md) 为准。
+> **2026-12-01 AI 方向更新**：先做 Node.js＋TypeScript 的独立调度软件，模型无关、与 SpinelOS 松耦合，GUI／沙箱桌面为一级接入方式。先完成方案审查和用户确认，再开发；入口见 [AGENT_FRAMEWORK_PLAN.md](AGENT_FRAMEWORK_PLAN.md)。
 
 > **定位目标**：将 Spinel OS 从“轻量级 Wayland 桌面发行版（Alpha）”演进为可长期作为日常主力的 **Office（办公） + AI（Coding & AI Agent OS） + Game（游戏）三合一桌面操作系统**。
 
@@ -46,17 +46,14 @@
 
 ---
 
-## 第三步：模型无关的工作助理与 Agent 框架
+## 第三步：独立 Agent 调度软件与技术审查
 
-用户将事项交给统一工作助理，由其规划、选择模型／专业 Agent／工具、执行并验证结果。第一优先级是专业 Agent 的可靠派单、跟进、协调和交付管理；开发任务可作为首个验收题，任务核心保持领域无关。优先复用专业执行器的能力，不以自建办公／文件工具全集为前置条件，不扩建开发 IDE。模型与执行器可替换；具体后端需单独验证能力，不绑定品牌。首版只保留当前对话和任务执行所需记录，不做长期记忆或行为学习。
+先推进路线 A：主助理组织专业 Agent 完成工作，目标接入 Codex 与 Google Antigravity。支持经核实的 GUI 或正式协议通道，不把后台接口作为唯一入口；优先用 SpinelOS 现有沙箱桌面减少对主桌面的干扰，通用核心通过平台适配使用它。
 
-已有 `agent_tracker`、`task_inbox`、权限审计、MCP、进程任务及沙箱作为复用候选；不将这些底座视为完整调度器。历史 OS 原语方案见 [AI_OS_PLAN.md](AI_OS_PLAN.md)，现有使用说明见 [AI_OS_GUIDE.md](AI_OS_GUIDE.md)。
+已确认 Node.js＋TypeScript。技术设计采用独立服务、SQLite 数据库 Worker、HTTP／SSE 和明确的模型／执行器契约，首版无长期个人记忆。当前阶段只审查 [技术设计](AGENT_TECHNICAL_DESIGN.md)、[执行协议](AGENT_EXECUTION_PROTOCOL.md)、[接入核实](AGENT_INTEGRATIONS.md) 与 [审查记录](AGENT_DESIGN_REVIEW.md)，用户确认后才进入编码。
 
-1. **阶段 A：无头框架与协议**：先确定状态所有权、Agent 循环与三类适配接口，以替身验证错误、预算、取消、恢复核对和副作用不重复执行。
-2. **阶段 B：首个真实闭环**：接入一个真实规划模型和一个专业 Agent，验收派单、运行中补充、问题转交、阻塞／失败、取消能力、断连核对和交付证据，不止于拉起进程。
-3. **阶段 C：多执行器协调与任务台**：接入第二个真实专业 Agent，加入能力路由、依赖、受限并发、执行→审查→修正交接及桌面查看／接管；关闭界面不重派任务或丢执行状态。
-4. **阶段 D：日常软件扩展**：按具体应用逐项接入 API／CLI／MCP 或界面自动化，记录支持环境、权限和实机验收，不承诺首版操作任意软件。
+后续按 M1 独立核心、M2 沙箱 GUI／Codex、M3 双 Agent、M4 任务台和 UI 扩展推进，门槛见 [产品计划](AGENT_FRAMEWORK_PLAN.md)。Google 个人账户的自动调度适用条件未确认；不能用 GUI、ACP 或其他产品替换来假定门槛已通过。
 
-完整范围、架构边界和验收门槛见 [AGENT_FRAMEWORK_PLAN.md](AGENT_FRAMEWORK_PLAN.md)。该框架尚待开发；保持 Shell 轻量、输入法独立、现有按钮布局与 Ctrl+V，OTA 继续暂缓。
+[动态界面计划](DYNAMIC_UI_PLAN.md) 保留为后续公共能力；首版不要求扩建办公工具、任意应用自动化或多沙箱并发。现有沙箱先按单桌面输入串行验证。对照普通软件、软件加等价系统配置与 SpinelOS 开箱整合，核对输入隔离、恢复和维护成本，之后再决定 OS 集成范围。
 
-并行设计的公共能力见 [DYNAMIC_UI_PLAN.md](DYNAMIC_UI_PLAN.md)：OS、CLI 与 MCP 调用者可按需生成、更新和销毁临时界面，收取结构化交互；独立于主助理和模型。先做原生组件描述与独立 OS 窗口，再按客户端支持验证富内容／内嵌；在阶段 B 协议稳定后接入，不阻塞首个专业 Agent 委托。
+保持 Shell 轻量、自研输入法、当前按钮布局与 Ctrl+V；OTA 继续暂缓。历史 OS 原语方案见 [AI_OS_PLAN.md](AI_OS_PLAN.md)，已有命令见 [AI_OS_GUIDE.md](AI_OS_GUIDE.md)，不将其视作新调度器已实现。
