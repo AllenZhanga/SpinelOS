@@ -57,6 +57,9 @@ Most Arch derivatives simply bundle themes or pre-installed packages on top of K
 
 ### 3. AI-Native OS Infrastructure & Parallel Sandbox
 > Full specification and CLI usage: [docs/AI_OS_GUIDE.md](docs/AI_OS_GUIDE.md) · [docs/AI_OS_PLAN.md](docs/AI_OS_PLAN.md)
+>
+> **Planned, not yet implemented**: A [model-independent assistant and Agent framework](docs/AGENT_FRAMEWORK_PLAN.md) to plan tasks, delegate to models, specialist agents or system tools, and verify results. The first version excludes long-term memory, behavioral learning and user profiling.
+
 - **Top-Bar AI Dynamic Island**: Automatically aggregates live coding-agent sessions (e.g., Antigravity, Codex, Claude Code, `spinel-os-mcp` tool calls, or `/proc` probes), supports instant workspace/window jumping or sandbox PiP takeover, and surfaces **Tier 3 interactive approval cards** (`Allow`, `Snapshot + Allow`, `Run in Sandbox`, `Deny`).
 - **`spinel-os-mcp` Gateway (`stdio`) & One-Click Setup**: Exposes 18 OS capabilities (desktop context, screenshots, clipboard, Doctor diagnostics, sandbox launch, Btrfs checkpoints, service control) guarded by `Tier 0–3` permissions and denoised audit logging. Configure **Antigravity** (`~/.gemini/config/mcp_config.json`), **Codex**, **Claude Code**, **DeepSeekHarness**, or **Gemini CLI** non-destructively via **Settings → Permissions & Security** or `spinel-agent-ctl mcp-install <client>`.
 - **Parallel Sandbox (`spinel-sandbox`) & Cloud Relay**: Isolated sandboxed desktop sessions with PiP preview, network/clipboard toggles, plus optional `spinel-relay` ([server/spinel-relay](server/spinel-relay)) for remote session continuity and cloud OTA distribution.

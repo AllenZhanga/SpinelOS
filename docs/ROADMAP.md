@@ -2,6 +2,8 @@
 
 > 当前架构审计与迭代验收以 [ARCHITECTURE_AUDIT.md](ARCHITECTURE_AUDIT.md) 为准。以下保留历史规划；历史基线不代表当前默认后端。
 
+> **2026-11-30 AI 方向更新**：自研模型无关的工作助理与 Agent 框架，第一版去掉长期记忆、行为学习和用户画像；当前范围与验收以 [AGENT_FRAMEWORK_PLAN.md](AGENT_FRAMEWORK_PLAN.md) 为准。
+
 > **定位目标**：将 Spinel OS 从“轻量级 Wayland 桌面发行版（Alpha）”演进为可长期作为日常主力的 **Office（办公） + AI（Coding & AI Agent OS） + Game（游戏）三合一桌面操作系统**。
 
 ---
@@ -44,16 +46,15 @@
 
 ---
 
-## 第三步：AI（Agent-Native OS 底座）原生能力（详案见 [AI_OS_PLAN.md](AI_OS_PLAN.md)）
+## 第三步：模型无关的工作助理与 Agent 框架
 
-> **策略定位**：不自研独立 Coding Agent，专注做全生态商业/自研 Agent（Codex、Antigravity、Claude、DeepSeekHarness 等）的最佳操作系统宿主，按 **Atoms First（Stage 1 → 2 → 3）** 顺序推进。
+用户将事项交给统一工作助理，由其规划、选择模型／专业 Agent／工具、执行并验证结果，逐步覆盖软件操作、程序执行、文件处理和日常工作。模型与执行器可替换；具体后端需单独验证能力，不绑定品牌。首版只保留当前对话和任务执行所需记录，不做长期记忆或行为学习。
 
-1. **已有基础设施底座**
-   - 应用中心已集成 `podman` / `docker`、`git`、`python`、`nodejs`、VS Code、`ollama`、`vllm`、`llama.cpp`，系统设置已接入 Btrfs Snapper 快照、平行沙箱（`spinel-sandbox` + PiP 画中画）与 Cloud Relay 跨端串流。
-2. **Stage 1：基础原子能力 + CLI + 单元测试**
-   - 构建 `agent_perms`（Tier 0–3 分级权限与审计）、`agent_bus`（Unix Socket 控制总线与异步审批原语）、`agent_tracker`（三源会话注册表 + PID/窗口绑定）、`task_inbox`（原生待办派单状态机）、OS 无头原子封装（桌面上下文/截图/Doctor/快照/沙箱）与 `spinel-agent-ctl` CLI，全部纳入 `spinel-tests`。
-3. **Stage 2：协议出口层 (`spinel-os-mcp`)**
-   - 提供轻量独立 `spinel-os-mcp`（`stdio`）网关，把 Stage 1 原子能力按权限暴露给所有支持 MCP 的外部 Agent 接入与联调。
-4. **Stage 3：桌面业务展示与协同闭环**
-   - 在 `spinel-shell` 顶栏构建原生 **Agent 灵动岛**（会话聚合、一键跳窗/进沙箱 PiP、Tier 3 交互审批卡片），并在「系统设置 → 权限与安全」与「系统监视器 → 系统日志」接入分级权限配置、MCP 接入生成与审计日志查看，联动 Cloud Relay 跨端协同。
-   - 完整技术方案、数据结构与验收标准见 [docs/AI_OS_PLAN.md](AI_OS_PLAN.md)。
+已有 `agent_tracker`、`task_inbox`、权限审计、MCP、进程任务及沙箱作为复用候选；不将这些底座视为完整调度器。历史 OS 原语方案见 [AI_OS_PLAN.md](AI_OS_PLAN.md)，现有使用说明见 [AI_OS_GUIDE.md](AI_OS_GUIDE.md)。
+
+1. **阶段 A：无头框架与协议**：先确定状态所有权、Agent 循环与三类适配接口，以替身验证错误、预算、取消、恢复核对和副作用不重复执行。
+2. **阶段 B：首个真实闭环**：接入一个真实规划模型、一个专业 Agent 执行器与最小本地工具集，使用 CLI 验证文件／程序任务与 coding 委托的实际交付。
+3. **阶段 C：多后端与任务台**：接入第二个真实后端，加入能力路由、任务依赖、受限并发及桌面查看／接管；关窗不丢执行状态或重放动作。
+4. **阶段 D：日常软件扩展**：按具体应用逐项接入 API／CLI／MCP 或界面自动化，记录支持环境、权限和实机验收，不承诺首版操作任意软件。
+
+完整范围、架构边界和验收门槛见 [AGENT_FRAMEWORK_PLAN.md](AGENT_FRAMEWORK_PLAN.md)。该框架尚待开发；保持 Shell 轻量、输入法独立、现有按钮布局与 Ctrl+V，OTA 继续暂缓。
