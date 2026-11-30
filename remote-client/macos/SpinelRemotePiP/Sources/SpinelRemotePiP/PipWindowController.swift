@@ -222,7 +222,7 @@ private final class PipVideoCanvasView: NSView {
 
     override func keyDown(with event: NSEvent) {
         guard takeover else { return }
-        if event.keyCode == 53 { // Escape exits takeover cleanly
+        if event.keyCode == 53 && event.modifierFlags.contains([.control, .shift]) { // Ctrl+Shift+Esc exits takeover cleanly
             onToggleTakeover?(false)
             return
         }
@@ -276,35 +276,64 @@ private final class StopToken: @unchecked Sendable {
 final class PipWindowController: NSWindowController, NSWindowDelegate {
     private let tunnel: E2eeTunnel
     private let peerName: String
+    private let hostMode: Bool
     private let onClosed: () -> Void
     private let rxQueue = DispatchQueue(label: "spinel.mac.pip.rx")
     private let stopToken = StopToken()
 
     private let videoView = PipVideoCanvasView(frame: .zero)
     private let modeButton = NSButton(title: "接管键鼠", target: nil, action: nil)
+    private let fullButton = NSButton(title: "全屏", target: nil, action: nil)
+    private let displayButton = NSButton(title: "显示器 ▾", target: nil, action: nil)
+    private let qualityButton = NSButton(title: "画质 ▾", target: nil, action: nil)
     private let appButton = NSButton(title: "+ 应用", target: nil, action: nil)
-    private let clipButton = NSButton(title: "同步剪贴板", target: nil, action: nil)
+    private let clipButton = NSButton(title: "剪贴板", target: nil, action: nil)
     private let minButton = NSButton(title: "收起", target: nil, action: nil)
     private let closeButton = NSButton(title: "断开", target: nil, action: nil)
     private let statusLabel = NSTextField(labelWithString: "")
 
     private var minimized = false
     private var takeover = false
+    private var fullScreen = false
+    private var preFullScreenFrame: NSRect?
     private var hasReceivedFrame = false
-    private var retryTimer: Timer?
+    private var lastFrameWidth = 0
+    private var lastFrameHeight = 0
+    private var selectedMaxWidth = 0
+    private var remoteDisplays: [RemoteDisplayInfo] = []
+    private var baseStatusText = ""
+    private var sessionErrorText: String?
 
-    init(peerName: String, tunnel: E2eeTunnel, mapCommandToCtrl: Bool, onClosed: @escaping () -> Void) {
+    private var retryTimer: Timer?
+    private var clipTimer: Timer?
+    private var lastPasteboardChangeCount: Int = NSPasteboard.general.changeCount
+    private var lastSyncedClip: String = ""
+
+    init(peerName: String, hostMode: Bool, tunnel: E2eeTunnel, mapCommandToCtrl: Bool, onClosed: @escaping () -> Void) {
         self.tunnel = tunnel
         self.peerName = peerName
+        self.hostMode = hostMode
         self.onClosed = onClosed
 
         let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let initRect = NSRect(
-            x: screenFrame.maxX - 480,
-            y: screenFrame.minY + 48,
-            width: 440,
-            height: 296
-        )
+        let initRect: NSRect
+        if hostMode {
+            let w = min(1440, max(960, (screenFrame.width * 0.84).rounded()))
+            let h = min(900, max(600, (screenFrame.height * 0.84).rounded()))
+            initRect = NSRect(
+                x: screenFrame.midX - w * 0.5,
+                y: screenFrame.midY - h * 0.5,
+                width: w,
+                height: h
+            )
+        } else {
+            initRect = NSRect(
+                x: screenFrame.maxX - 480,
+                y: screenFrame.minY + 48,
+                width: 440,
+                height: 296
+            )
+        }
         let win = PipPanelWindow(
             contentRect: initRect,
             styleMask: [.borderless, .resizable],
@@ -313,23 +342,41 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
         )
         win.isOpaque = false
         win.backgroundColor = .clear
-        win.level = .floating
+        win.level = hostMode ? .normal : .floating
         win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         win.isMovableByWindowBackground = true
         win.hasShadow = true
-        win.minSize = NSSize(width: 320, height: 210)
-        win.title = "Spinel 远程沙箱 - \(peerName)"
+        win.minSize = NSSize(width: 360, height: 210)
+        win.title = hostMode ? "Spinel 远程主机 - \(peerName)" : "Spinel 远程沙箱 - \(peerName)"
 
         super.init(window: win)
         win.delegate = self
 
+        // Send session target config and initial mode strictly in order before starting frame loop.
+        _ = tunnel.sendMsg(type: .sessionConfig, payload: Data([hostMode ? 1 : 0]))
+        _ = tunnel.sendMsg(type: .setMode, payload: SandboxModePayload.encode(takeover: hostMode, maxWidth: 0))
+
         setupUI(peerName: peerName, mapCommandToCtrl: mapCommandToCtrl)
+        if hostMode {
+            takeover = true
+            videoView.takeover = true
+            updateToolbarVisibility()
+            NSApplication.shared.activate(ignoringOtherApps: true)
+            win.makeKeyAndOrderFront(nil)
+            win.makeFirstResponder(videoView)
+        }
+
         startRxLoop()
         sendControl(.keyframeReq, Data())
         retryTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, !self.hasReceivedFrame, !self.stopToken.isStopped else { return }
                 self.sendControl(.keyframeReq, Data())
+            }
+        }
+        clipTimer = Timer.scheduledTimer(withTimeInterval: 0.9, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.pollMacClipboardForAutoSync()
             }
         }
     }
@@ -340,6 +387,23 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
 
     func setMapCommandToCtrl(_ enabled: Bool) {
         videoView.mapCommandToCtrl = enabled
+    }
+
+    private func updateToolbarVisibility() {
+        modeButton.title = takeover ? "画中画" : "接管键鼠"
+        modeButton.toolTip = takeover ? "缩小为悬浮画中画（快捷键 Ctrl+Shift+Esc）" : "放大并接管键鼠操作"
+        fullButton.isHidden = !takeover
+        fullButton.title = fullScreen ? "退出全屏" : "全屏"
+        qualityButton.isHidden = !takeover
+        displayButton.isHidden = remoteDisplays.count <= 1
+    }
+
+    private func flashStatus(_ text: String) {
+        statusLabel.stringValue = text
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
+            guard let self, self.statusLabel.stringValue == text else { return }
+            self.statusLabel.stringValue = self.baseStatusText
+        }
     }
 
     private func setupUI(peerName: String, mapCommandToCtrl: Bool) {
@@ -358,7 +422,7 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
 
         let dot = NSView()
         dot.wantsLayer = true
-        dot.layer?.backgroundColor = NSColor.systemGreen.cgColor
+        dot.layer?.backgroundColor = (hostMode ? NSColor.systemBlue : NSColor.systemGreen).cgColor
         dot.layer?.cornerRadius = 4
         dot.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -366,31 +430,42 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
             dot.heightAnchor.constraint(equalToConstant: 8)
         ])
 
-        statusLabel.stringValue = "\(peerName) · \(tunnel.transportLabel)"
+        baseStatusText = "\(peerName) · \(hostMode ? "主机" : "沙箱") · \(tunnel.transportLabel)"
+        statusLabel.stringValue = baseStatusText
         statusLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         statusLabel.textColor = .labelColor
         statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        for btn in [modeButton, appButton, clipButton, minButton, closeButton] {
+        for btn in [modeButton, fullButton, displayButton, qualityButton, appButton, clipButton, minButton, closeButton] {
             btn.bezelStyle = .rounded
             btn.controlSize = .small
         }
         modeButton.target = self
         modeButton.action = #selector(onToggleModeClicked)
+        fullButton.target = self
+        fullButton.action = #selector(onToggleFullScreenClicked)
+        displayButton.target = self
+        displayButton.action = #selector(onSelectDisplayClicked)
+        qualityButton.target = self
+        qualityButton.action = #selector(onSelectQualityClicked)
         appButton.target = self
         appButton.action = #selector(onLaunchAppClicked)
         clipButton.target = self
         clipButton.action = #selector(onSyncClipboardClicked)
+        clipButton.toolTip = "立即同步 Mac 剪贴板到远端（接管中已自动双向同步）"
         minButton.target = self
         minButton.action = #selector(onToggleMinimizeClicked)
         closeButton.target = self
         closeButton.action = #selector(onDisconnectClicked)
         closeButton.contentTintColor = .systemRed
 
-        let header = NSStackView(views: [dot, statusLabel, modeButton, appButton, clipButton, minButton, closeButton])
+        updateToolbarVisibility()
+
+        let header = NSStackView(views: [dot, statusLabel, modeButton, fullButton, displayButton, qualityButton, appButton, clipButton, minButton, closeButton])
         header.orientation = .horizontal
         header.alignment = .centerY
-        header.spacing = 6
+        header.spacing = 5
         header.translatesAutoresizingMaskIntoConstraints = false
 
         videoView.translatesAutoresizingMaskIntoConstraints = false
@@ -425,12 +500,50 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    private func pollMacClipboardForAutoSync() {
+        guard takeover, !stopToken.isStopped, tunnel.isOpen else { return }
+        let pb = NSPasteboard.general
+        let cc = pb.changeCount
+        guard cc != lastPasteboardChangeCount else { return }
+        lastPasteboardChangeCount = cc
+        guard let str = pb.string(forType: .string), !str.isEmpty, str.utf8.count <= 256 * 1024 else { return }
+        guard str != lastSyncedClip else { return }
+        lastSyncedClip = str
+        sendControl(.clipText, Data(str.utf8))
+    }
+
+    private func setFullScreen(_ enabled: Bool) {
+        guard let win = window, fullScreen != enabled else { return }
+        fullScreen = enabled
+        if enabled {
+            if !takeover { setTakeover(true) }
+            preFullScreenFrame = win.frame
+            win.level = .floating
+            let target = win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? win.frame
+            win.setFrame(target, display: true, animate: true)
+            NSApplication.shared.activate(ignoringOtherApps: true)
+            win.makeKeyAndOrderFront(nil)
+            win.makeFirstResponder(videoView)
+        } else {
+            win.level = hostMode ? .normal : .floating
+            if let prev = preFullScreenFrame {
+                win.setFrame(prev, display: true, animate: true)
+                preFullScreenFrame = nil
+            }
+        }
+        updateToolbarVisibility()
+    }
+
     private func setTakeover(_ enabled: Bool) {
         guard takeover != enabled else { return }
+        if !enabled && fullScreen {
+            fullScreen = false
+            preFullScreenFrame = nil
+        }
         takeover = enabled
         videoView.takeover = enabled
-        modeButton.title = enabled ? "退出接管(Esc)" : "接管键鼠"
-        sendControl(.setMode, Data([enabled ? 1 : 0]))
+        sendControl(.setMode, SandboxModePayload.encode(takeover: enabled, maxWidth: selectedMaxWidth))
+        updateToolbarVisibility()
 
         guard let win = window else { return }
         if enabled {
@@ -439,21 +552,22 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
                 videoView.isHidden = false
                 minButton.title = "收起"
             }
+            win.level = hostMode ? .normal : .floating
+            let vis = win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+            let targetW: CGFloat = hostMode ? min(1440, max(960, (vis.width * 0.84).rounded())) : min(1180, max(920, (vis.width * 0.72).rounded()))
+            let targetH: CGFloat = hostMode ? min(900, max(600, (vis.height * 0.84).rounded())) : min(740, max(580, (vis.height * 0.72).rounded()))
             var frame = win.frame
-            let targetW: CGFloat = 920
-            let targetH: CGFloat = 580
             frame.origin.x -= (targetW - frame.width) * 0.5
             frame.origin.y -= (targetH - frame.height) * 0.5
             frame.size = NSSize(width: targetW, height: targetH)
-            if let vis = win.screen?.visibleFrame {
-                frame.origin.x = max(vis.minX + 12, min(frame.origin.x, vis.maxX - frame.width - 12))
-                frame.origin.y = max(vis.minY + 12, min(frame.origin.y, vis.maxY - frame.height - 12))
-            }
+            frame.origin.x = max(vis.minX + 12, min(frame.origin.x, vis.maxX - frame.width - 12))
+            frame.origin.y = max(vis.minY + 12, min(frame.origin.y, vis.maxY - frame.height - 12))
             win.setFrame(frame, display: true, animate: true)
             NSApplication.shared.activate(ignoringOtherApps: true)
             win.makeKeyAndOrderFront(nil)
             win.makeFirstResponder(videoView)
         } else {
+            win.level = .floating
             var frame = win.frame
             let targetW: CGFloat = 440
             let targetH: CGFloat = 296
@@ -468,12 +582,60 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
         setTakeover(!takeover)
     }
 
+    @objc private func onToggleFullScreenClicked() {
+        setFullScreen(!fullScreen)
+    }
+
+    @objc private func onSelectDisplayClicked() {
+        guard !remoteDisplays.isEmpty else { return }
+        let menu = NSMenu(title: "选择远程显示器")
+        for disp in remoteDisplays {
+            let res = (disp.w > 0 && disp.h > 0) ? " (\(disp.w)×\(disp.h))" : ""
+            let item = NSMenuItem(title: "\(disp.name)\(res)", action: #selector(onChooseDisplay(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = disp.index
+            item.state = disp.active ? .on : .off
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: displayButton.bounds.height + 4), in: displayButton)
+    }
+
+    @objc private func onChooseDisplay(_ sender: NSMenuItem) {
+        let idx = UInt8(max(0, min(255, sender.tag)))
+        sendControl(.selectDisplay, Data([idx]))
+    }
+
+    @objc private func onSelectQualityClicked() {
+        let menu = NSMenu(title: "远程画质上限")
+        let presets: [(String, Int)] = [
+            ("自动（推荐）", 0),
+            ("流畅 720p (1280px)", 1280),
+            ("高清 1080p (1920px)", 1920),
+            ("超清 2K (2560px)", 2560),
+            ("原画 4K (3840px)", 3840)
+        ]
+        for (title, mw) in presets {
+            let item = NSMenuItem(title: title, action: #selector(onChooseQuality(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = mw
+            item.state = (selectedMaxWidth == mw) ? .on : .off
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: qualityButton.bounds.height + 4), in: qualityButton)
+    }
+
+    @objc private func onChooseQuality(_ sender: NSMenuItem) {
+        selectedMaxWidth = sender.tag
+        sendControl(.setMode, SandboxModePayload.encode(takeover: takeover, maxWidth: selectedMaxWidth))
+        flashStatus("画质已切换: \(sender.title)")
+    }
+
     @objc private func onLaunchAppClicked() {
-        let menu = NSMenu(title: "在远程沙箱中启动")
+        let menu = NSMenu(title: hostMode ? "在远程主机启动" : "在远程沙箱中启动")
         for (label, bin) in [
-            ("浏览器 (Chromium)", "chromium"),
             ("终端 (Spinel Terminal)", "spinel-terminal"),
             ("文件管理器 (Spinel Files)", "spinel-files"),
+            ("浏览器 (Chromium)", "chromium"),
             ("VS Code", "code")
         ] {
             let item = NSMenuItem(title: label, action: #selector(onLaunchPreset(_:)), keyEquivalent: "")
@@ -491,14 +653,10 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func onSyncClipboardClicked() {
         if let str = NSPasteboard.general.string(forType: .string), !str.isEmpty {
+            lastSyncedClip = str
+            lastPasteboardChangeCount = NSPasteboard.general.changeCount
             sendControl(.clipText, Data(str.utf8))
-            let prev = statusLabel.stringValue
-            statusLabel.stringValue = "已同步 Mac 剪贴板到远程沙箱"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
-                if self?.statusLabel.stringValue == "已同步 Mac 剪贴板到远程沙箱" {
-                    self?.statusLabel.stringValue = prev
-                }
-            }
+            flashStatus(hostMode ? "已同步剪贴板到远程主机" : "已同步剪贴板到远程沙箱")
         }
     }
 
@@ -513,7 +671,7 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
             let delta = frame.height - 44
             frame.origin.y += delta
             frame.size.height = 44
-            win.minSize = NSSize(width: 320, height: 44)
+            win.minSize = NSSize(width: 360, height: 44)
             win.setFrame(frame, display: true, animate: true)
         } else {
             videoView.isHidden = false
@@ -521,7 +679,7 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
             var frame = win.frame
             frame.origin.y -= (296 - frame.height)
             frame.size.height = 296
-            win.minSize = NSSize(width: 320, height: 210)
+            win.minSize = NSSize(width: 360, height: 210)
             win.setFrame(frame, display: true, animate: true)
             sendControl(.keyframeReq, Data())
         }
@@ -534,6 +692,8 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
     func disconnectAndClose() {
         retryTimer?.invalidate()
         retryTimer = nil
+        clipTimer?.invalidate()
+        clipTimer = nil
         stopToken.stop()
         let tun = tunnel
         DispatchQueue.global(qos: .userInitiated).async {
@@ -546,6 +706,8 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         retryTimer?.invalidate()
         retryTimer = nil
+        clipTimer?.invalidate()
+        clipTimer = nil
         stopToken.stop()
         let tun = tunnel
         DispatchQueue.global(qos: .userInitiated).async {
@@ -569,6 +731,39 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
                     }
                     continue
                 }
+                if msg.type == SandboxMsgType.sessionError.rawValue {
+                    let errStr = String(data: msg.payload, encoding: .utf8) ?? "远程主机拒绝连接"
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.sessionErrorText = errStr
+                        self.baseStatusText = errStr
+                        self.statusLabel.stringValue = errStr
+                    }
+                    break
+                }
+                if msg.type == SandboxMsgType.clipText.rawValue,
+                   let text = String(data: msg.payload, encoding: .utf8),
+                   !text.isEmpty {
+                    Task { @MainActor [weak self] in
+                        guard let self, text != self.lastSyncedClip else { return }
+                        self.lastSyncedClip = text
+                        let pb = NSPasteboard.general
+                        pb.clearContents()
+                        pb.setString(text, forType: .string)
+                        self.lastPasteboardChangeCount = pb.changeCount
+                        self.flashStatus("已接收远程剪贴板")
+                    }
+                    continue
+                }
+                if msg.type == SandboxMsgType.displayList.rawValue,
+                   let list = try? JSONDecoder().decode([RemoteDisplayInfo].self, from: msg.payload) {
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.remoteDisplays = list
+                        self.updateToolbarVisibility()
+                    }
+                    continue
+                }
                 if msg.type == SandboxMsgType.frameTile.rawValue {
                     if dec.decodeTileFrame(msg.payload) {
                         let w = dec.width
@@ -576,11 +771,14 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
                         let bgraCopy = dec.bgra
                         Task { @MainActor [weak self] in
                             guard let self else { return }
-                            if !self.hasReceivedFrame {
+                            if !self.hasReceivedFrame || self.lastFrameWidth != w || self.lastFrameHeight != h {
                                 self.hasReceivedFrame = true
+                                self.lastFrameWidth = w
+                                self.lastFrameHeight = h
                                 self.retryTimer?.invalidate()
                                 self.retryTimer = nil
-                                self.statusLabel.stringValue = "\(self.peerName) · \(tun.transportLabel) · \(w)×\(h)"
+                                self.baseStatusText = "\(self.peerName) · \(self.hostMode ? "主机" : "沙箱") · \(tun.transportLabel) · \(w)×\(h)"
+                                self.statusLabel.stringValue = self.baseStatusText
                             }
                             self.videoView.updateFrame(width: w, height: h, bgra: bgraCopy)
                         }
@@ -592,7 +790,11 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
             }
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.statusLabel.stringValue = "连接已断开"
+                if let err = self.sessionErrorText, !err.isEmpty {
+                    self.statusLabel.stringValue = err
+                } else {
+                    self.statusLabel.stringValue = "连接已断开"
+                }
             }
         }
     }

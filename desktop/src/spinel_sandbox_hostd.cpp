@@ -5,11 +5,13 @@
 #include "sandbox_stream_codec.hpp"
 
 extern "C" {
+#include <fcntl.h>
 #include <linux/input-event-codes.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
@@ -25,6 +27,7 @@ extern "C" {
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <thread>
 #include <vector>
 
@@ -51,14 +54,24 @@ uint32_t be32(const uint8_t *p) {
            (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
 }
 
+struct HostOutput {
+    uint32_t global_name = 0;
+    struct wl_output *output = nullptr;
+    std::string name;
+    int w = 0;
+    int h = 0;
+};
+
 struct HostWayland {
     struct wl_display *dpy = nullptr;
     struct wl_registry *reg = nullptr;
     struct wl_shm *shm = nullptr;
-    struct wl_output *output = nullptr;
+    std::vector<std::unique_ptr<HostOutput>> outputs;
+    size_t active_output_idx = 0;
     struct wl_seat *seat = nullptr;
     struct zwlr_screencopy_manager_v1 *sc_mgr = nullptr;
     struct zwlr_virtual_pointer_manager_v1 *vp_mgr = nullptr;
+    uint32_t vp_version = 1;
     struct zwlr_virtual_pointer_v1 *vptr = nullptr;
     struct zwp_virtual_keyboard_manager_v1 *vk_mgr = nullptr;
     struct zwp_virtual_keyboard_v1 *vkbd = nullptr;
@@ -78,6 +91,46 @@ struct HostWayland {
     std::vector<uint8_t> bgra;
 
     ~HostWayland() { cleanup(); }
+
+    struct wl_output *active_output() {
+        if (outputs.empty()) return nullptr;
+        if (active_output_idx >= outputs.size()) active_output_idx = 0;
+        return outputs[active_output_idx]->output;
+    }
+
+    void rebind_virtual_pointer() {
+        if (vptr) {
+            zwlr_virtual_pointer_v1_destroy(vptr);
+            vptr = nullptr;
+        }
+        if (!vp_mgr) return;
+        struct wl_output *ao = active_output();
+        if (vp_version >= 2 && ao) {
+            vptr = zwlr_virtual_pointer_manager_v1_create_virtual_pointer_with_output(vp_mgr, seat, ao);
+        } else {
+            vptr = zwlr_virtual_pointer_manager_v1_create_virtual_pointer(vp_mgr, seat);
+        }
+    }
+
+    std::string displays_json() {
+        if (outputs.empty()) return "[]";
+        if (active_output_idx >= outputs.size()) active_output_idx = 0;
+        std::ostringstream oss;
+        oss << "[";
+        for (size_t i = 0; i < outputs.size(); ++i) {
+            if (i > 0) oss << ",";
+            const auto &o = outputs[i];
+            std::string label = o->name.empty() ? ("显示器 " + std::to_string(i + 1)) : o->name;
+            oss << "{\"index\":" << i
+                << ",\"name\":\"" << json_escape(label) << "\""
+                << ",\"w\":" << o->w
+                << ",\"h\":" << o->h
+                << ",\"active\":" << (i == active_output_idx ? "true" : "false")
+                << "}";
+        }
+        oss << "]";
+        return oss.str();
+    }
 
     void release_shm() {
         if (buf) { wl_buffer_destroy(buf); buf = nullptr; }
@@ -123,7 +176,11 @@ struct HostWayland {
         if (vkbd) { zwp_virtual_keyboard_v1_destroy(vkbd); vkbd = nullptr; }
         if (vk_mgr) { zwp_virtual_keyboard_manager_v1_destroy(vk_mgr); vk_mgr = nullptr; }
         if (sc_mgr) { zwlr_screencopy_manager_v1_destroy(sc_mgr); sc_mgr = nullptr; }
-        if (output) { wl_output_destroy(output); output = nullptr; }
+        for (auto &o : outputs) {
+            if (o && o->output) wl_output_destroy(o->output);
+        }
+        outputs.clear();
+        active_output_idx = 0;
         if (seat) { wl_seat_destroy(seat); seat = nullptr; }
         if (shm) { wl_shm_destroy(shm); shm = nullptr; }
         if (reg) { wl_registry_destroy(reg); reg = nullptr; }
@@ -184,28 +241,68 @@ const struct zwlr_screencopy_frame_v1_listener kHostFrameListener = {
     on_host_frame_buffer, on_host_frame_flags, on_host_frame_ready, on_host_frame_failed, nullptr, nullptr, nullptr
 };
 
+void on_out_geometry(void *, struct wl_output *, int32_t, int32_t, int32_t, int32_t, int32_t,
+                     const char *, const char *, int32_t) {}
+void on_out_mode(void *d, struct wl_output *, uint32_t flags, int32_t w, int32_t h, int32_t) {
+    auto *o = static_cast<HostOutput *>(d);
+    if (o && (flags & WL_OUTPUT_MODE_CURRENT)) {
+        o->w = w;
+        o->h = h;
+    }
+}
+void on_out_done(void *, struct wl_output *) {}
+void on_out_scale(void *, struct wl_output *, int32_t) {}
+void on_out_name(void *d, struct wl_output *, const char *name) {
+    auto *o = static_cast<HostOutput *>(d);
+    if (o && name && *name) o->name = name;
+}
+void on_out_description(void *, struct wl_output *, const char *) {}
+
+const struct wl_output_listener kHostOutputListener = {
+    on_out_geometry, on_out_mode, on_out_done, on_out_scale, on_out_name, on_out_description
+};
+
 void on_host_global(void *d, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t version) {
     auto *hw = static_cast<HostWayland *>(d);
     if (!hw || !iface) return;
     if (std::strcmp(iface, wl_shm_interface.name) == 0 && !hw->shm) {
         hw->shm = static_cast<struct wl_shm *>(wl_registry_bind(reg, name, &wl_shm_interface, 1));
-    } else if (std::strcmp(iface, wl_output_interface.name) == 0 && !hw->output) {
-        hw->output = static_cast<struct wl_output *>(wl_registry_bind(reg, name, &wl_output_interface, std::min(version, 2u)));
+    } else if (std::strcmp(iface, wl_output_interface.name) == 0) {
+        auto ho = std::make_unique<HostOutput>();
+        ho->global_name = name;
+        ho->output = static_cast<struct wl_output *>(
+            wl_registry_bind(reg, name, &wl_output_interface, std::min(version, 4u)));
+        if (ho->output) {
+            wl_output_add_listener(ho->output, &kHostOutputListener, ho.get());
+            hw->outputs.push_back(std::move(ho));
+        }
     } else if (std::strcmp(iface, wl_seat_interface.name) == 0 && !hw->seat) {
         hw->seat = static_cast<struct wl_seat *>(wl_registry_bind(reg, name, &wl_seat_interface, 1));
     } else if (std::strcmp(iface, zwlr_screencopy_manager_v1_interface.name) == 0 && !hw->sc_mgr) {
         hw->sc_mgr = static_cast<struct zwlr_screencopy_manager_v1 *>(
             wl_registry_bind(reg, name, &zwlr_screencopy_manager_v1_interface, 1));
     } else if (std::strcmp(iface, zwlr_virtual_pointer_manager_v1_interface.name) == 0 && !hw->vp_mgr) {
+        hw->vp_version = std::min(version, 2u);
         hw->vp_mgr = static_cast<struct zwlr_virtual_pointer_manager_v1 *>(
-            wl_registry_bind(reg, name, &zwlr_virtual_pointer_manager_v1_interface, 1));
+            wl_registry_bind(reg, name, &zwlr_virtual_pointer_manager_v1_interface, hw->vp_version));
     } else if (std::strcmp(iface, zwp_virtual_keyboard_manager_v1_interface.name) == 0 && !hw->vk_mgr) {
         hw->vk_mgr = static_cast<struct zwp_virtual_keyboard_manager_v1 *>(
             wl_registry_bind(reg, name, &zwp_virtual_keyboard_manager_v1_interface, 1));
     }
 }
 
-void on_host_remove(void *, struct wl_registry *, uint32_t) {}
+void on_host_remove(void *d, struct wl_registry *, uint32_t name) {
+    auto *hw = static_cast<HostWayland *>(d);
+    if (!hw) return;
+    for (size_t i = 0; i < hw->outputs.size(); ++i) {
+        if (hw->outputs[i] && hw->outputs[i]->global_name == name) {
+            if (hw->outputs[i]->output) wl_output_destroy(hw->outputs[i]->output);
+            hw->outputs.erase(hw->outputs.begin() + static_cast<std::ptrdiff_t>(i));
+            if (hw->active_output_idx >= hw->outputs.size()) hw->active_output_idx = 0;
+            break;
+        }
+    }
+}
 const struct wl_registry_listener kHostRegListener = {on_host_global, on_host_remove};
 
 void init_host_keymap(HostWayland &hw) {
@@ -274,6 +371,58 @@ bool is_safe_host_launch_bin(const std::string &bin) {
     return true;
 }
 
+bool read_wayland_clipboard_text(const std::string &wl_rt, const std::string &wl_sock, std::string &out_text) {
+    out_text.clear();
+    if (!has_executable("wl-paste")) return false;
+    int pipefd[2]{-1, -1};
+    if (::pipe(pipefd) != 0) return false;
+    pid_t p = ::fork();
+    if (p < 0) {
+        ::close(pipefd[0]);
+        ::close(pipefd[1]);
+        return false;
+    }
+    if (p == 0) {
+        ::close(pipefd[0]);
+        ::dup2(pipefd[1], STDOUT_FILENO);
+        ::close(pipefd[1]);
+        int devnull = ::open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            ::dup2(devnull, STDERR_FILENO);
+            ::close(devnull);
+        }
+        ::setenv("XDG_RUNTIME_DIR", wl_rt.c_str(), 1);
+        ::setenv("WAYLAND_DISPLAY", wl_sock.c_str(), 1);
+        ::execlp("wl-paste", "wl-paste", "--no-newline", "--type", "text/plain;charset=utf-8", nullptr);
+        _exit(127);
+    }
+    ::close(pipefd[1]);
+    constexpr size_t kMaxClipBytes = 256 * 1024;
+    char buf[4096];
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(350);
+    bool eof = false;
+    while (std::chrono::steady_clock::now() < deadline && out_text.size() < kMaxClipBytes) {
+        struct pollfd pfd{pipefd[0], POLLIN, 0};
+        int rc = ::poll(&pfd, 1, 50);
+        if (rc > 0 && (pfd.revents & (POLLIN | POLLHUP))) {
+            ssize_t n = ::read(pipefd[0], buf, sizeof(buf));
+            if (n <= 0) {
+                eof = true;
+                break;
+            }
+            size_t take = std::min(static_cast<size_t>(n), kMaxClipBytes - out_text.size());
+            out_text.append(buf, take);
+        } else if (rc < 0) {
+            break;
+        }
+    }
+    ::close(pipefd[0]);
+    if (!eof) ::kill(p, SIGKILL);
+    int status = 0;
+    ::waitpid(p, &status, WNOHANG);
+    return eof && !out_text.empty();
+}
+
 void send_session_error_and_close(E2eeTunnel *tun, const std::string &msg) {
     if (!tun) return;
     append_app_log("[RelayHostd] " + msg);
@@ -340,23 +489,57 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
     hw.reg = wl_display_get_registry(hw.dpy);
     wl_registry_add_listener(hw.reg, &kHostRegListener, &hw);
     wl_display_roundtrip(hw.dpy);
-    if (!hw.sc_mgr || !hw.output) {
+    wl_display_roundtrip(hw.dpy);
+    if (!hw.sc_mgr || !hw.active_output()) {
         send_session_error_and_close(tun.get(), "目标桌面缺少 wlroots 抓屏协议支持");
         return;
     }
-    if (hw.vp_mgr) hw.vptr = zwlr_virtual_pointer_manager_v1_create_virtual_pointer(hw.vp_mgr, hw.seat);
+    hw.rebind_virtual_pointer();
     if (hw.vk_mgr && hw.seat) {
         hw.vkbd = zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(hw.vk_mgr, hw.seat);
         init_host_keymap(hw);
     }
     wl_display_flush(hw.dpy);
+    {
+        std::string dj = hw.displays_json();
+        tun->send_msg(sandbox_stream::MSG_DISPLAY_LIST, dj.data(), dj.size());
+    }
     append_app_log(std::string("[RelayHostd] ") + (target_host ? "host" : "sandbox") +
-                   " session started (" + tun->transport_label() + ") sock=" + sock);
+                   " session started (" + tun->transport_label() + ") sock=" + sock +
+                   " outputs=" + std::to_string(hw.outputs.size()));
 
     std::atomic<bool> sess_done{false};
     std::atomic<bool> takeover_mode{initial_takeover};
+    std::atomic<int> custom_max_w{0};
     std::atomic<bool> keyframe_req{true};
+    std::atomic<bool> display_changed{false};
     std::mutex wl_mu;
+    std::mutex clip_mu;
+    std::string last_clip_text;
+    read_wayland_clipboard_text(wl_rt, wl_sock, last_clip_text);
+
+    // Bidirectional clipboard sync thread (remote -> client)
+    std::thread clip_tx([&]() {
+        while (!g_stop_hostd.load() && !sess_done.load() && g_session_epoch.load() == my_epoch && tun->is_open()) {
+            for (int step = 0; step < 8 && !g_stop_hostd.load() && !sess_done.load() && g_session_epoch.load() == my_epoch; ++step) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            if (g_stop_hostd.load() || sess_done.load() || g_session_epoch.load() != my_epoch || !tun->is_open()) break;
+            std::string cur;
+            if (!read_wayland_clipboard_text(wl_rt, wl_sock, cur) || cur.empty()) continue;
+            bool should_send = false;
+            {
+                std::lock_guard<std::mutex> lk(clip_mu);
+                if (cur != last_clip_text) {
+                    last_clip_text = cur;
+                    should_send = true;
+                }
+            }
+            if (should_send) {
+                tun->send_msg(sandbox_stream::MSG_CLIP_TEXT, cur.data(), cur.size());
+            }
+        }
+    });
 
     // Input & control receiver thread
     std::thread rx([&]() {
@@ -419,7 +602,31 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
                 case sandbox_stream::MSG_SET_MODE:
                     if (!data.empty()) {
                         takeover_mode.store(data[0] != 0);
+                        if (data.size() >= 3) {
+                            uint16_t req_w = be16(data.data() + 1);
+                            custom_max_w.store(req_w == 0 ? 0 : std::clamp<int>(req_w, 640, 3840));
+                        }
                         keyframe_req.store(true);
+                    }
+                    break;
+                case sandbox_stream::MSG_SELECT_DISPLAY:
+                    if (!data.empty()) {
+                        size_t idx = static_cast<size_t>(data[0]);
+                        std::string dj;
+                        {
+                            std::lock_guard<std::mutex> lk(wl_mu);
+                            if (idx < hw.outputs.size()) {
+                                hw.active_output_idx = idx;
+                                hw.rebind_virtual_pointer();
+                                wl_display_flush(hw.dpy);
+                                dj = hw.displays_json();
+                                display_changed.store(true);
+                                keyframe_req.store(true);
+                            }
+                        }
+                        if (!dj.empty()) {
+                            tun->send_msg(sandbox_stream::MSG_DISPLAY_LIST, dj.data(), dj.size());
+                        }
                     }
                     break;
                 case sandbox_stream::MSG_KEYFRAME_REQ:
@@ -428,6 +635,10 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
                 case sandbox_stream::MSG_CLIP_TEXT:
                     if (!data.empty() && has_executable("wl-copy")) {
                         std::string text(data.begin(), data.end());
+                        {
+                            std::lock_guard<std::mutex> lk(clip_mu);
+                            last_clip_text = text;
+                        }
                         int pipefd[2]{-1, -1};
                         if (::pipe(pipefd) == 0) {
                             pid_t p = ::fork();
@@ -512,7 +723,9 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
             std::lock_guard<std::mutex> lk(wl_mu);
             hw.frame_done = false;
             hw.frame_ok = false;
-            hw.cur_frame = zwlr_screencopy_manager_v1_capture_output(hw.sc_mgr, 1, hw.output);
+            struct wl_output *ao = hw.active_output();
+            if (!ao) break;
+            hw.cur_frame = zwlr_screencopy_manager_v1_capture_output(hw.sc_mgr, 1, ao);
             if (!hw.cur_frame) break;
             zwlr_screencopy_frame_v1_add_listener(hw.cur_frame, &kHostFrameListener, &hw);
             wl_display_flush(hw.dpy);
@@ -546,8 +759,11 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
         }
 
         if (hw.frame_ok && !hw.bgra.empty()) {
+            if (display_changed.exchange(false)) enc.reset();
             bool kf = keyframe_req.exchange(false);
-            int max_w = takeover_mode.load() ? (target_host ? 2560 : 1920) : 640;
+            int auto_w = target_host ? 2560 : 1920;
+            int cw = custom_max_w.load();
+            int max_w = takeover_mode.load() ? (cw > 0 ? cw : auto_w) : 640;
             if (sandbox_stream::encode_tile_frame(enc, hw.bgra.data(), static_cast<int>(hw.w),
                                                   static_cast<int>(hw.h), static_cast<int>(hw.w * 4),
                                                   kf, max_w, pkt)) {
@@ -569,6 +785,7 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
     sess_done.store(true);
     tun->close();
     if (rx.joinable()) rx.join();
+    if (clip_tx.joinable()) clip_tx.join();
 }
 
 }  // namespace

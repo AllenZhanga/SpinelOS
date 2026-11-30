@@ -62,12 +62,74 @@ void put_u32(std::vector<uint8_t> &b, uint32_t v) {
     b.push_back(static_cast<uint8_t>(v & 0xFF));
 }
 
+struct RemoteDisplayInfo {
+    int index = 0;
+    std::string name;
+    int w = 0;
+    int h = 0;
+    bool active = false;
+};
+
+void send_remote_mode(const std::shared_ptr<E2eeTunnel> &tun, bool takeover, int max_w) {
+    if (!tun) return;
+    uint16_t mw = static_cast<uint16_t>(std::clamp(max_w, 0, 3840));
+    uint8_t payload[3] = {
+        static_cast<uint8_t>(takeover ? 1 : 0),
+        static_cast<uint8_t>((mw >> 8) & 0xFF),
+        static_cast<uint8_t>(mw & 0xFF),
+    };
+    tun->send_msg(sandbox_stream::MSG_SET_MODE, payload, sizeof(payload));
+}
+
+std::vector<RemoteDisplayInfo> parse_remote_displays_json(const std::string &json) {
+    std::vector<RemoteDisplayInfo> out;
+    size_t pos = 0;
+    while (pos < json.size()) {
+        size_t ob = json.find('{', pos);
+        if (ob == std::string::npos) break;
+        size_t cb = json.find('}', ob);
+        if (cb == std::string::npos) break;
+        std::string obj = json.substr(ob, cb - ob + 1);
+        pos = cb + 1;
+
+        RemoteDisplayInfo d;
+        auto parse_int = [&](const char *key, int &dst) {
+            std::string pat = std::string("\"") + key + "\":";
+            size_t k = obj.find(pat);
+            if (k == std::string::npos) return;
+            k += pat.size();
+            while (k < obj.size() && obj[k] == ' ') ++k;
+            size_t e = k;
+            while (e < obj.size() && (obj[e] == '-' || (obj[e] >= '0' && obj[e] <= '9'))) ++e;
+            if (e > k) {
+                try { dst = std::stoi(obj.substr(k, e - k)); } catch (...) {}
+            }
+        };
+        parse_int("index", d.index);
+        parse_int("w", d.w);
+        parse_int("h", d.h);
+        if (size_t k = obj.find("\"name\":\""); k != std::string::npos) {
+            k += 8;
+            std::string nm;
+            while (k < obj.size() && obj[k] != '"') {
+                if (obj[k] == '\\' && k + 1 < obj.size()) ++k;
+                nm.push_back(obj[k++]);
+            }
+            d.name = nm;
+        }
+        d.active = (obj.find("\"active\":true") != std::string::npos);
+        out.push_back(std::move(d));
+    }
+    return out;
+}
+
 }  // namespace
 
 struct SandboxPipState {
     NativeShellState *ns = nullptr;
 
     GtkWindow *win = nullptr;
+    GtkWidget *outer_box = nullptr;
     GtkWidget *card = nullptr;
     GtkWidget *header_box = nullptr;
     GtkWidget *dot_lbl = nullptr;
@@ -90,9 +152,11 @@ struct SandboxPipState {
     bool visible = false;
     bool minimized = false;
     bool takeover = false;
+    bool fullscreen = false;
     bool last_running = false;
     int pip_req_w = 0;  // 0 = adaptive max fit for current display
     int pip_req_h = 0;
+    int remote_max_w = 0;  // 0 = auto, or 1280/1920/2560/3840
 
     double canvas_press_x = 0.0;
     double canvas_press_y = 0.0;
@@ -113,6 +177,7 @@ struct SandboxPipState {
     std::shared_ptr<E2eeTunnel> remote_tun;
     std::thread remote_thread;
     std::vector<uint8_t> remote_bgra;
+    std::vector<RemoteDisplayInfo> remote_displays;
     int remote_w = 0;
     int remote_h = 0;
 
@@ -599,11 +664,13 @@ void disconnect_remote_tunnel(SandboxPipState *pip) {
         std::lock_guard<std::mutex> lk(pip->remote_mu);
         pip->remote_tun.reset();
         pip->remote_bgra.clear();
+        pip->remote_displays.clear();
         pip->remote_w = 0;
         pip->remote_h = 0;
     }
     pip->remote_mode = false;
     pip->remote_host_mode = false;
+    pip->remote_max_w = 0;
     pip->remote_device_id.clear();
     pip->remote_status.clear();
 }
@@ -659,8 +726,7 @@ void connect_remote_tunnel(SandboxPipState *pip, const std::string &device_id, b
         }
         uint8_t target_byte = host_mode ? 1 : 0;
         shared_tun->send_msg(sandbox_stream::MSG_SESSION_CONFIG, &target_byte, 1);
-        uint8_t mode_byte = init_takeover ? 1 : 0;
-        shared_tun->send_msg(sandbox_stream::MSG_SET_MODE, &mode_byte, 1);
+        send_remote_mode(shared_tun, init_takeover, 0);
 
         g_idle_add(+[](gpointer d) -> gboolean {
             auto *p = static_cast<SandboxPipState *>(d);
@@ -693,6 +759,28 @@ void connect_remote_tunnel(SandboxPipState *pip, const std::string &device_id, b
                     return G_SOURCE_REMOVE;
                 }, pip);
                 break;
+            }
+            if (mtype == sandbox_stream::MSG_CLIP_TEXT && !data.empty()) {
+                auto *txt = new std::string(data.begin(), data.end());
+                g_idle_add(+[](gpointer d) -> gboolean {
+                    std::unique_ptr<std::string> p(static_cast<std::string *>(d));
+                    if (GdkDisplay *dpy = gdk_display_get_default()) {
+                        if (GdkClipboard *cb = gdk_display_get_clipboard(dpy)) {
+                            gdk_clipboard_set_text(cb, p->c_str());
+                        }
+                    }
+                    return G_SOURCE_REMOVE;
+                }, txt);
+                continue;
+            }
+            if (mtype == sandbox_stream::MSG_DISPLAY_LIST && !data.empty()) {
+                std::string raw(data.begin(), data.end());
+                auto parsed = parse_remote_displays_json(raw);
+                {
+                    std::lock_guard<std::mutex> lk(pip->remote_mu);
+                    pip->remote_displays = std::move(parsed);
+                }
+                continue;
             }
             if (mtype == sandbox_stream::MSG_FRAME_TILE) {
                 if (sandbox_stream::decode_tile_frame(dec, data.data(), data.size())) {
@@ -899,8 +987,30 @@ void apply_pip_window_geometry(SandboxPipState *pip) {
         compute_pip_takeover_size(pip->pip_req_w, pip->pip_req_h,
                                   pip->surface_w, pip->surface_h,
                                   mon_w, mon_h, target_w, target_h);
-        gtk_widget_set_size_request(pip->video_da, target_w, target_h);
-        gtk_window_set_default_size(win, -1, -1);
+        if (pip->fullscreen) {
+            if (pip->outer_box) {
+                gtk_widget_set_margin_top(pip->outer_box, 0);
+                gtk_widget_set_margin_bottom(pip->outer_box, 0);
+                gtk_widget_set_margin_start(pip->outer_box, 0);
+                gtk_widget_set_margin_end(pip->outer_box, 0);
+            }
+            gtk_widget_set_size_request(pip->video_da, -1, -1);
+            gtk_widget_set_hexpand(pip->video_da, TRUE);
+            gtk_widget_set_vexpand(pip->video_da, TRUE);
+            gtk_window_fullscreen(win);
+        } else {
+            gtk_window_unfullscreen(win);
+            if (pip->outer_box) {
+                gtk_widget_set_margin_top(pip->outer_box, 24);
+                gtk_widget_set_margin_bottom(pip->outer_box, 34);
+                gtk_widget_set_margin_start(pip->outer_box, 28);
+                gtk_widget_set_margin_end(pip->outer_box, 28);
+            }
+            gtk_widget_set_hexpand(pip->video_da, FALSE);
+            gtk_widget_set_vexpand(pip->video_da, FALSE);
+            gtk_widget_set_size_request(pip->video_da, target_w, target_h);
+            gtk_window_set_default_size(win, -1, -1);
+        }
         gtk_widget_add_css_class(pip->card, "is-takeover");
         if (pip->expand_lbl) gtk_label_set_text(GTK_LABEL(pip->expand_lbl), "画中画");
         if (auto *ctx = pip->expand_icon_da ? static_cast<PipGlyphCtx *>(g_object_get_data(G_OBJECT(pip->expand_icon_da), "pip-glyph-ctx")) : nullptr) {
@@ -910,9 +1020,11 @@ void apply_pip_window_geometry(SandboxPipState *pip) {
         gtk_widget_set_tooltip_text(pip->btn_expand, "缩小回悬浮画中画");
         gtk_widget_set_visible(pip->btn_size, TRUE);
         if (pip->btn_size) {
-            std::string slbl = (pip->pip_req_w <= 0)
-                ? ("适应 (" + std::to_string(target_w) + "×" + std::to_string(target_h) + ") ▾")
-                : (std::to_string(target_w) + "×" + std::to_string(target_h) + " ▾");
+            std::string slbl = pip->fullscreen
+                ? "全屏显示 ▾"
+                : ((pip->pip_req_w <= 0)
+                       ? ("适应 (" + std::to_string(target_w) + "×" + std::to_string(target_h) + ") ▾")
+                       : (std::to_string(target_w) + "×" + std::to_string(target_h) + " ▾"));
             gtk_menu_button_set_label(GTK_MENU_BUTTON(pip->btn_size), slbl.c_str());
         }
         gtk_widget_set_visible(pip->btn_reset, !pip->remote_mode);
@@ -924,6 +1036,18 @@ void apply_pip_window_geometry(SandboxPipState *pip) {
                                       : "正在远程操控平行桌面 · 按 Ctrl+Shift+Esc 退出")
                                : "正在操控平行桌面 · 按 Ctrl+Shift+Esc 退出");
     } else {
+        if (pip->fullscreen) {
+            pip->fullscreen = false;
+            gtk_window_unfullscreen(win);
+            if (pip->outer_box) {
+                gtk_widget_set_margin_top(pip->outer_box, 24);
+                gtk_widget_set_margin_bottom(pip->outer_box, 34);
+                gtk_widget_set_margin_start(pip->outer_box, 28);
+                gtk_widget_set_margin_end(pip->outer_box, 28);
+            }
+            gtk_widget_set_hexpand(pip->video_da, FALSE);
+            gtk_widget_set_vexpand(pip->video_da, FALSE);
+        }
         gtk_widget_set_size_request(pip->video_da, 384, 216);
         gtk_window_set_default_size(win, -1, -1);
         gtk_widget_remove_css_class(pip->card, "is-takeover");
@@ -1087,6 +1211,24 @@ void rebuild_size_popover_items(SandboxPipState *pip) {
     };
 
     add_sec("接管窗口大小");
+    {
+        std::string fs_txt = pip->fullscreen ? "✓ 退出全屏显示" : "    全屏显示";
+        GtkWidget *fs_b = gtk_button_new_with_label(fs_txt.c_str());
+        gtk_button_set_has_frame(GTK_BUTTON(fs_b), FALSE);
+        gtk_widget_add_css_class(fs_b, "spinel-ctx-item");
+        if (GtkWidget *ch = gtk_button_get_child(GTK_BUTTON(fs_b))) {
+            gtk_widget_set_halign(ch, GTK_ALIGN_START);
+        }
+        g_object_set_data(G_OBJECT(fs_b), "pip-self", pip);
+        g_signal_connect(fs_b, "clicked", G_CALLBACK(+[](GtkButton *btn, gpointer) {
+            auto *p = static_cast<SandboxPipState *>(g_object_get_data(G_OBJECT(btn), "pip-self"));
+            if (!p) return;
+            p->fullscreen = !p->fullscreen;
+            if (p->size_popover) gtk_popover_popdown(GTK_POPOVER(p->size_popover));
+            apply_pip_window_geometry(p);
+        }), nullptr);
+        gtk_box_append(GTK_BOX(pip->size_popover_box), fs_b);
+    }
     struct WinPreset {
         const char *label;
         int w;
@@ -1101,7 +1243,7 @@ void rebuild_size_popover_items(SandboxPipState *pip) {
         {"1024 × 576 (紧凑)", 1024, 576},
     };
     for (const auto &pr : kWinPresets) {
-        bool active = (pip->pip_req_w == pr.w && pip->pip_req_h == pr.h);
+        bool active = (!pip->fullscreen && pip->pip_req_w == pr.w && pip->pip_req_h == pr.h);
         std::string txt = std::string(active ? "✓ " : "    ") + pr.label;
         GtkWidget *b = gtk_button_new_with_label(txt.c_str());
         gtk_button_set_has_frame(GTK_BUTTON(b), FALSE);
@@ -1115,12 +1257,91 @@ void rebuild_size_popover_items(SandboxPipState *pip) {
         g_signal_connect(b, "clicked", G_CALLBACK(+[](GtkButton *btn, gpointer) {
             auto *p = static_cast<SandboxPipState *>(g_object_get_data(G_OBJECT(btn), "pip-self"));
             if (!p) return;
+            p->fullscreen = false;
             p->pip_req_w = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "pip-w"));
             p->pip_req_h = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "pip-h"));
             if (p->size_popover) gtk_popover_popdown(GTK_POPOVER(p->size_popover));
             apply_pip_window_geometry(p);
         }), nullptr);
         gtk_box_append(GTK_BOX(pip->size_popover_box), b);
+    }
+
+    if (pip->remote_mode) {
+        gtk_box_append(GTK_BOX(pip->size_popover_box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+        add_sec("远程画质上限");
+        struct QualPreset {
+            const char *label;
+            int max_w;
+        };
+        static const QualPreset kQualPresets[] = {
+            {"自动（推荐）", 0},
+            {"流畅 720p (1280px)", 1280},
+            {"高清 1080p (1920px)", 1920},
+            {"超清 2K (2560px)", 2560},
+            {"原画 4K (3840px)", 3840},
+        };
+        for (const auto &qp : kQualPresets) {
+            bool active = (pip->remote_max_w == qp.max_w);
+            std::string txt = std::string(active ? "✓ " : "    ") + qp.label;
+            GtkWidget *b = gtk_button_new_with_label(txt.c_str());
+            gtk_button_set_has_frame(GTK_BUTTON(b), FALSE);
+            gtk_widget_add_css_class(b, "spinel-ctx-item");
+            if (GtkWidget *ch = gtk_button_get_child(GTK_BUTTON(b))) {
+                gtk_widget_set_halign(ch, GTK_ALIGN_START);
+            }
+            g_object_set_data(G_OBJECT(b), "pip-mw", GINT_TO_POINTER(qp.max_w));
+            g_object_set_data(G_OBJECT(b), "pip-self", pip);
+            g_signal_connect(b, "clicked", G_CALLBACK(+[](GtkButton *btn, gpointer) {
+                auto *p = static_cast<SandboxPipState *>(g_object_get_data(G_OBJECT(btn), "pip-self"));
+                if (!p) return;
+                p->remote_max_w = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "pip-mw"));
+                if (p->size_popover) gtk_popover_popdown(GTK_POPOVER(p->size_popover));
+                std::shared_ptr<E2eeTunnel> tun;
+                {
+                    std::lock_guard<std::mutex> lk(p->remote_mu);
+                    tun = p->remote_tun;
+                }
+                send_remote_mode(tun, p->takeover, p->remote_max_w);
+            }), nullptr);
+            gtk_box_append(GTK_BOX(pip->size_popover_box), b);
+        }
+
+        std::vector<RemoteDisplayInfo> disps;
+        {
+            std::lock_guard<std::mutex> lk(pip->remote_mu);
+            disps = pip->remote_displays;
+        }
+        if (disps.size() > 1) {
+            gtk_box_append(GTK_BOX(pip->size_popover_box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+            add_sec("切换远程显示器");
+            for (const auto &di : disps) {
+                std::string res = (di.w > 0 && di.h > 0)
+                    ? (" (" + std::to_string(di.w) + "×" + std::to_string(di.h) + ")")
+                    : "";
+                std::string txt = std::string(di.active ? "✓ " : "    ") + di.name + res;
+                GtkWidget *b = gtk_button_new_with_label(txt.c_str());
+                gtk_button_set_has_frame(GTK_BUTTON(b), FALSE);
+                gtk_widget_add_css_class(b, "spinel-ctx-item");
+                if (GtkWidget *ch = gtk_button_get_child(GTK_BUTTON(b))) {
+                    gtk_widget_set_halign(ch, GTK_ALIGN_START);
+                }
+                g_object_set_data(G_OBJECT(b), "pip-didx", GINT_TO_POINTER(di.index));
+                g_object_set_data(G_OBJECT(b), "pip-self", pip);
+                g_signal_connect(b, "clicked", G_CALLBACK(+[](GtkButton *btn, gpointer) {
+                    auto *p = static_cast<SandboxPipState *>(g_object_get_data(G_OBJECT(btn), "pip-self"));
+                    if (!p) return;
+                    uint8_t idx = static_cast<uint8_t>(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "pip-didx")));
+                    if (p->size_popover) gtk_popover_popdown(GTK_POPOVER(p->size_popover));
+                    std::shared_ptr<E2eeTunnel> tun;
+                    {
+                        std::lock_guard<std::mutex> lk(p->remote_mu);
+                        tun = p->remote_tun;
+                    }
+                    if (tun) tun->send_msg(sandbox_stream::MSG_SELECT_DISPLAY, &idx, 1);
+                }), nullptr);
+                gtk_box_append(GTK_BOX(pip->size_popover_box), b);
+            }
+        }
     }
 
     if (!pip->remote_mode) {
@@ -1343,6 +1564,7 @@ void init_sandbox_pip(NativeShellState *ns) {
     gtk_widget_set_visible(GTK_WIDGET(win), FALSE);
 
     pip->win = win;
+    pip->outer_box = outer;
     pip->card = card;
     pip->header_box = header;
     pip->dot_lbl = dot;
@@ -1399,20 +1621,14 @@ void init_sandbox_pip(NativeShellState *ns) {
     g_signal_connect(btn_expand, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
         auto *p = static_cast<SandboxPipState *>(d);
         p->takeover = !p->takeover;
-        if (auto tun = grab_remote_tun(p)) {
-            uint8_t mb = p->takeover ? 1 : 0;
-            tun->send_msg(sandbox_stream::MSG_SET_MODE, &mb, 1);
-        }
+        send_remote_mode(grab_remote_tun(p), p->takeover, p->remote_max_w);
         apply_pip_window_geometry(p);
     }), pip);
     g_signal_connect(btn_min, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
         auto *p = static_cast<SandboxPipState *>(d);
         p->takeover = false;
         p->minimized = true;
-        if (auto tun = grab_remote_tun(p)) {
-            uint8_t mb = 0;
-            tun->send_msg(sandbox_stream::MSG_SET_MODE, &mb, 1);
-        }
+        send_remote_mode(grab_remote_tun(p), false, p->remote_max_w);
         apply_pip_window_geometry(p);
         sync_pip_state(p);
     }), pip);
@@ -1506,10 +1722,7 @@ void init_sandbox_pip(NativeShellState *ns) {
             p->canvas_drag_moved = false;
             if (!was_drag) {
                 p->takeover = true;
-                if (auto tun = grab_remote_tun(p)) {
-                    uint8_t mb = 1;
-                    tun->send_msg(sandbox_stream::MSG_SET_MODE, &mb, 1);
-                }
+                send_remote_mode(grab_remote_tun(p), true, p->remote_max_w);
                 apply_pip_window_geometry(p);
             }
             return;
@@ -1563,10 +1776,7 @@ void init_sandbox_pip(NativeShellState *ns) {
                 wl_display_flush(p->wl_dpy);
             }
             p->takeover = false;
-            if (auto tun = grab_remote_tun(p)) {
-                uint8_t mb = 0;
-                tun->send_msg(sandbox_stream::MSG_SET_MODE, &mb, 1);
-            }
+            send_remote_mode(grab_remote_tun(p), false, p->remote_max_w);
             apply_pip_window_geometry(p);
             return TRUE;
         }

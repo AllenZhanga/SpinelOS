@@ -9,11 +9,11 @@ struct MenuBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("Spinel 远程沙箱", systemImage: "sparkles.rectangle.stack")
+                Label("Spinel 远程控制", systemImage: "sparkles.rectangle.stack")
                     .font(.headline)
                 Spacer()
                 if let active = model.connectedPeerName {
-                    Text("已连: \(active)")
+                    Text("\(model.connectedHostMode ? "主机" : "沙箱"): \(active)")
                         .font(.caption2)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
@@ -64,7 +64,7 @@ struct MenuBarView: View {
             }
         }
         .padding(14)
-        .frame(width: 360)
+        .frame(width: 400)
     }
 
     private var serverFields: some View {
@@ -184,13 +184,18 @@ struct MenuBarView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(peer.name.isEmpty ? peer.deviceID : peer.name)
                                         .font(.callout.weight(.medium))
-                                    HStack(spacing: 6) {
+                                    HStack(spacing: 5) {
                                         Text(peer.online ? "在线" : "离线")
-                                        Text("·")
-                                        Text(peer.allowRemote ? "允许接管" : "未开启接管")
-                                        if peer.sandboxRunning {
-                                            Text("· 沙箱运行中")
-                                                .foregroundStyle(.green)
+                                        if peer.allowHostRemote {
+                                            Text("· 主机可控")
+                                                .foregroundStyle(.blue)
+                                        }
+                                        if peer.allowRemote {
+                                            Text(peer.sandboxRunning ? "· 沙箱运行中" : "· 沙箱可连")
+                                                .foregroundStyle(peer.sandboxRunning ? .green : .secondary)
+                                        }
+                                        if !peer.allowHostRemote && !peer.allowRemote {
+                                            Text("· 仅主控端")
                                         }
                                     }
                                     .font(.caption2)
@@ -199,12 +204,21 @@ struct MenuBarView: View {
 
                                 Spacer()
 
-                                Button("画中画") {
-                                    model.connectPeer(peer, closePopover: closePopover)
+                                HStack(spacing: 6) {
+                                    Button("控制主机") {
+                                        model.connectPeer(peer, hostMode: true, closePopover: closePopover)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                    .disabled(model.busy || !peer.online || !peer.allowHostRemote)
+
+                                    Button("沙箱") {
+                                        model.connectPeer(peer, hostMode: false, closePopover: closePopover)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .disabled(model.busy || !peer.online || !peer.allowRemote)
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                                .disabled(model.busy || !peer.online || !peer.allowRemote)
                             }
                             .padding(8)
                             .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))

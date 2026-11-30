@@ -18,6 +18,7 @@ final class RelayAppModel: ObservableObject {
     @Published var statusText: String = ""
     @Published var isError: Bool = false
     @Published var connectedPeerName: String?
+    @Published var connectedHostMode: Bool = false
 
     private var pipController: PipWindowController?
 
@@ -179,31 +180,35 @@ final class RelayAppModel: ObservableObject {
         showNotice("已退出 Spinel ID")
     }
 
-    func connectPeer(_ peer: RelayPeerDevice, closePopover: @escaping @MainActor @Sendable () -> Void) {
+    func connectPeer(_ peer: RelayPeerDevice, hostMode: Bool, closePopover: @escaping @MainActor @Sendable () -> Void) {
         disconnectPiP()
         busy = true
-        showNotice("正在加密连接 \(peer.name)...")
+        let targetLabel = hostMode ? "主机桌面" : "平行沙箱"
         let peerID = peer.deviceID
         let peerName = peer.name.isEmpty ? peer.deviceID : peer.name
+        showNotice("正在加密连接 \(peerName)（\(targetLabel)）...")
         let cmdToCtrl = config.mapCommandToCtrl
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
-                let tunnel = try E2eeTunnel.dialRemoteHost(targetDeviceID: peerID)
+                let tunnel = try E2eeTunnel.dialRemoteHost(targetDeviceID: peerID, hostMode: hostMode)
                 Task { @MainActor [weak self] in
                     guard let self else {
                         tunnel.close()
                         return
                     }
                     self.busy = false
-                    self.showNotice("已连接 \(peerName)（\(tunnel.transportLabel)）")
+                    self.showNotice("已连接 \(peerName)（\(targetLabel) · \(tunnel.transportLabel)）")
                     self.connectedPeerName = peerName
+                    self.connectedHostMode = hostMode
                     let ctrl = PipWindowController(
                         peerName: peerName,
+                        hostMode: hostMode,
                         tunnel: tunnel,
                         mapCommandToCtrl: cmdToCtrl
                     ) { [weak self] in
                         self?.connectedPeerName = nil
+                        self?.connectedHostMode = false
                         self?.pipController = nil
                     }
                     self.pipController = ctrl
@@ -223,5 +228,6 @@ final class RelayAppModel: ObservableObject {
         pipController?.disconnectAndClose()
         pipController = nil
         connectedPeerName = nil
+        connectedHostMode = false
     }
 }

@@ -11,8 +11,8 @@ enum MsgType : uint8_t {
     MSG_MOUSE_BTN  = 3,
     MSG_MOUSE_AXIS = 4,
     MSG_KEY_EVENT  = 5,
-    MSG_SET_MODE   = 6,   // 0=preview (scaled), 1=takeover (full)
-    MSG_CLIP_TEXT  = 7,
+    MSG_SET_MODE   = 6,   // [0]: 0=preview, 1=takeover; optional [1..2]: u16 BE max_w (0=auto)
+    MSG_CLIP_TEXT  = 7,   // bidirectional UTF-8 clipboard text
     MSG_LAUNCH_APP = 8,
     MSG_KEYFRAME_REQ = 9,
     MSG_BYE        = 10,
@@ -20,6 +20,8 @@ enum MsgType : uint8_t {
     MSG_AI_ACTION  = 12,
     MSG_SESSION_CONFIG = 13, // payload[0]: 0=sandbox, 1=host desktop
     MSG_SESSION_ERROR  = 14, // UTF-8 error message from host before close
+    MSG_DISPLAY_LIST   = 15, // host -> client UTF-8 JSON array of available outputs
+    MSG_SELECT_DISPLAY = 16, // client -> host payload[0]: output index (0..N-1)
 };
 
 struct TileEncoderState {

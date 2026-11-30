@@ -13,6 +13,41 @@ public enum SandboxMsgType: UInt8, Sendable {
     case launchApp = 8
     case keyframeReq = 9
     case bye = 10
+    case aiState = 11
+    case aiAction = 12
+    case sessionConfig = 13
+    case sessionError = 14
+    case displayList = 15
+    case selectDisplay = 16
+}
+
+public struct RemoteDisplayInfo: Codable, Identifiable, Equatable, Sendable {
+    public var id: Int { index }
+    public let index: Int
+    public let name: String
+    public let w: Int
+    public let h: Int
+    public let active: Bool
+
+    public init(index: Int, name: String, w: Int, h: Int, active: Bool) {
+        self.index = index
+        self.name = name
+        self.w = w
+        self.h = h
+        self.active = active
+    }
+}
+
+public enum SandboxModePayload {
+    public static func encode(takeover: Bool, maxWidth: Int = 0) -> Data {
+        let clamped = max(0, min(3840, maxWidth))
+        let mw = UInt16(clamped)
+        return Data([
+            takeover ? 1 : 0,
+            UInt8((mw >> 8) & 0xFF),
+            UInt8(mw & 0xFF)
+        ])
+    }
 }
 
 public enum SpinelCrypto {

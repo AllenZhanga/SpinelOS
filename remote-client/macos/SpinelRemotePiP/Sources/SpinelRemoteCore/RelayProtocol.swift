@@ -28,6 +28,7 @@ public struct RelayPeerDevice: Codable, Identifiable, Sendable {
     public let pubKeyHex: String
     public let online: Bool
     public let allowRemote: Bool
+    public let allowHostRemote: Bool
     public let sandboxRunning: Bool
     public let lanAddrs: [String]
     public let ipv6Addrs: [String]
@@ -40,6 +41,7 @@ public struct RelayPeerDevice: Codable, Identifiable, Sendable {
         case pubKeyHex = "pub_key_hex"
         case online
         case allowRemote = "allow_remote"
+        case allowHostRemote = "allow_host_remote"
         case sandboxRunning = "sandbox_running"
         case lanAddrs = "lan_addrs"
         case ipv6Addrs = "ipv6_addrs"
@@ -54,6 +56,7 @@ public struct RelayPeerDevice: Codable, Identifiable, Sendable {
         pubKeyHex = try c.decodeIfPresent(String.self, forKey: .pubKeyHex) ?? ""
         online = try c.decodeIfPresent(Bool.self, forKey: .online) ?? false
         allowRemote = try c.decodeIfPresent(Bool.self, forKey: .allowRemote) ?? false
+        allowHostRemote = try c.decodeIfPresent(Bool.self, forKey: .allowHostRemote) ?? false
         sandboxRunning = try c.decodeIfPresent(Bool.self, forKey: .sandboxRunning) ?? false
         lanAddrs = try c.decodeIfPresent([String].self, forKey: .lanAddrs) ?? []
         ipv6Addrs = try c.decodeIfPresent([String].self, forKey: .ipv6Addrs) ?? []
@@ -816,7 +819,7 @@ public final class E2eeTunnel: @unchecked Sendable {
         rconn?.close()
     }
 
-    public static func dialRemoteHost(targetDeviceID: String) throws -> E2eeTunnel {
+    public static func dialRemoteHost(targetDeviceID: String, hostMode: Bool = false) throws -> E2eeTunnel {
         let cfg = RelayStore.loadConfig()
         guard cfg.isLoggedIn else {
             throw RelayError.message("请先在菜单栏登录 Spinel ID")
@@ -835,6 +838,7 @@ public final class E2eeTunnel: @unchecked Sendable {
             "device_name": cfg.deviceName,
             "pub_key_hex": pubHex,
             "allow_remote": false,
+            "allow_host_remote": false,
             "ephemeral": true,
             "lan_addrs": lan,
             "ipv6_addrs": v6
@@ -847,7 +851,11 @@ public final class E2eeTunnel: @unchecked Sendable {
             throw RelayError.message("找不到目标设备 \(targetDeviceID)")
         }
         guard peer.online else { throw RelayError.message("目标设备当前不在线") }
-        guard peer.allowRemote else { throw RelayError.message("目标设备未开启「允许远程接管平行沙箱」") }
+        if hostMode {
+            guard peer.allowHostRemote else { throw RelayError.message("目标设备未开启「允许远程控制主机桌面」") }
+        } else {
+            guard peer.allowRemote else { throw RelayError.message("目标设备未开启「允许远程接管平行沙箱」") }
+        }
 
         let (ufd, uport) = NetworkCandidates.createDualStackUDPSocket()
         let myCands = NetworkCandidates.buildCandidates(udpFD: ufd, localPort: uport, cfg: cfg)

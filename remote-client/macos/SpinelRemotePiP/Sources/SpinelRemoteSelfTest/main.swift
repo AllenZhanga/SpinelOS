@@ -83,6 +83,23 @@ enum SpinelRemoteSelfTest {
         check(MacToLinuxKeymap.evdevCode(for: 55, mapCommandToCtrl: true) == 29, "Cmd->Ctrl")
         check(MacToLinuxKeymap.evdevCode(for: 55, mapCommandToCtrl: false) == 125, "Cmd->Meta")
 
+        // 5. Host remote control protocol messages, peer decoding & display list
+        check(SandboxMsgType.sessionConfig.rawValue == 13, "sessionConfig id")
+        check(SandboxMsgType.sessionError.rawValue == 14, "sessionError id")
+        check(SandboxMsgType.displayList.rawValue == 15, "displayList id")
+        check(SandboxMsgType.selectDisplay.rawValue == 16, "selectDisplay id")
+
+        let modePayload = SandboxModePayload.encode(takeover: true, maxWidth: 2560)
+        check(modePayload == Data([1, 0x0A, 0x00]), "mode payload 2560")
+
+        let peerJSON = #"{"device_id":"d1","name":"Desk","online":true,"allow_remote":false,"allow_host_remote":true}"#
+        let decodedPeer = try? JSONDecoder().decode(RelayPeerDevice.self, from: Data(peerJSON.utf8))
+        check(decodedPeer?.allowHostRemote == true && decodedPeer?.allowRemote == false, "decode allow_host_remote")
+
+        let dispJSON = #"[{"index":0,"name":"DP-1","w":2560,"h":1440,"active":true},{"index":1,"name":"HDMI-A-1","w":1920,"h":1080,"active":false}]"#
+        let decodedDisps = try? JSONDecoder().decode([RemoteDisplayInfo].self, from: Data(dispJSON.utf8))
+        check(decodedDisps?.count == 2 && decodedDisps?[0].name == "DP-1" && decodedDisps?[1].w == 1920, "decode displays")
+
         print("All SpinelRemoteCore self-tests passed.")
     }
 }

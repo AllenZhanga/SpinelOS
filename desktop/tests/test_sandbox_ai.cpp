@@ -197,7 +197,8 @@ void test_relay_crypto_and_stream() {
     EXPECT(loaded_rc.server_addr == "127.0.0.1:7443" && loaded_rc.allow_remote && loaded_rc.allow_host_remote);
     EXPECT(relay_state_json().find("\"allow_host_remote\":true") != std::string::npos);
 
-    EXPECT(sandbox_stream::MSG_SESSION_CONFIG == 13 && sandbox_stream::MSG_SESSION_ERROR == 14);
+    EXPECT(sandbox_stream::MSG_SESSION_CONFIG == 13 && sandbox_stream::MSG_SESSION_ERROR == 14 &&
+           sandbox_stream::MSG_DISPLAY_LIST == 15 && sandbox_stream::MSG_SELECT_DISPLAY == 16);
 
     rc.account.clear();
     rc.token.clear();
