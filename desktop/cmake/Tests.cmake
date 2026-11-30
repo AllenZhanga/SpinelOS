@@ -22,6 +22,12 @@ target_link_libraries(spinel-default-apps-probe PRIVATE PkgConfig::GIO_UNIX)
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
+    add_test(NAME spinel_login_policy COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_login_policy.py" --repo "${CMAKE_CURRENT_SOURCE_DIR}/..")
+    set_tests_properties(spinel_login_policy PROPERTIES TIMEOUT 15)
+    add_test(NAME spinel_keyring_pam COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_keyring_pam.py" --repo "${CMAKE_CURRENT_SOURCE_DIR}/..")
+    set_tests_properties(spinel_keyring_pam PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77)
     add_test(NAME spinel_component_configuration
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_component_build.py"
             --cmake "${CMAKE_COMMAND}" --source "${CMAKE_CURRENT_SOURCE_DIR}")

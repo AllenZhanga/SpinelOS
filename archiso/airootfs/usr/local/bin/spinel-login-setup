@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Configure console-login keyring integration without reading users' secrets.
+set -euo pipefail
+root=/
+password_login=false
+while (($#)); do
+  case "$1" in
+    --root) root=${2:?}; shift 2 ;;
+    --integrate) shift ;;
+    --password-login) password_login=true; shift ;;
+    --help) echo 'Usage: spinel-login-setup [--root OFFLINE_ROOT] [--integrate | --password-login]'
+      echo 'Integrate PAM while preserving login mode; --password-login disables tty1 autologin on the next login.'
+      exit 0 ;;
+    *) echo "Unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+root=$(realpath "$root")
+[[ $root != / || $EUID == 0 ]] || { echo 'Run with sudo to configure system login.' >&2; exit 1; }
+if [[ $root == / && ! -f /usr/lib/security/pam_gnome_keyring.so ]]; then
+  echo 'gnome-keyring PAM module is missing. Install gnome-keyring and libsecret first.' >&2
+  exit 1
+fi
+base=${root%/}
+pam="$base/etc/pam.d"
+backup="$base/etc/spinelos/login-backup"
+getty="$base/etc/systemd/system/getty@tty1.service.d"
+if [[ $root != / ]]; then
+  for path in "$pam" "$backup" "$getty"; do
+    case $(realpath -m "$path") in
+      "$root"/*) ;;
+      *) echo "Configuration escapes offline root: $path" >&2; exit 1 ;;
+    esac
+  done
+fi
+# Preflight every file before changing PAM or the next-login policy.
+for name in login passwd; do
+  [[ -f "$pam/$name" && ! -L "$pam/$name" ]] || { echo "Unsupported PAM file: $pam/$name" >&2; exit 1; }
+  awk '
+    /^# BEGIN SpinelOS keyring$/ { if (inside) exit 1; inside=1; next }
+    /^# END SpinelOS keyring$/ { if (!inside) exit 1; inside=0; next }
+    END { if (inside) exit 1 }
+  ' "$pam/$name" || { echo "Invalid managed PAM block: $name" >&2; exit 1; }
+done
+if [[ $password_login == true ]]; then
+  # Do not silently override an administrator's other getty policy.
+  for file in "$getty"/*.conf; do
+    [[ -e $file || -L $file ]] || continue
+    [[ ! -L $file ]] || { echo "Unsupported getty symlink: $file" >&2; exit 1; }
+    if [[ ${file##*/} != autologin.conf ]] && grep -q -- '--autologin' "$file"; then
+      echo "Custom autologin policy needs manual review: $file" >&2; exit 1
+    fi
+  done
+fi
+[[ ! -L $backup ]] || { echo 'Refusing a symlinked backup directory.' >&2; exit 1; }
+mkdir -p "$backup"
+chmod 700 "$backup"
+temporary=''
+trap '[[ -z $temporary ]] || rm -f -- "$temporary"' EXIT
+for name in login passwd; do
+  original="$pam/$name"
+  if [[ ! -e "$backup/$name" ]]; then
+    cp -p -- "$original" "$backup/$name"
+  fi
+  temporary=$(mktemp "$pam/.spinel-keyring.XXXXXX")
+  awk '
+    /^# BEGIN SpinelOS keyring$/ { inside=1; next }
+    /^# END SpinelOS keyring$/ { inside=0; next }
+    !inside { print }
+  ' "$original" > "$temporary"
+  # Preserve independently managed keyring rules; add only missing phases.
+  rules=''
+  if [[ $name == login ]]; then
+    if ! grep -Eq '^[[:space:]]*-?auth[[:space:]][^#]*pam_gnome_keyring[.]so([[:space:]]|$)' "$temporary"; then
+      rules+=$'auth       optional     pam_gnome_keyring.so\n'
+    fi
+    if ! grep -Eq '^[[:space:]]*-?session[[:space:]][^#]*pam_gnome_keyring[.]so([[:space:]]|$)' "$temporary"; then
+      rules+=$'session    optional     pam_gnome_keyring.so auto_start\n'
+    fi
+  fi
+  if ! grep -Eq '^[[:space:]]*-?password[[:space:]][^#]*pam_gnome_keyring[.]so([[:space:]]|$)' "$temporary"; then
+    rules+=$'password   optional     pam_gnome_keyring.so use_authtok\n'
+  fi
+  if [[ -n $rules ]]; then
+    printf '# BEGIN SpinelOS keyring\n%s# END SpinelOS keyring\n' "$rules" >> "$temporary"
+  fi
+  chmod --reference="$original" "$temporary"
+  if [[ $EUID == 0 ]]; then chown --reference="$original" "$temporary"; fi
+  if cmp -s "$original" "$temporary"; then rm -f "$temporary"; else mv -fT "$temporary" "$original"; fi
+  temporary=''
+done
+if [[ $password_login == true ]]; then
+  mkdir -p "$getty"
+  if [[ -f "$getty/autologin.conf" ]]; then
+    [[ -e "$backup/autologin.conf" ]] || cp -p "$getty/autologin.conf" "$backup/autologin.conf"
+    rm -- "$getty/autologin.conf"
+  fi
+  # No ExecStart override: retain the distribution's authenticated login.
+  if [[ ! -e "$getty/session-class.conf" ]]; then
+    temporary=$(mktemp "$getty/.spinel-session-class.XXXXXX")
+    printf '[Service]\nEnvironment=XDG_SESSION_CLASS=user\n' > "$temporary"
+    chmod 644 "$temporary"
+    mv -fT "$temporary" "$getty/session-class.conf"
+    temporary=''
+  fi
+  if [[ $root == / ]]; then systemctl daemon-reload; fi
+  echo 'Password login configured for the next login. The current session was not restarted.'
+fi
+echo 'PAM keyring integration ready. Existing keyrings and login credentials were not modified.'

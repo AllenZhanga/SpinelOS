@@ -493,7 +493,7 @@ foreach(target spinel-shell spinel-webui spinel-terminal spinel-files spinel-scr
         install(TARGETS ${target} DESTINATION bin)
     endif()
 endforeach()
-install(PROGRAMS ../archiso/airootfs/usr/local/bin/spinel-windows ../archiso/airootfs/usr/local/bin/spinel-wine ../archiso/airootfs/usr/local/bin/spinel-proton ../archiso/airootfs/usr/local/bin/spinel-pkg DESTINATION bin)
+install(PROGRAMS ../archiso/airootfs/usr/local/bin/spinel-login-setup ../archiso/airootfs/usr/local/bin/spinel-windows ../archiso/airootfs/usr/local/bin/spinel-wine ../archiso/airootfs/usr/local/bin/spinel-proton ../archiso/airootfs/usr/local/bin/spinel-pkg DESTINATION bin)
 if(SPINEL_BUILD_WEBUI)
     install(DIRECTORY ui/ DESTINATION share/spinel-shell/ui)
 endif()

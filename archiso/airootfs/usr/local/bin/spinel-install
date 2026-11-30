@@ -9,7 +9,7 @@ FS_TYPE="ext4"
 USERNAME="gamer"
 HOSTNAME="spinelos"
 TIMEZONE="Asia/Shanghai"
-AUTOLOGIN="true"
+AUTOLOGIN="false"
 OS_PROBER="false"
 INSTALL_ROOT_MOUNTED=false
 
@@ -23,7 +23,7 @@ while [[ $# -gt 0 ]]; do
     --username) USERNAME="${2:-}"; shift 2 ;;
     --hostname) HOSTNAME="${2:-}"; shift 2 ;;
     --timezone) TIMEZONE="${2:-}"; shift 2 ;;
-    --autologin) AUTOLOGIN="${2:-true}"; shift 2 ;;
+    --autologin) AUTOLOGIN="${2:-false}"; shift 2 ;;
     --os-prober) OS_PROBER="${2:-false}"; shift 2 ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
@@ -314,7 +314,7 @@ if [[ -f "$SFS_PATH" ]]; then
       if [[ -d $adapter_data ]]; then mkdir -p "/mnt$adapter_data"; cp -a "$adapter_data/." "/mnt$adapter_data/"; fi
     done
   fi
-  for ime_bin in spinel-ime spinel-ime-query spinel-ime-ctl spinel-ime-try spinel-ime-session spinel-ime-install; do
+  for ime_bin in spinel-ime spinel-ime-query spinel-ime-ctl spinel-ime-try spinel-ime-session spinel-ime-install spinel-login-setup; do
     [[ ! -x /usr/local/bin/$ime_bin ]] || install -Dm755 "/usr/local/bin/$ime_bin" "/mnt/usr/local/bin/$ime_bin"
   done
   for ime_data in /usr/local/share/spinel-ime /usr/local/share/licenses/spinel-ime /usr/local/share/doc/spinel-ime; do
@@ -485,6 +485,9 @@ if [ -z "\${DISPLAY:-}" ] && [ -z "\${WAYLAND_DISPLAY:-}" ] && [ "\$(tty 2>/dev/
   exec /usr/local/bin/start-spinel-desktop
 fi
 EOF
+
+# Apply the same optional PAM additions as local upgrades, preserving custom rules.
+arch-chroot /mnt /usr/local/bin/spinel-login-setup --integrate
 
 mkdir -p /mnt/etc/systemd/system/getty@tty1.service.d
 if [[ "$AUTOLOGIN" == "true" ]]; then

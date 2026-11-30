@@ -101,6 +101,8 @@ Most Arch derivatives simply bundle themes or pre-installed packages on top of K
 4. **Install to Disk**: Launch **Install Spinel OS** (`spinel-install`) from the Live desktop to configure target disk, Btrfs `@`/`@home`/`@snapshots` layout, hostname, user account, and dual-boot detection.
 
 > [!IMPORTANT]
+> **Login**: New installations default to authenticated console login with an encrypted login keyring. Existing upgrades preserve the selected login mode. See [login and keyring integration](docs/LOGIN_AND_KEYRING.md) for opt-in migration.
+
 > **Live Environment Note**: The Live ISO auto-logs into demo user `gamer` with passwordless `sudo` for rapid evaluation and VM testing. Set a strong password for your system account when installing to disk.
 
 ---

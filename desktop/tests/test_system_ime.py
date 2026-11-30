@@ -31,6 +31,21 @@ with tempfile.TemporaryDirectory(prefix='spinel-system-ime-') as tmp:
     root = Path(tmp)
     payload, installed = root / 'payload', root / 'installed'
     installed.mkdir()
+    pam = installed / 'etc/pam.d'
+    pam.mkdir(parents=True)
+    pam_originals = {}
+    for name in ('login', 'passwd'):
+        text = (repo / 'archiso/airootfs/etc/pam.d' / name).read_text()
+        text = text.split('# BEGIN SpinelOS keyring')[0]
+        (pam / name).write_text(text)
+        pam_originals[name] = text
+    getty = installed / 'etc/systemd/system/getty@tty1.service.d/autologin.conf'
+    getty.parent.mkdir(parents=True)
+    getty.write_text('autologin choice must survive upgrades')
+    keys = installed / 'home/user/.local/share/keyrings/Default_Keyring.keyring'
+    keys.parent.mkdir(parents=True)
+    keys.write_bytes(b'private encrypted fixture, never rewrite')
+
     subprocess.run(['bash', str(repo / 'scripts/stage-ime.sh'), str(build), str(payload)], check=True)
     # Local upgrades carry every shared desktop binary/helper, including the
     # screenshot editor and entry script; all must pass the runtime allowlist.
@@ -75,6 +90,11 @@ with tempfile.TemporaryDirectory(prefix='spinel-system-ime-') as tmp:
         subprocess.run(['bash', str(installer), '--source', str(payload), '--root', str(installed)], check=True)
         assert reader.read() == b'old executing inode'
     assert words.read_bytes() == b'preserve personal words'
+    assert keys.read_bytes() == b'private encrypted fixture, never rewrite'
+    assert getty.read_text() == 'autologin choice must survive upgrades'
+    for name in ('login', 'passwd'):
+        assert 'pam_gnome_keyring.so' in (pam / name).read_text()
+        assert (installed / 'etc/spinelos/login-backup' / name).read_text() == pam_originals[name]
     live_ui = installed / 'usr/share/spinel-shell/ui'
     assert (live_ui / 'index.html').read_bytes() == (ui_source / 'index.html').read_bytes()
     assert (live_ui / 'js/settings_background.js').read_bytes() == (ui_source / 'js/settings_background.js').read_bytes()
@@ -128,6 +148,14 @@ with tempfile.TemporaryDirectory(prefix='spinel-system-ime-') as tmp:
     assert not stale_ui.is_symlink()
     assert (live_ui / 'index.html').read_bytes() == (ui_source / 'index.html').read_bytes()
     print('PASS stale desktop UI retirement, IME-only preservation and symlink-safe reapplication')
+    # Only an explicit user choice disables autologin; later upgrades keep it off.
+    subprocess.run(['bash', str(installer), '--source', str(payload), '--root', str(installed),
+                    '--password-login'], check=True)
+    assert not getty.exists()
+    assert (installed / 'etc/spinelos/login-backup/autologin.conf').read_text() == 'autologin choice must survive upgrades'
+    subprocess.run(['bash', str(installer), '--source', str(payload), '--root', str(installed)], check=True)
+    assert not getty.exists()
+    assert keys.read_bytes() == b'private encrypted fixture, never rewrite'
     # Reject incomplete data before touching the installed executable or config.
     license_file = payload / 'usr/local/share/spinel-ime/sources/pinyin-simp/LICENSE'
     saved_license = license_file.read_bytes()

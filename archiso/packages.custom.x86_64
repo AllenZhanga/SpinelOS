@@ -48,6 +48,9 @@ xdg-desktop-portal-gtk
 xdg-desktop-portal-wlr
 polkit
 polkit-gnome
+# Secret Service and PAM login integration (independent of the GNOME desktop)
+gnome-keyring
+libsecret
 plymouth
 vte4
 mako

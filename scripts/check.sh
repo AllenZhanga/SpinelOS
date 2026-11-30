@@ -38,6 +38,8 @@ for f in \
   "${ROOT_DIR}"/scripts/*.sh \
   "${ROOT_DIR}/docker/build-inside-container.sh" \
   "${ROOT_DIR}/archiso/airootfs/usr/local/bin/start-spinel-desktop" \
+  "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-login-setup" \
+  "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-ime-install" \
   "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-install" \
   "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-update" \
   "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-wine" \
@@ -77,7 +79,7 @@ done
 for file in scripts/dev-deploy.sh archiso/airootfs/usr/local/bin/spinel-update; do
   require_token "${ROOT_DIR}/${file}" "spinel-ime-install"
 done
-for pkg in "${SPINEL_REQUIRED_IME_PKGS[@]}" podman distrobox; do
+for pkg in "${SPINEL_REQUIRED_IME_PKGS[@]}" podman distrobox gnome-keyring libsecret; do
   require_token "${ROOT_DIR}/archiso/packages.custom.x86_64" "${pkg}"
   require_token "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-update" "${pkg}"
   require_token "${ROOT_DIR}/scripts/dev-deploy.sh" "${pkg}"

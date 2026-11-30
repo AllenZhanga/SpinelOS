@@ -128,3 +128,17 @@ cmake --build build/files-only -j4 --target spinel-files
 前端 **16 项通过**；脚本语法、六路清单及 Go 检查通过。ldd 再次确认 Shell 无 WebKit、Files 无 WebKit／VTE；组件依赖隔离测试通过。最终构建启动前保存了 19 个源码／配置／测试文件的摘要，完成后核对一致。最终日志：build/store-final-verified2.log、build/store-final-quick2.log、build/store-final-boundaries.log；本地日志和摘要均为忽略产物，不随 Git 提交。
 
 **实机边界**：本机会话的版本文件仍标记为 0.1.244-15d4246-dirty。本次没有执行本机升级，不能用其当前桌面证明候选版本已部署。私有 Electron 编辑区通过不等于 Codex／飞书应用本体已经通过本轮实测；用户升级后仍需补打字、粘贴、焦点切换和商店真实安装／卸载／关窗重开的人工验收。完整 ISO 与 OTA 均未制作或发布。
+
+## 跟进：密码登录与密钥环集成（2026-11-30）
+
+本机核对确认 tty1 使用 agetty 自动登录，login/passwd PAM 栈未接入密钥环；加密的 Default Keyring 因而在应用首次访问时提示解锁。用户明确选择改为密码登录，已告知当前是 TTY 文本登录、没有图形登录界面。
+
+本轮增加独立 spinel-login-setup，保留现有 PAM 基础认证，仅管理自己的可选密钥环规则；首次原文件和自动登录配置保存在权限 0700 的备份目录。普通升级保留登录模式，显式 upgrade-local.sh --password-login 才切换下一次登录，当前会话不重启。新安装默认密码登录，Live 自动体验不变；既有 Default Keyring 由用户首次解锁并关联，不自动删除、重命名或设置空密码。桌面启动补齐 Secret Service 初始化，最多等待 5 秒，不解析执行其输出。说明、切换命令及恢复方法见 [登录与密码保险箱](LOGIN_AND_KEYRING.md)。
+
+六路核对：ISO 包表增加独立的 gnome-keyring/libsecret；PAM 模板及 helper 进入 ISO；新安装调用共享 helper；stage-ime.sh 与 Runtime 安装器携带并应用 helper；开发部署／更新器确保依赖；未来 release-ota.sh 通过现有共享暂存与 helper 清单分发。未更改 OTA 的信任／发布策略，也未发布 OTA。窗口按钮布局、Ctrl+V 与输入引擎未改动。
+
+最终代码编辑后，在重新构建的 spinelos-builder 中完成 Release 全目标构建及 45 项 CTest：**44 通过、1 跳过、0 失败**（120.98 秒），无新增编译告警。跳过项仍为代理路由集成的网络命名空间权限限制；新的真实 PAM 测试确实执行。私有 Electron 探针继续显式启用，Qt／X11 可选探针未启用。前端 16 项、脚本语法、六路清单和 Go 检查通过。
+
+真实 PAM 回归在一次性 root Docker 容器中新建并清理临时账户，使用私有 PAM/HOME/D-Bus：确认错误密码拒绝、正确登录后 login 密钥环未锁定、管理员重置密码后旧密钥环仍锁定而账户可以登录。额外启动顺序探针验证先启动 Secret Service，再进行 PAM 登录仍能解锁。离线根回归及完整 Runtime 应用验证备份、重复升级、管理员规则与个人凭据保留、显式切换后再次升级不重开自动登录，以及异常配置／符号链接拒绝。
+
+日志在忽略目录 build/login-builder-verified.log、build/login-final-verified.log、build/login-final-quick.log、build/login-existing-service.log。本机 sudo 需要交互认证，本轮未应用宿主 PAM/getty、未重启用户会话；需要用户执行已提供的升级切换命令，并在首次重启后完成旧密钥环关联。完整新 ISO、真实 TTY 登录及现有 Default Keyring 的人工关联仍待实机验收。

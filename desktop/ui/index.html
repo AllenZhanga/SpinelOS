@@ -1738,10 +1738,11 @@
             </select>
           </label>
           <label class="checkbox-field">
-            <input type="checkbox" id="inst-autologin" checked />
-            <span>开机自动登录并直接进入 Spinel OS 桌面</span>
+            <input type="checkbox" id="inst-autologin" aria-describedby="inst-login-hint" />
+            <span>自动登录桌面（加密凭据仍需单独解锁）</span>
           </label>
         </div>
+        <p id="inst-login-hint" class="muted-hint">默认使用文本登录：开机输入用户名和密码后进入桌面，并自动解锁登录密钥环。</p>
       </div>
 
       <div class="danger-box">

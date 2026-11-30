@@ -28,6 +28,12 @@ RUN printf 'Server = https://mirrors.aliyun.com/archlinux/$repo/os/$arch\nServer
 
 WORKDIR /workspace
 
+# Exercise the real PAM/Secret Service login path and optional Electron probes.
+# These are build/test dependencies; ISO packages are selected independently.
+RUN pacman -Syu --noconfirm \
+    && pacman -S --noconfirm --needed gnome-keyring libsecret nss alsa-lib \
+    && pacman -Scc --noconfirm
+
 # Headless compositor tests need no host scheduling capabilities. A file cap
 # outside Docker's bounding set prevents exec entirely; the ISO installs its
 # own unmodified labwc package, independently of this test-tool copy.
