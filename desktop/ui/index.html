@@ -1487,7 +1487,7 @@
         <div class="footer-actions wrap">
           <button type="button" class="btn small primary" id="btn-sys-update" data-store-sys="sys-update">一键更新软件包</button>
           <button type="button" class="btn small" id="btn-mirror-test" data-store-sys="mirror-test">测速优选国内镜像</button>
-          <button type="button" class="btn small" id="btn-keyring-fix" data-store-sys="keyring-fix">修复密钥环</button>
+          <button type="button" class="btn small" id="btn-keyring-fix" data-store-sys="keyring-fix">修复软件源签名密钥</button>
         </div>
       </section>
 
@@ -1738,10 +1738,11 @@
             </select>
           </label>
           <label class="checkbox-field">
-            <input type="checkbox" id="inst-autologin" checked />
-            <span>开机自动登录并直接进入 Spinel OS 桌面</span>
+            <input type="checkbox" id="inst-autologin" aria-describedby="inst-login-hint" />
+            <span>自动登录桌面（加密凭据仍需单独解锁）</span>
           </label>
         </div>
+        <p id="inst-login-hint" class="muted-hint">默认使用文本登录：开机输入用户名和密码后进入桌面，并自动解锁登录密钥环。</p>
       </div>
 
       <div class="danger-box">
@@ -1809,12 +1810,30 @@
           <button type="button" class="tab-btn active" data-store-view="installed">我的应用</button>
           <button type="button" class="tab-btn" data-store-view="market">应用市场</button>
         </div>
-        <button type="button" class="btn small" data-cmd="games:open">游戏中心</button>
-        <button type="button" class="btn small" data-cmd="settings:open:updates">系统更新 →</button>
       </div>
     </header>
 
     <div class="app-scroll">
+        <div id="store-log-wrap" class="glass store-log-card hidden">
+          <div class="sub-panel-head">
+            <strong id="store-log-title">下载与安装输出</strong>
+            <div class="footer-actions">
+              <button type="button" class="btn small danger hidden" id="btn-store-cancel" data-cmd="store:cancel">停止下载</button>
+              <button class="btn small ghost" data-cmd="store:log-hide">收起日志</button>
+            </div>
+          </div>
+          <div id="store-progress-wrap" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
+            <div class="progress-header">
+              <span id="store-progress-text" class="muted-hint">准备中...</span>
+              <strong id="store-progress-pct">0%</strong>
+            </div>
+            <div class="progress-track">
+              <div id="store-progress-bar" class="progress-fill" style="width: 0%"></div>
+            </div>
+          </div>
+          <pre id="store-log-box" class="log-box"></pre>
+        </div>
+
       <div id="store-view-market" class="store-subview hidden">
         <div class="store-top-bar glass" style="justify-content: space-between; flex-wrap: wrap; gap: 10px;">
           <div class="tab-bar" id="store-cat-tabs">
@@ -1825,10 +1844,6 @@
             <button class="tab-btn" data-store-cat="AI 与大模型">AI 与大模型</button>
             <button class="tab-btn" data-store-cat="游戏与性能">游戏与性能</button>
             <button class="tab-btn" data-store-cat="浏览器与实用">浏览器与实用</button>
-          </div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span class="status-chip" id="store-driver-chip">驱动检测中...</span>
-            <span class="status-chip" id="store-update-chip">索引检查中</span>
           </div>
         </div>
 
@@ -1853,25 +1868,6 @@
           <div class="lib-empty">正在读取本地已安装状态与应用中心目录...</div>
         </div>
 
-        <div id="store-log-wrap" class="glass store-log-card hidden">
-          <div class="sub-panel-head">
-            <strong id="store-log-title">下载与安装输出</strong>
-            <div class="footer-actions">
-              <button type="button" class="btn small danger hidden" id="btn-store-cancel" data-cmd="store:cancel">停止下载</button>
-              <button class="btn small ghost" data-cmd="store:log-hide">收起日志</button>
-            </div>
-          </div>
-          <div id="store-progress-wrap" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
-            <div class="progress-header">
-              <span id="store-progress-text" class="muted-hint">准备中...</span>
-              <strong id="store-progress-pct">0%</strong>
-            </div>
-            <div class="progress-track">
-              <div id="store-progress-bar" class="progress-fill" style="width: 0%"></div>
-            </div>
-          </div>
-          <pre id="store-log-box" class="log-box"></pre>
-        </div>
       </div>
 
       <div id="store-view-installed" class="store-subview">
@@ -1897,6 +1893,7 @@
 
     <div id="launchpad-context-menu" class="ctx-menu glass hidden" role="menu" aria-label="应用操作">
       <button type="button" role="menuitem" id="launchpad-open-location">打开所在目录</button>
+      <button type="button" role="menuitem" id="launchpad-uninstall" class="danger hidden">卸载应用</button>
       <button type="button" role="menuitem" id="launchpad-remove-shortcut" class="danger">移除快捷方式</button>
     </div>
   </section>
@@ -2002,6 +1999,17 @@
       </footer>
     </div>
   </section>
+
+  <div id="app-uninstall-dialog" class="store-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="app-uninstall-title" aria-describedby="app-uninstall-description">
+    <div class="store-modal-card glass">
+      <strong id="app-uninstall-title">卸载应用？</strong>
+      <p id="app-uninstall-description">卸载程序，保留个人文件和账户配置。</p>
+      <div class="footer-actions">
+        <button type="button" class="btn" id="app-uninstall-cancel">取消</button>
+        <button type="button" class="btn danger" id="app-uninstall-confirm">卸载应用</button>
+      </div>
+    </div>
+  </div>
 
   <div id="store-pass-box" class="store-modal-backdrop hidden">
     <div class="store-modal-card glass">

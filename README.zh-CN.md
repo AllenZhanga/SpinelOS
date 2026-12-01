@@ -59,6 +59,11 @@
 
 ### 3. AI 原生 OS 基础设施与平行沙箱
 > 完整使用与排查说明见 [docs/AI_OS_GUIDE.md](docs/AI_OS_GUIDE.md) · [docs/AI_OS_PLAN.md](docs/AI_OS_PLAN.md)
+>
+> **后续开发计划（尚未实现）**：[模型无关的工作助理与 Agent 框架](docs/AGENT_FRAMEWORK_PLAN.md)，统一接收任务、调度模型／专业 Agent／系统工具并验证交付；第一版不做长期记忆、行为学习或用户画像。
+>
+> **技术方案审查中**：[Node.js＋TypeScript 独立调度软件](docs/AGENT_TECHNICAL_DESIGN.md)，支持 GUI／正式协议接入设计，优先验证沙箱与主桌面输入隔离；Codex、Antigravity 的适用接入条件分别核实，用户确认方案后再开发。
+
 - **顶栏 AI 灵动岛**：实时聚合运行中的 AI Coding 会话（自动识别 Antigravity、Codex、Claude Code、`spinel-os-mcp` 工具调用及 `/proc` 探针），支持一键跳转对应窗口/工作区或沙箱 PiP 接管，并弹出 **Tier 3 交互审批卡片**（允许 / 快照后允许 / 沙箱运行 / 拒绝）。
 - **`spinel-os-mcp` (`stdio`) 与一键无损写入配置**：向外部 Agent 暴露 18 项受控系统能力（桌面上下文、截图、剪贴板、体检、沙箱、Btrfs 还原点、本地服务控制），配合 `Tier 0–3` 分级权限与去噪审计日志；支持在 **系统设置 → 权限与安全** 或 `spinel-agent-ctl mcp-install <client>` 一键无损写入 **Antigravity**（`~/.gemini/config/mcp_config.json`）、**Codex**、**Claude Code**、**DeepSeekHarness**、**Gemini CLI** 配置。
 - **平行沙箱 (`spinel-sandbox`) 与 Cloud Relay**：支持隔离桌面环境与画中画预览、网络/剪贴板开关，并可搭配 [server/spinel-relay](server/spinel-relay) 实现远程桌面连续性与云端 OTA 分发。
@@ -105,6 +110,8 @@
 4. **安装到硬盘**：在 Live 桌面点击 **「安装 Spinel OS」**（`spinel-install`），配置目标磁盘（支持 Btrfs `@`/`@home`/`@snapshots` 与双系统）、主机名与账户密码即可完成安装。
 
 > [!IMPORTANT]
+> **登录说明**：新安装默认使用 TTY 密码登录，并接入加密登录密钥环；已有系统升级保留登录方式。切换方法及旧密钥环的首次关联见 [登录与密码保险箱](docs/LOGIN_AND_KEYRING.md)。
+
 > **Live 环境说明**：Live ISO 默认自动登录演示账户 `gamer` 并允许免密 `sudo` 以便快速尝鲜与部署测试；安装到硬盘正式使用前，请务必为系统账户设置强密码。
 
 ---

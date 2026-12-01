@@ -83,6 +83,14 @@ if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-update-activation-e
   dbus-update-activation-environment --systemd DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP XDG_SESSION_TYPE 2>/dev/null || true
 fi
 
+# Finish the daemon initialized by PAM with the login password. This command
+# does not collect a password, create an empty-password keyring or evaluate output.
+if command -v gnome-keyring-daemon >/dev/null 2>&1; then
+  if ! timeout 5s gnome-keyring-daemon --start --components=pkcs11,secrets >/dev/null; then
+    echo '[WARN] Password storage could not start; applications may ask to unlock it.' >&2
+  fi
+fi
+
 # Bridge host <-> VM clipboard when running under SPICE/UTM/QEMU
 if [ -e /dev/virtio-ports/com.redhat.spice.0 ] && command -v spice-vdagent >/dev/null 2>&1; then
   spice-vdagent >/dev/null 2>&1 || true

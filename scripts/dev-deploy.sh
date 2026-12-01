@@ -74,7 +74,7 @@ fi
 sudo -v
 
 if [ "$MODE" != "ui" ]; then
-  for dependency in vte4 iproute2 umu-launcher; do
+  for dependency in vte4 iproute2 umu-launcher gnome-keyring libsecret; do
     if ! pacman -Qq "$dependency" >/dev/null 2>&1; then
       sudo pacman -S --noconfirm --needed "$dependency"
     fi

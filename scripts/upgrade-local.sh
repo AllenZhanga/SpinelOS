@@ -6,14 +6,17 @@ source "$repo/scripts/manifest.env"
 build="$repo/build/system-upgrade"
 stage_only=false
 verify=false
+password_login=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --verify) verify=true; shift ;;
+    --password-login) password_login=true; shift ;;
     --stage-only) stage_only=true; shift ;;
     --build-dir) build=${2:?}; shift 2 ;;
     --help)
-      echo 'Usage: upgrade-local.sh [--verify] [--stage-only] [--build-dir DIRECTORY]'
+      echo 'Usage: upgrade-local.sh [--verify] [--stage-only] [--password-login] [--build-dir DIRECTORY]'
       echo 'Default: incrementally build and install runtime components, without compiling or running tests.'
+      echo '  --password-login  Use authenticated console login and unlock the login keyring at the next login.'
       echo '  --verify      Build all targets and pass the full CTest suite before staging or installation.'
       echo '  --stage-only  Prepare a payload without installing it; combine with --verify for acceptance testing.'
       exit 0 ;;
@@ -54,5 +57,7 @@ if [[ $stage_only == true ]]; then
   fi
   exit 0
 fi
-sudo bash "$payload/usr/local/bin/spinel-ime-install" --source "$payload"
+login_args=()
+if [[ $password_login == true ]]; then login_args+=(--password-login); fi
+sudo bash "$payload/usr/local/bin/spinel-ime-install" --source "$payload" "${login_args[@]}"
 echo 'SpinelOS components updated. Fcitx packages removed. Reboot to enter the new default input session.'

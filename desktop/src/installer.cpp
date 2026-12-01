@@ -32,7 +32,7 @@ struct InstallConfig {
     std::string username;
     std::string hostname;
     std::string timezone;
-    std::string autologin = "true";
+    std::string autologin = "false";
     std::string os_prober = "false";
     std::string password;
 };

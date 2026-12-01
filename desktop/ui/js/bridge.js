@@ -846,6 +846,7 @@
   const launchpadMenu = mode === "store" ? document.getElementById("launchpad-context-menu") : null;
   const launchpadOpenLocation = document.getElementById("launchpad-open-location");
   const launchpadRemoveShortcut = document.getElementById("launchpad-remove-shortcut");
+  const launchpadUninstall = document.getElementById("launchpad-uninstall");
   let launchpadMenuApp = null;
   let launchpadMenuAnchor = null;
 
@@ -870,6 +871,10 @@
     launchpadMenuApp = app;
     launchpadRemoveShortcut.textContent = app.user_shortcut ? "移除快捷方式" : "从我的应用隐藏";
     launchpadRemoveShortcut.classList.remove("hidden");
+    if (launchpadUninstall) {
+      launchpadUninstall.classList.toggle("hidden", app.uninstall_backend !== "container");
+      launchpadUninstall.disabled = Boolean(state.storeState.busy);
+    }
     launchpadMenu.classList.remove("hidden");
     const menu = launchpadMenu.getBoundingClientRect();
     const anchor = launchpadMenuAnchor.getBoundingClientRect();
@@ -889,12 +894,20 @@
   }
 
   if (launchpadMenu) {
+    launchpadUninstall?.addEventListener("click", () => {
+      const app = launchpadMenuApp;
+      closeLaunchpadMenu(true);
+      if (app) window.SpinelUI.hooks.requestInstalledAppUninstall?.(app);
+    });
     launchpadOpenLocation.addEventListener("click", () => sendLaunchpadAction("app:open-location"));
     launchpadRemoveShortcut.addEventListener("click", () => sendLaunchpadAction("app:remove-shortcut"));
     launchpadMenu.addEventListener("keydown", (ev) => {
       if ((ev.key === "ArrowDown" || ev.key === "ArrowUp") && !launchpadRemoveShortcut.classList.contains("hidden")) {
         ev.preventDefault();
-        (document.activeElement === launchpadOpenLocation ? launchpadRemoveShortcut : launchpadOpenLocation).focus();
+        const items = [launchpadOpenLocation, launchpadUninstall, launchpadRemoveShortcut]
+          .filter((item) => item && !item.disabled && !item.classList.contains("hidden"));
+        const index = items.indexOf(document.activeElement);
+        items[(index + (ev.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
       }
     });
     document.addEventListener("pointerdown", (ev) => {
@@ -967,8 +980,8 @@
       if (app.user_shortcut) {
         const tag = document.createElement("span");
         tag.className = "launchpad-user-badge";
-        tag.textContent = "自建";
-        tag.title = "本地自定义快捷方式";
+        tag.textContent = app.uninstall_backend === "container" ? "兼容应用" : "自建";
+        tag.title = app.uninstall_backend === "container" ? "可通过更多操作卸载应用程序" : "本地自定义快捷方式";
         card.appendChild(tag);
       }
 
@@ -977,7 +990,7 @@
         moreBtn.type = "button";
         moreBtn.className = "launchpad-more-btn";
         moreBtn.textContent = "⋯";
-        moreBtn.title = "打开所在目录 / 移除快捷方式";
+        moreBtn.title = "应用操作";
         moreBtn.setAttribute("aria-label", `${app.name} 更多操作`);
         moreBtn.addEventListener("click", (ev) => openLaunchpadMenu(ev, app, moreBtn));
         card.appendChild(moreBtn);

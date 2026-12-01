@@ -430,38 +430,60 @@ cmd_list() {
 
 cmd_uninstall() {
   local distro="${1:-}" pkg="${2:-}"
-  if [[ ( "$distro" != "ubuntu" && "$distro" != "fedora" ) || -z "$pkg" ]]; then
+  if [[ ( "$distro" != "ubuntu" && "$distro" != "fedora" ) ||
+        ! "$pkg" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ || ${#pkg} -gt 160 ]]; then
     err "用法: spinel-pkg uninstall <ubuntu|fedora> <package_name>"
     return 1
   fi
-  check_runtime_deps
-  local ctr mf desktops=""
+  local ctr mf desktops="" record_distro="" record_pkg=""
   ctr="$([[ "$distro" == "ubuntu" ]] && echo "$UBUNTU_CTR" || echo "$FEDORA_CTR")"
   mf="$(meta_path_for "$distro" "$pkg")"
-  if [[ -f "$mf" ]]; then
-    desktops="$(sed -n 's/^desktops=//p' "$mf" | head -n1 || true)"
+  [[ -f $mf && ! -L $mf ]] || { err "没有对应的应用安装登记，不能推测卸载目标。"; return 1; }
+  while IFS='=' read -r k v; do
+    case "$k" in
+      distro) record_distro="$v" ;;
+      pkg) record_pkg="$v" ;;
+      desktops) desktops="$v" ;;
+    esac
+  done < "$mf"
+  [[ $record_distro == "$distro" && $record_pkg == "$pkg" ]] || {
+    err "应用安装登记不匹配，已停止卸载。"; return 1;
+  }
+  local -a entries=()
+  IFS=',' read -ra entries <<< "$desktops"
+  local d
+  for d in "${entries[@]}"; do
+    [[ -z $d || ( "$d" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ && ${#d} -le 160 ) ]] || {
+      err "应用快捷方式登记无效，已停止卸载。"; return 1;
+    }
+  done
+  check_runtime_deps
+  if ! podman container exists "$ctr" >/dev/null 2>&1; then
+    err "兼容环境不存在，尚未卸载；已保留应用登记与快捷方式。"
+    return 1
   fi
-
-  if podman container exists "$ctr" >/dev/null 2>&1; then
-    local d
-    IFS=',' read -ra arr <<< "$desktops"
-    for d in "${arr[@]}"; do
-      [[ -n "$d" ]] || continue
-      distrobox enter --yes --no-tty "$ctr" -- distrobox-export --app "$d" --delete >/dev/null 2>&1 || true
+  log "==> 正在卸载 ${pkg}（保留个人文件和配置）..."
+  # Remove the package first. A failed transaction must leave its launchers intact.
+  if [[ "$distro" == "ubuntu" ]]; then
+    distrobox enter --yes --no-tty "$ctr" -- sudo \
+      DEBIAN_FRONTEND=noninteractive dpkg --remove -- "$pkg" || return $?
+  else
+    distrobox enter --yes --no-tty "$ctr" -- sudo rpm --erase -- "$pkg" || return $?
+  fi
+  # Never unexport by a fuzzy app name: it can also delete an unrelated native
+  # launcher/icon. Only remove exact, registered, container-qualified launchers.
+  local app_dir
+  for app_dir in "${XDG_DATA_HOME:-$HOME/.local/share}/applications" "$HOME/.local/share/applications"; do
+    for d in "${entries[@]}"; do
+      [[ -n $d ]] || continue
+      rm -f -- "$app_dir/${ctr}-${d}.desktop"
     done
-    log "==> 正在从 ${ctr} 容器卸载 ${pkg} ..."
-    if [[ "$distro" == "ubuntu" ]]; then
-      distrobox enter --yes --no-tty "$ctr" -- sudo DEBIAN_FRONTEND=noninteractive apt-get remove -y "$pkg"
-    else
-      distrobox enter --yes --no-tty "$ctr" -- sudo dnf remove -y "$pkg"
-    fi
-  fi
-
-  rm -f "$mf"
+  done
+  rm -f -- "$mf"
   if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "${XDG_DATA_HOME:-$HOME/.local/share}/applications" >/dev/null 2>&1 || true
   fi
-  log "==> 已卸载 ${pkg} 并清理快捷方式。"
+  log "==> 已卸载 ${pkg} 并清理应用入口，个人文件和配置保留。"
 }
 
 cmd_status() {
@@ -475,6 +497,9 @@ cmd_status() {
   printf 'podman=%s\ndistrobox=%s\nubuntu_ready=%s\nfedora_ready=%s\n' \
     "$has_podman" "$has_distrobox" "$has_ubuntu" "$has_fedora"
 }
+
+# Tests can source first-party functions without dispatching a real operation.
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return 0; fi
 
 sub="${1:-}"
 case "$sub" in

@@ -1,3 +1,4 @@
+#include "app_management.hpp"
 #include "default_apps.hpp"
 #include "desktop_apps.hpp"
 #include "window_identity.hpp"
@@ -588,13 +589,17 @@ const DesktopAppInfo *find_desktop_app_for_window(const std::vector<DesktopAppIn
 void push_desktop_apps(AppState *state) {
     if (!state) return;
     auto apps = scan_all_apps();
+    const auto managed = registered_container_apps(fs::path(g_get_user_data_dir()) / "spinelos/linux-pkgs");
 
     std::ostringstream js;
     js << "window.__spinelDesktopApps && window.__spinelDesktopApps([";
     for (size_t i = 0; i < apps.size(); ++i) {
         if (i > 0) js << ",";
-        js << "{"
-           << "\"id\":\"" << json_escape(apps[i].id) << "\","
+        const auto managed_app = managed.find(apps[i].id);
+        js << "{";
+        if (managed_app != managed.end())
+            js << "\"uninstall_backend\":\"container\",";
+        js << "\"id\":\"" << json_escape(apps[i].id) << "\","
            << "\"name\":\"" << json_escape(apps[i].name) << "\","
            << "\"icon\":\"" << json_escape(apps[i].icon_name) << "\","
            << "\"icon_uri\":\"" << json_escape(apps[i].icon_uri) << "\","

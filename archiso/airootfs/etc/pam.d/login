@@ -1,0 +1,12 @@
+#%PAM-1.0
+
+auth       requisite    pam_nologin.so
+auth       include      system-local-login
+account    include      system-local-login
+session    include      system-local-login
+password   include      system-local-login
+# BEGIN SpinelOS keyring
+auth       optional     pam_gnome_keyring.so
+session    optional     pam_gnome_keyring.so auto_start
+password   optional     pam_gnome_keyring.so use_authtok
+# END SpinelOS keyring

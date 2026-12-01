@@ -81,6 +81,70 @@ sys.exit(7 if (root/'fail').exists() else 0)
     state.shutting_down.store(true);
     shutdown_store_tasks(&state);
     EXPECT(!state.store && !store_is_busy(&state));
+
+    // Query-only substitutes. The service query is a barrier after the hardware
+    // phase so the test does not rely on a sleep to assert a query never ran.
+    const auto pacman = root / "pacman";
+    EXPECT(write_text_file(pacman.string(), R"PY(#!/usr/bin/python3
+from pathlib import Path
+import sys
+root=Path(__file__).parent
+if sys.argv[1]=='-Qq':print('fixture-package');sys.exit(0)
+if sys.argv[1] not in ('-Q','-Qu'):sys.exit(92)
+with (root/'hardware-queries').open('a') as out:out.write(sys.argv[1]+'\n')
+if sys.argv[1]=='-Q':
+    print('linux fixture-kernel\nmesa fixture-mesa');sys.exit(1)
+mode=(root/'query-mode').read_text()
+if mode=='updates':print('linux 1 -> 2\nfixture 1 -> 2');sys.exit(0)
+if mode=='none':sys.exit(1)
+if mode=='empty-success':sys.exit(0)
+if mode=='error-one':print('fixture database read error',file=sys.stderr);sys.exit(1)
+if mode=='partial':print('linux 1 -> 2');sys.exit(1)
+print('fixture query failed',file=sys.stderr);sys.exit(2)
+)PY"));
+    fs::permissions(pacman, fs::perms::owner_all);
+    const auto systemctl = root / "systemctl";
+    EXPECT(write_text_file(systemctl.string(), R"PY(#!/usr/bin/python3
+from pathlib import Path
+import sys
+if 'is-active' not in sys.argv:sys.exit(92)
+(Path(__file__).parent/'services-queried').touch()
+sys.exit(3)
+)PY"));
+    fs::permissions(systemctl, fs::perms::owner_all);
+    EXPECT(write_text_file((root / "query-mode").string(), "error"));
+    AppState catalog;
+    catalog.store_view = reinterpret_cast<WebKitWebView *>(1);
+    push_store_catalog(&catalog);
+    EXPECT(wait([&] { return fs::exists(root / "services-queried"); }));
+    EXPECT(!fs::exists(root / "hardware-queries"));
+    catalog.store_view = nullptr;
+    shutdown_store_tasks(&catalog);
+
+    fs::remove(root / "services-queried");
+    AppState settings;
+    settings.settings_view = reinterpret_cast<WebKitWebView *>(1);
+    push_store_catalog(&settings);
+    EXPECT(wait([&] { return fs::exists(root / "services-queried"); }));
+    EXPECT(read_first_line((root / "hardware-queries").string(), "") == "-Q");
+    settings.settings_view = nullptr;
+    shutdown_store_tasks(&settings);
+
+    // Read errors, partial failures and cancellation cannot report "up to date".
+    for (const auto &mode : {"error", "error-one", "partial", "none", "empty-success", "updates"}) {
+        EXPECT(write_text_file((root / "query-mode").string(), mode));
+        auto info = collect_gpu_driver_update_info();
+        const std::string value = mode;
+        const int expected = value == "updates" ? 2 : (value == "none" || value == "empty-success") ? 0 : -1;
+        EXPECT(info.updates_total == expected);
+        EXPECT(info.kernel_installed == "fixture-kernel");
+        if (value == "updates") EXPECT(info.gpu_updates.size() == 1);
+    }
+    g_autoptr(GCancellable) cancelled = g_cancellable_new();
+    g_cancellable_cancel(cancelled);
+    EXPECT(collect_gpu_driver_update_info(cancelled).updates_total == -1);
+    fs::remove(pacman);
+    EXPECT(collect_gpu_driver_update_info().updates_total == -1);
     setenv("PATH", saved_path.c_str(), 1);
     fs::remove_all(root);
 }

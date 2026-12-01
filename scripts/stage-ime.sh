@@ -20,7 +20,7 @@ for name in LICENSE AUTHORS PROVENANCE.md pinyin_simp.dict.yaml; do
   [[ -s "$stage/usr/local/share/spinel-ime/sources/pinyin-simp/$name" ]]
 done
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-for name in spinel-ime-session spinel-ime-install start-spinel-desktop spinel-install; do
+for name in spinel-ime-session spinel-ime-install spinel-login-setup start-spinel-desktop spinel-install; do
   install -Dm755 "$repo/archiso/airootfs/usr/local/bin/$name" "$stage/usr/local/bin/$name"
 done
 install -Dm644 "$repo/archiso/airootfs/etc/xdg/labwc/autostart" "$stage/etc/xdg/labwc/autostart"
