@@ -332,16 +332,29 @@ void init_host_keymap(HostWayland &hw) {
 }
 
 bool is_valid_wayland_socket_file(const std::string &rt_dir, const std::string &sock_name) {
-    if (rt_dir.empty() || sock_name.empty() || sock_name == sandbox_socket_name()) return false;
+    if (rt_dir.empty() || sock_name.empty()) return false;
+    std::error_code ec;
+    fs::path cand = fs::weakly_canonical(fs::path(rt_dir) / sock_name, ec);
+    fs::path sb_sock = fs::weakly_canonical(fs::path(sandbox_runtime_dir()) / sandbox_socket_name(), ec);
+    if (!cand.empty() && cand == sb_sock) return false;
     struct stat st{};
-    return ::stat((rt_dir + "/" + sock_name).c_str(), &st) == 0 && S_ISSOCK(st.st_mode);
+    std::string full = rt_dir + "/" + sock_name;
+    if (::stat(full.c_str(), &st) != 0 || !S_ISSOCK(st.st_mode)) return false;
+    wl_display *probe = wl_display_connect(full.c_str());
+    if (!probe) return false;
+    wl_display_disconnect(probe);
+    return true;
 }
 
 bool resolve_host_wayland_socket(std::string &out_rt_dir, std::string &out_sock_name) {
     ensure_display_env();
+    const std::string default_rt = "/run/user/" + std::to_string(static_cast<unsigned long>(::getuid()));
     const char *rt = std::getenv("XDG_RUNTIME_DIR");
-    out_rt_dir = (rt && *rt) ? std::string(rt)
-                             : ("/run/user/" + std::to_string(static_cast<unsigned long>(::getuid())));
+    out_rt_dir = (rt && *rt) ? std::string(rt) : default_rt;
+    std::error_code ec;
+    if (fs::weakly_canonical(out_rt_dir, ec) == fs::weakly_canonical(sandbox_runtime_dir(), ec)) {
+        out_rt_dir = default_rt;
+    }
     if (const char *wd = std::getenv("WAYLAND_DISPLAY"); wd && *wd) {
         if (is_valid_wayland_socket_file(out_rt_dir, wd)) {
             out_sock_name = wd;
@@ -349,7 +362,6 @@ bool resolve_host_wayland_socket(std::string &out_rt_dir, std::string &out_sock_
         }
     }
     std::vector<std::string> cands;
-    std::error_code ec;
     for (const auto &entry : fs::directory_iterator(out_rt_dir, ec)) {
         std::string nm = entry.path().filename().string();
         if (nm.rfind("wayland-", 0) != 0) continue;
