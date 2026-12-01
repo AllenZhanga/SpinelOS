@@ -43,6 +43,7 @@ void rebuild_launcher_index(NativeShellState *ns) {
         {"全屏截图", "截取全屏，标注后保存并复制", "screenshot full screen capture", "system:screenshot:full", "", "settings"},
         {"锁定屏幕", "锁定当前 Wayland 桌面会话 (Super+L)", "lock screen swaylock", "system:lock", "", "settings"},
         {"首次开机向导 (OOBE)", "主题外观、网络代理、Steam 安装与快捷键引导", "welcome tour oobe guide setup", "welcome:open", "", "settings"},
+        {"Spinel AI 亮点引导与演示", "图文演示瞬态交互卡、Alt+Space ? 提问与 DeepSeek API 配置检查", "ai guide help intro surface deepseek mcp 引导 帮助 演示 亮点", "guide:open", "", "settings"},
         {"系统设置 · 系统与硬件信息", "OS 版本、CPU、主板、显卡、显示器、蓝牙、电源与 Dock", "settings system hardware cpu board gpu display power dock about", "settings:open:system", "", "settings"},
         {"系统设置 · 语言与时间", "系统语言 (Locale)、日期时间、时区、NTP 自动校时与顶栏时钟格式", "settings language locale time date timezone ntp clock 24h", "settings:open:locale", "", "settings"},
         {"系统设置 · Wi-Fi 与代理", "无线网络与 HTTP/SOCKS 系统代理", "settings wifi network proxy", "settings:open:wifi", "", "settings"},
@@ -177,7 +178,24 @@ void populate_launcher_results(NativeShellState *ns, const std::string &query) {
         gtk_list_box_remove(GTK_LIST_BOX(ns->launcher_list), c);
     }
 
-    std::string q = to_lower_copy(trim_copy(query));
+    std::string raw_trimmed = trim_copy(query);
+    std::string q = to_lower_copy(raw_trimmed);
+
+    bool explicit_ai = false;
+    std::string ai_query = raw_trimmed;
+    if (!raw_trimmed.empty()) {
+        if (raw_trimmed[0] == '?') {
+            explicit_ai = true;
+            ai_query = trim_copy(raw_trimmed.substr(1));
+        } else if (raw_trimmed.rfind("？", 0) == 0) {
+            explicit_ai = true;
+            ai_query = trim_copy(raw_trimmed.substr(3));
+        } else if (q.rfind("ai ", 0) == 0) {
+            explicit_ai = true;
+            ai_query = trim_copy(raw_trimmed.substr(3));
+        }
+    }
+
     struct Scored {
         int score = 0;
         const NativeShellState::LauncherEntry *entry = nullptr;
@@ -205,28 +223,32 @@ void populate_launcher_results(NativeShellState *ns, const std::string &query) {
     });
     if (matches.size() > 24) matches.resize(24);
 
-    for (const auto &m : matches) {
-        const auto *e = m.entry;
+    auto append_action_row = [&](const std::string &title,
+                                 const std::string &subtitle,
+                                 const std::string &cmd_val,
+                                 const std::string &hint_text,
+                                 const std::string &icon_path,
+                                 const std::string &kind_str) {
         GtkWidget *row_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
         GtkWidget *da = gtk_drawing_area_new();
         gtk_widget_set_size_request(da, 30, 30);
-        auto *ctx = new DesktopIconDrawCtx{ns, e->icon_path, e->kind};
+        auto *ctx = new DesktopIconDrawCtx{ns, icon_path, kind_str};
         gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(da), draw_desktop_icon_cb, ctx, free_desktop_icon_ctx);
 
         GtkWidget *col = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
         gtk_widget_set_hexpand(col, TRUE);
-        GtkWidget *t = gtk_label_new(e->title.c_str());
+        GtkWidget *t = gtk_label_new(title.c_str());
         gtk_widget_add_css_class(t, "spinel-launcher-title");
         gtk_widget_set_halign(t, GTK_ALIGN_START);
         gtk_label_set_ellipsize(GTK_LABEL(t), PANGO_ELLIPSIZE_END);
-        GtkWidget *s = gtk_label_new(e->subtitle.c_str());
+        GtkWidget *s = gtk_label_new(subtitle.c_str());
         gtk_widget_add_css_class(s, "spinel-launcher-sub");
         gtk_widget_set_halign(s, GTK_ALIGN_START);
         gtk_label_set_ellipsize(GTK_LABEL(s), PANGO_ELLIPSIZE_END);
         gtk_box_append(GTK_BOX(col), t);
         gtk_box_append(GTK_BOX(col), s);
 
-        GtkWidget *enter_lbl = gtk_label_new("打开 ↵");
+        GtkWidget *enter_lbl = gtk_label_new(hint_text.c_str());
         gtk_widget_add_css_class(enter_lbl, "spinel-launcher-enter");
         gtk_widget_set_valign(enter_lbl, GTK_ALIGN_CENTER);
 
@@ -236,12 +258,39 @@ void populate_launcher_results(NativeShellState *ns, const std::string &query) {
 
         GtkWidget *row = gtk_list_box_row_new();
         gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), row_box);
-        g_object_set_data_full(G_OBJECT(row), "launcher-cmd", g_strdup(e->cmd.c_str()), g_free);
+        g_object_set_data_full(G_OBJECT(row), "launcher-cmd", g_strdup(cmd_val.c_str()), g_free);
         gtk_list_box_append(GTK_LIST_BOX(ns->launcher_list), row);
+    };
+
+    const bool show_ai_rows = !ai_query.empty() && (explicit_ai || matches.empty());
+    if (show_ai_rows) {
+        append_action_row(
+            "✦ 生成 AI 瞬态操作卡: " + ai_query,
+            "通过 DeepSeek / 内建技能实时编译诊断、查找或整理卡片",
+            "intent:ask:" + ai_query,
+            "问 AI ↵",
+            "",
+            "settings");
     }
 
+    for (const auto &m : matches) {
+        const auto *e = m.entry;
+        append_action_row(e->title, e->subtitle, e->cmd, "打开 ↵", e->icon_path, e->kind);
+    }
+
+    if (show_ai_rows) {
+        append_action_row(
+            "↗ 转交 Task Inbox（外部强力 Agent）: " + ai_query,
+            "打包当前桌面上下文给 Antigravity / DeepSeekHarness / Codex",
+            "intent:handoff:" + ai_query,
+            "转交 ↵",
+            "",
+            "settings");
+    }
+
+    const bool has_rows = show_ai_rows || !matches.empty();
     if (ns->launcher_scroll) {
-        gtk_widget_set_visible(ns->launcher_scroll, !matches.empty() ? TRUE : FALSE);
+        gtk_widget_set_visible(ns->launcher_scroll, has_rows ? TRUE : FALSE);
         if (GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(ns->launcher_scroll))) {
             gtk_adjustment_set_value(vadj, 0.0);
         }
@@ -348,7 +397,7 @@ void build_native_launcher(GtkApplication *app, NativeShellState *ns) {
     GtkWidget *entry = gtk_entry_new();
     gtk_widget_add_css_class(entry, "spinel-launcher-entry");
     gtk_entry_set_has_frame(GTK_ENTRY(entry), FALSE);
-    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "搜索应用、Steam 游戏、系统设置或命令...");
+    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "搜索应用、Steam 游戏、设置，或输入 ? / ai 唤起 AI 瞬态助手...");
     gtk_widget_set_hexpand(entry, TRUE);
 
     GtkWidget *esc_hint = gtk_label_new("Esc");

@@ -35,6 +35,9 @@ if(SPINEL_BUILD_SHELL OR SPINEL_BUILD_WEBUI OR SPINEL_BUILD_SANDBOX OR BUILD_TES
     find_package(OpenSSL REQUIRED)
     pkg_check_modules(ZLIB REQUIRED IMPORTED_TARGET zlib)
 endif()
+if(SPINEL_BUILD_WEBUI OR BUILD_TESTING)
+    find_package(CURL REQUIRED)
+endif()
 if(SPINEL_BUILD_SHELL OR SPINEL_BUILD_SANDBOX)
     pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
     pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
@@ -207,6 +210,7 @@ add_executable(spinel-shell
     src/ai/agent_perms.cpp
     src/ai/agent_tracker.cpp
     src/ai/task_inbox.cpp
+    src/ai/surface_spec.cpp
     src/ai/os_atomics.cpp
     src/ai/agent_bus_client.cpp
     src/ai/agent_bus.cpp
@@ -294,6 +298,8 @@ add_executable(spinel-webui
     src/ai/agent_perms.cpp
     src/ai/agent_tracker.cpp
     src/ai/task_inbox.cpp
+    src/ai/surface_spec.cpp
+    src/ai/intent_engine.cpp
     src/ai/os_atomics.cpp
     src/ai/agent_bus_client.cpp
 )
@@ -313,6 +319,7 @@ target_link_libraries(spinel-webui PRIVATE
     PkgConfig::WEBKIT6
     OpenSSL::SSL
     OpenSSL::Crypto
+    CURL::libcurl
     PkgConfig::ZLIB
 )
 
@@ -445,6 +452,7 @@ add_executable(spinel-agent-ctl
     src/ai/agent_perms.cpp
     src/ai/agent_tracker.cpp
     src/ai/task_inbox.cpp
+    src/ai/surface_spec.cpp
     src/ai/agent_bus_client.cpp
 )
 
@@ -463,6 +471,7 @@ add_executable(spinel-os-mcp
     src/ai/agent_perms.cpp
     src/ai/agent_tracker.cpp
     src/ai/task_inbox.cpp
+    src/ai/surface_spec.cpp
     src/ai/agent_bus_client.cpp
 )
 
@@ -532,6 +541,7 @@ endforeach()
 install(PROGRAMS ../archiso/airootfs/usr/local/bin/spinel-login-setup ../archiso/airootfs/usr/local/bin/spinel-windows ../archiso/airootfs/usr/local/bin/spinel-wine ../archiso/airootfs/usr/local/bin/spinel-proton ../archiso/airootfs/usr/local/bin/spinel-pkg DESTINATION bin)
 if(SPINEL_BUILD_WEBUI)
     install(DIRECTORY ui/ DESTINATION share/spinel-shell/ui)
+    install(DIRECTORY skills/ DESTINATION share/spinel-shell/skills)
 endif()
 install(FILES ../archiso/airootfs/usr/share/mime/packages/spinel-windows.xml DESTINATION share/mime/packages)
 install(FILES

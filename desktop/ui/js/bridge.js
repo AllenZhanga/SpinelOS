@@ -14,7 +14,9 @@
     installer: "app-installer",
     welcome: "app-welcome",
     doctor: "app-doctor",
-    monitor: "app-monitor"
+    monitor: "app-monitor",
+    surface: "app-surface",
+    guide: "app-guide"
   };
 
   Object.values(modeRoots).forEach((id) => {

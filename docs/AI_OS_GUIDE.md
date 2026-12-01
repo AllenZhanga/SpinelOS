@@ -18,11 +18,16 @@
      3. **底部快捷操作栏**：提供 **[复制当前现场]**（打包当前窗口/工作区与剪贴板）与 **[权限与审计]** 入口。
 
 2. **系统设置 →「权限与安全」**（按 3 个独立子页签分组展示）
-   - **AI Agent 权限**：分项切换 Tier 0–2 开关与 **Tier 3 审批策略**（`ask` / `allow` / `deny`）、一键复制 **Antigravity / Codex / Claude Code / DeepSeekHarness / Gemini CLI** 的 `spinel-os-mcp` 配置，以及快捷跳转至审计日志。
+   - **AI Agent 权限与意图引擎**：
+     - 配置 **内置意图引擎 (DeepSeek API)**：选择 DeepSeek Chat / Reasoner 或自定义 OpenAI 兼容端点、填入 `0600` 私有存储的 API Key、查看已加载的声明式技能（`system-diagnose` / `desktop-finder` / `files-batch-plan`），并支持点击 **「测试瞬态卡片预览」** 立即验看 `?mode=surface`。
+     - 分项切换 Tier 0–2 开关与 **Tier 3 审批策略**（`ask` / `allow` / `deny`）、一键写入/复制 **Antigravity / Codex / Claude Code / DeepSeekHarness / Gemini CLI** 的 `spinel-os-mcp` 配置，以及快捷跳转至审计日志。
    - **平行沙箱桌面**：控制沙箱启停、网络/剪贴板开关、持久化目录与自启应用白名单。
    - **系统与软件授权**：管理管理员密码弹窗 (Polkit)、XDG 隐私弹窗记录与第三方应用权限。
 
-3. **系统监视器 →「系统日志」→「AI / MCP 审计」**
+3. **`Alt + Space` 全局启动器 → 瞬态卡片直达**
+   - 输入 `? <自然语言需求>`、`ai <需求>` 或当本地应用无精准匹配时，直接触发 `intent:ask:`（调用 DeepSeek / 声明式技能实时生成 `?mode=surface` 卡片）或 `intent:handoff:`（转交外部强力 Agent 写入 Task Inbox）。
+
+4. **系统监视器 →「系统日志」→「AI / MCP 审计」**
    - 实时查看或清空 `~/.local/state/spinelos/mcp_audit.log` 审计记录（包含每次能力调用来源、动作与裁决）。
 
 ---
@@ -37,6 +42,12 @@
 | `AF_UNIX` 调度总线 | `$XDG_RUNTIME_DIR/spinelos/agent.sock` | `spinel-shell` 常驻暴露的权限仲裁通道 |
 | 会话 Drop-in 目录 | `$XDG_RUNTIME_DIR/spinelos/agents/*.json` | 各 Agent / `wrap` 写入的实时状态文件 |
 | 无头截图暂存 | `$XDG_RUNTIME_DIR/spinelos/captures/` | `screenshot_capture` 输出 PNG（自动保留最近 20 张） |
+| 意图引擎配置 | `~/.config/spinelos/ai_engine.conf` | DeepSeek / OpenAI 兼容端点、模型与启停开关 |
+| AI 引导状态 | `~/.config/spinelos/ai_guide_dismissed` | 未配置密钥且未点击「不再显示」时登录后自动弹出 `?mode=guide` |
+| API 私有凭证 | `~/.config/spinelos/ai_secret.conf` | `0600` 权限单独存放 API Key，不进入日志/Doctor 遥测 |
+| 声明式意图技能 | `~/.config/spinelos/skills/*.json` / `/usr/share/spinel-shell/skills/*.json` | 数据驱动技能定义（诊断 / 查找 / 安全批处理计划） |
+| 瞬态界面载荷 | `$XDG_RUNTIME_DIR/spinelos/surfaces/*.json` | `0600` 临时声明式 UI 规格，关闭或提交后立即清理 |
+| 批处理撤销记录 | `$XDG_RUNTIME_DIR/spinelos/undo/*.json` | 结构化文件重命名/移动事务清单，支持一键恢复 |
 
 ---
 
@@ -54,7 +65,7 @@ spinel-agent-ctl doctor
 spinel-agent-ctl doctor --json
 ```
 
-自检覆盖 8 个关键节点：`agent_bus` Socket 连通性、`desktop_context` 合成器窗口/工作区钩子、`spinel-os-mcp` stdio 握手与 18 工具声明、`agent_tracker` 目录与 `/proc` 探针、`task_inbox` 读写、`perms_audit` 配置与日志、`os_primitives`（`grim` / `bwrap` / `spinel-sandbox` / `snapper`）及本地服务（`ollama` / `spinel-vllm` / `docker`）。
+自检覆盖 8 个关键节点：`agent_bus` Socket 连通性、`desktop_context` 合成器窗口/工作区钩子、`spinel-os-mcp` stdio 握手与 19 工具声明、`agent_tracker` 目录与 `/proc` 探针、`task_inbox` 读写、`perms_audit` 配置与日志、`os_primitives`（`grim` / `bwrap` / `spinel-sandbox` / `snapper`）及本地服务（`ollama` / `spinel-vllm` / `docker`）。
 
 同时也可在桌面打开 **「Spinel Doctor」** 查看「**AI OS 总线与 MCP 网关**」体检条目。
 
@@ -92,9 +103,10 @@ spinel-agent-ctl mcp-snippet claude
 
 ---
 
-## 五、`spinel-os-mcp` 开放工具列表（18 项）
+## 五、`spinel-os-mcp` 开放工具列表（19 项）
 
 - **会话与待办（Tier 0）**：`agent_report`、`agent_list`、`todo_list`、`todo_create`、`todo_claim`、`todo_complete`
 - **桌面情境与代理（Tier 0 / Tier 1）**：`desktop_get_context`、`proxy_status`、`clipboard_recent`、`screenshot_capture`（支持 PNG Base64 多模态回传）、`doctor_diagnose`、`logs_tail`
+- **瞬态交互界面（Tier 0 · Ephemeral UI）**：`ui_present_surface`（声明式渲染 `summary`、`kv_metrics`、`diff`、`table_preview`、`image_compare`、`controls`、`note` 并返回用户勾选结果）
 - **安全沙箱与还原点（Tier 0 / Tier 2）**：`sandbox_status`、`sandbox_launch`、`snapshot_checkpoint`
 - **宿主机与交互审批（Tier 3）**：`workspace_focus`、`service_control`（`ollama` / `vllm` / `docker` / `cups`，其中 `status` 为 Tier 0）、`request_user_approval`

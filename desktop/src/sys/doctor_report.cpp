@@ -67,7 +67,8 @@ std::string redact_sensitive_text(const std::string &raw) {
     }
 
     static const char *kSecretKeys[] = {
-        "password=", "password:", "passwd=", "psk=", "wifi-sec.psk:", "token=", "secret="
+        "password=", "password:", "passwd=", "psk=", "wifi-sec.psk:",
+        "token=", "secret=", "api_key=", "api_key:", "bearer "
     };
 
     for (size_t i = 0; i < raw.size();) {
@@ -124,6 +125,23 @@ std::string redact_sensitive_text(const std::string &raw) {
             }
         }
         if (matched_secret) continue;
+
+        // 3b. Mask OpenAI / DeepSeek style API keys (sk-...)
+        if (raw.compare(i, 3, "sk-") == 0 &&
+            (i == 0 || (!std::isalnum(static_cast<unsigned char>(raw[i - 1])) &&
+                        raw[i - 1] != '_' && raw[i - 1] != '-'))) {
+            size_t end = i + 3;
+            while (end < raw.size() &&
+                   (std::isalnum(static_cast<unsigned char>(raw[end])) ||
+                    raw[end] == '_' || raw[end] == '-')) {
+                ++end;
+            }
+            if (end - i >= 11) {
+                out += "sk-<REDACTED>";
+                i = end;
+                continue;
+            }
+        }
 
         // 4. Mask MAC / BSSID addresses
         if (is_mac_at(raw, i)) {

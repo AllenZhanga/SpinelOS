@@ -63,24 +63,18 @@ SpinelOS 目前已完成面向 Agent 宿主的工程基建，正好构成演进�
 
 ## 四、分阶段实施路线（Phase 1 → Phase 4）
 
-### Phase 1：Ephemeral Surface Engine（瞬态卡片宿主引擎 · 首要闭环）
+### Phase 1：Ephemeral Surface Engine & 意图路由闭环（`已落地首版` · 持续深化）
 
-> **目标**：让外部 Agent 能通过官方、安全、统一美学的协议，按需向用户弹出结构化交互卡片并拿回用户决策。
+> **目标**：让系统内置 Intent Engine 与所有外部 Agent 通过统一、安全、白名单化的声明式协议，按需弹出瞬态交互卡片并拿回用户决策。
 
-1. **新增 `?mode=surface` 声明式渲染宿主页（`desktop/ui/`）**
-   - 在 `spinel-webui` 扩展轻量模式 `?mode=surface`，严格遵循 [UI_SPEC.md](UI_SPEC.md) 的 macOS 玻璃拟态视觉、图标优先 + 中文悬浮提示规范。
-   - **Stage A（安全优先，Declarative Schema First）**：仅由系统白名单组件拼装卡片，禁止不可信外部直接注入任意执行脚本。首批内置基础块：
-     - `summary`（结论摘要与状态徽标）
-     - `kv_metrics`（关键数值与前后对比指标）
-     - `diff`（配置/文本前后差异视图）
-     - `table_preview`（重命名、文件、进程或服务变更对照列表）
-     - `image_compare`（改动前后或截图核验对比）
-     - `controls`（`switch` / `slider` / `select` / `checklist` 用户微调控件）
-     - `actions`（固定按钮组，回传结构化表单 JSON 给发起方，实际系统修改仍走现有 `ipc_router` 与 `agent_perms`）
-2. **打通 `agent_bus` + `spinel-os-mcp` 瞬态交互协议**
-   - 在 `spinel-os-mcp` 新增 `ui_present_surface`（挂起等待用户卡片选择并返回结构化结果 / 超时取消）及配套 `task_inbox` 卡片绑定，纳入 `spinel-tests` 协议单测。
-3. **架构红线**
-   - 严守 **`spinel-shell` 零 WebKitGTK** 约束；瞬态卡片全部由独立拉起、关闭即销毁的 `spinel-webui` 承载（或纯原生轻弹窗）。
+1. **`?mode=surface` 声明式渲染宿主页与 Schema 安全解析（已实现）**
+   - 基于 `surface_spec.hpp/.cpp`、`surface.js` 与 `spinel-webui?mode=surface` 落地 Stage A 白名单积木块（`summary`、`kv_metrics`、`diff`、`table_preview`、`image_compare`、`controls`、`note` + 安全白名单动作 + 管理员令牌校验），关闭/提交即销毁 WebKitGTK6 窗口。
+2. **打通 `agent_bus` + `spinel-os-mcp` 瞬态交互协议（已实现）**
+   - `spinel-os-mcp` 新增第 19 号工具 `ui_present_surface`，通过 `agent_bus`（`ui.present_surface` / `surface.resolve`）与 `agent_island` 勾连唤醒，支持阻塞等待用户填表/选定并纳入 `spinel-tests` 单测。
+3. **内置小而精 Intent Engine（外部大模型 API + 声明式技能，已实现首版）**
+   - 新增 `intent_engine.hpp/.cpp` 与 `desktop/skills/*.json`（`system-diagnose` / `desktop-finder` / `files-batch-plan`），原生对接 DeepSeek / OpenAI 兼容接口（凭据独立 `0600` 存储于 `ai_secret.conf`，`doctor_report` 自动脱敏 `sk-...`），并内置带路径安全护栏与 `$XDG_RUNTIME_DIR/spinelos/undo/` 原子回滚的批处理执行器；复杂需求通过 `handoff` 无缝交接给外部强力 Agent。
+4. **架构红线**
+   - 严守 **`spinel-shell` 零 WebKitGTK / 零 `libcurl`** 约束；所有 HTTP 路由与瞬态 UI 渲染完全隔离在按需拉起的 `spinel-webui` 中。
 
 ---
 
@@ -88,8 +82,8 @@ SpinelOS 目前已完成面向 Agent 宿主的工程基建，正好构成演进�
 
 > **目标**：消除跨窗口复制粘贴，把“派发意图”和“验收结果”缝进日常桌面肌肉记忆。
 
-1. **`Alt+Space` 启动器双模演进**
-   - 优先保留零延迟本地应用/设置/窗口检索；当用户输入自然语言意图（或无本地精准匹配）时，支持一键转为 `Task Inbox` 派单，直接携带当前工作区/窗口上下文发给活跃或默认 Agent。
+1. **`Alt+Space` 启动器双模演进（`已接入 AI 直达`）**
+   - 优先保留零延迟本地应用/设置/窗口检索；输入 `? <意图>`、`ai <意图>` 或无本地匹配时，已支持一键直达 `intent:ask:`（通过 DeepSeek / 声明式技能实时生成瞬态操作卡）或 `intent:handoff:`（打包写入 `Task Inbox` 转交外部强力 Agent），后续继续增强当前终端/文件管理器精准选区上下文挂载。
 2. **顶栏「Agent 灵动岛」升级为“异步决策收件箱”**
    - 从纯状态展示进化为任务批阅中枢：多 Agent 并发任务产生的待验收 Ephemeral Surface 卡片、Tier 3 高危授权申请统一在灵动岛排队收敛，点击任意待办直接弹卡批阅，平时保持极简收起不抢焦点。
 3. **一键“打包现场”（Context Capture）深度联动**
@@ -109,13 +103,12 @@ SpinelOS 目前已完成面向 Agent 宿主的工程基建，正好构成演进�
 
 ---
 
-### Phase 4：端云算力自由调度与无感端侧智能
+### Phase 4：端云算力自由调度与协同生态扩展
 
-> **目标**：充分释放本机异构硬件（多核 CPU / 独显 VRAM / 未来 NPU）与跨设备接力能力。
+> **目标**：充分释放外部强算力大模型、本机独显（Game / 创作）与跨设备接力能力，不把有限 VRAM 消耗在常驻本地小模型上。
 
-1. **轻量常驻 + 硬件让路调度**
-   - 文件语义索引、常见日志归因与桌面输入联想下沉给轻量化本地模型 / NPU（低功耗离线秒响）；
-   - 与 `GameMode` 及图形全屏会话深度联动，在 3A 游戏或重型渲染启动瞬间自动触发 `vram_yield` 回收推理显存，退出后再按需恢复。
+1. **云端意图引擎 + 硬件让路协同**
+   - 默认通过外部大模型 API（DeepSeek 等）驱动语义检索、系统诊断与方案编译，保持零本地显存/磁盘包袱；对用户自行启用的重型局部推理服务（如 `spinel-vllm` / `ollama`），在 `GameMode` 启动时依然严格执行 `vram_yield` 让出显存。
 2. **Cloud Relay 轻量化“随身决策卡片”**
    - 重型编译、本地大模型与自动化沙箱保留在家里高配置主力机运行；出门在轻量笔记本或掌机端只需通过 Cloud Relay 接收几十 KB 的 **Ephemeral Surface 验收/审批卡** 与按需 `spinel-sandbox` 画面，做到“算力留在家里，拍板随时随地”。
 3. **沙箱化可交互微部件（Generative Micro-Widget）**

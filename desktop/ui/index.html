@@ -1388,6 +1388,60 @@
         <div class="perms-group">
           <div class="set-head">
             <div>
+              <h3>内置意图引擎与瞬态界面 (DeepSeek API)</h3>
+              <p class="muted-hint">由外部大模型 API 驱动，在 Alt+Space 与文件批处理中按需编译一次性 Ephemeral Surface，绝不强制挂载本地小模型</p>
+            </div>
+            <div class="footer-actions wrap">
+              <span class="status-chip" id="ai-engine-status-chip">未启用</span>
+              <button type="button" class="btn small ghost" data-cmd="guide:open">亮点引导与演示</button>
+              <button type="button" class="btn small" id="btn-ai-surface-demo">测试瞬态卡片预览</button>
+            </div>
+          </div>
+          <div class="perf-row-list">
+            <div class="perf-row">
+              <div class="perf-row-info">
+                <strong>启用 Alt+Space 自然语言意图路由</strong>
+                <span class="muted-hint">在启动器输入 <code class="mono">? 问题</code> 或无匹配项时直达瞬态卡片；凭据以 0600 隔离保存，对诊断报告完全脱敏</span>
+              </div>
+              <button type="button" class="sp-switch" id="sw-ai-engine-enabled" role="switch" aria-checked="false" aria-label="启用 AI 意图引擎"><span class="sp-switch-thumb"></span></button>
+            </div>
+          </div>
+          <div class="ai-engine-grid">
+            <label class="field">
+              <span>模型预设</span>
+              <select id="sel-ai-engine-preset" class="spinel-select">
+                <option value="deepseek">DeepSeek Chat (推荐 · api.deepseek.com)</option>
+                <option value="deepseek-reasoner">DeepSeek Reasoner (R1 深度推理)</option>
+                <option value="custom">自定义 OpenAI 兼容端点</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Model ID</span>
+              <input type="text" id="inp-ai-engine-model" class="modal-input" placeholder="deepseek-chat" />
+            </label>
+            <label class="field">
+              <span>API Base URL</span>
+              <input type="url" id="inp-ai-engine-base" class="modal-input" placeholder="https://api.deepseek.com" />
+            </label>
+            <label class="field">
+              <span>API Key（私有凭证 0600）</span>
+              <input type="password" id="inp-ai-engine-key" class="modal-input" placeholder="sk-..." autocomplete="off" />
+            </label>
+          </div>
+          <div class="set-head" style="margin-top: 8px;">
+            <div class="ai-skills-wrap" id="ai-engine-skills-list"></div>
+            <div class="footer-actions">
+              <button type="button" class="btn small ghost hidden" id="btn-ai-engine-clear-key">清除密钥</button>
+              <button type="button" class="btn small" id="btn-ai-engine-test">测试连通性</button>
+              <button type="button" class="btn small primary" id="btn-ai-engine-save">保存引擎配置</button>
+            </div>
+          </div>
+          <div id="ai-engine-feedback" class="feedback-banner hidden" role="status"></div>
+        </div>
+
+        <div class="perms-group">
+          <div class="set-head">
+            <div>
               <h3>接入外部 Coding Agent (spinel-os-mcp)</h3>
               <p class="muted-hint" id="ai-mcp-path-hint">配置文件: ~/.gemini/config/mcp_config.json</p>
             </div>
@@ -2225,6 +2279,162 @@
     </div>
   </section>
 
+  <!-- 11. Ephemeral AI Surface Host (?mode=surface) -->
+  <section id="app-surface" class="app-window surface-window hidden">
+    <header class="win-toolbar surface-toolbar">
+      <div class="surface-head-main">
+        <div class="surface-title-row">
+          <span class="surface-tone-dot is-info" id="surface-tone-dot"></span>
+          <h2 id="surface-title">Spinel AI 瞬态交互卡片</h2>
+          <span class="status-chip" id="surface-badge">SURFACE</span>
+        </div>
+        <p class="brand-sub" id="surface-subtitle">由外部 Agent / Intent Engine 按需编译生成，确认或关闭后即销毁</p>
+      </div>
+      <div class="footer-actions">
+        <span class="surface-source-pill" id="surface-source">SpinelOS</span>
+        <button type="button" class="btn small ghost" id="btn-surface-close" title="关闭并取消 (Esc)">关闭</button>
+      </div>
+    </header>
+
+    <div class="app-scroll surface-scroll">
+      <div id="surface-loading-card" class="surface-loading-card glass hidden">
+        <div class="surface-spinner"></div>
+        <div>
+          <strong id="surface-loading-title">正在编译瞬态交互界面...</strong>
+          <p class="muted-hint" id="surface-loading-sub">正在匹配声明式技能并请求云端模型生成结构化方案</p>
+        </div>
+      </div>
+
+      <div id="surface-feedback" class="feedback-banner hidden" role="status"></div>
+      <div id="surface-batch-undo-bar" class="feedback-banner ok hidden">
+        <span id="surface-batch-undo-msg">批处理已执行</span>
+        <button type="button" class="btn small" id="btn-surface-batch-undo">立即撤销</button>
+      </div>
+
+      <div id="surface-blocks" class="surface-blocks"></div>
+    </div>
+
+    <footer class="modal-footer surface-footer">
+      <span class="muted-hint" id="surface-footer-hint">所有敏感动作均受 SpinelOS 声明式白名单约束 · Esc 取消</span>
+      <div class="footer-actions wrap" id="surface-actions-bar"></div>
+    </footer>
+  </section>
+
+  <!-- 12. Illustrated Spinel AI OS Guide & Config Reminder (?mode=guide) -->
+  <section id="app-guide" class="app-window guide-window hidden">
+    <header class="win-toolbar">
+      <div class="brand-title-row">
+        <div class="guide-hero-icon" aria-hidden="true">✦</div>
+        <div>
+          <h2>Spinel AI OS · 亮点演示与快速上手</h2>
+          <p class="brand-sub">外接 DeepSeek / 强力 MCP Agent · 按需编译瞬态界面，用完即焚且可回滚</p>
+        </div>
+      </div>
+      <div class="footer-actions">
+        <span class="status-chip" id="guide-status-chip">检测配置中...</span>
+      </div>
+    </header>
+
+    <div class="app-scroll guide-scroll">
+      <div id="guide-alert-banner" class="guide-alert-card glass">
+        <div class="guide-alert-main">
+          <strong id="guide-alert-title">正在检查 DeepSeek API 与 MCP 网关配置...</strong>
+          <p class="muted-hint" id="guide-alert-desc">完成 10 秒密钥配置后，即可在全局启动器随时以 ? 问 AI 唤起瞬态操作卡片。</p>
+        </div>
+        <div class="footer-actions wrap">
+          <button type="button" class="btn small" data-cmd="ai:surface-demo">免配置试看瞬态卡片</button>
+          <button type="button" class="btn small primary" id="btn-guide-go-config" data-cmd="settings:open:perms">立即去配置</button>
+        </div>
+      </div>
+
+      <div class="guide-showcase-grid">
+        <article class="guide-feature-card glass">
+          <div class="guide-illus" aria-hidden="true">
+            <svg viewBox="0 0 280 116" class="guide-svg">
+              <rect x="10" y="10" width="260" height="30" rx="10" fill="rgba(56,189,248,0.14)" stroke="rgba(56,189,248,0.45)"/>
+              <circle cx="28" cy="25" r="5" fill="#38bdf8"/>
+              <text x="42" y="29" font-size="11" fill="currentColor" font-family="sans-serif">Alt+Space:  ? 为何游戏突然掉帧</text>
+              <path d="M140 43 L140 56" stroke="#38bdf8" stroke-width="2" stroke-dasharray="3 2"/>
+              <rect x="22" y="58" width="236" height="48" rx="10" fill="rgba(15,23,42,0.45)" stroke="rgba(148,163,184,0.35)"/>
+              <rect x="34" y="68" width="84" height="10" rx="4" fill="#38bdf8" fill-opacity="0.5"/>
+              <rect x="34" y="84" width="132" height="8" rx="4" fill="rgba(226,232,240,0.4)"/>
+              <rect x="192" y="76" width="54" height="20" rx="6" fill="#0ea5e9"/>
+              <text x="205" y="89" font-size="10" fill="#ffffff" font-family="sans-serif">调优</text>
+            </svg>
+          </div>
+          <div class="guide-feature-body">
+            <span class="guide-badge">亮点 01 · Ephemeral UI</span>
+            <h3>一句话编译一次性交互卡</h3>
+            <p class="muted-hint">不塞臃肿聊天框、不挂本地小模型吃显存。按 <code class="mono">Alt + Space</code> 输入 <code class="mono">? 需求</code>，实时编译出带按钮与滑块的原生卡片，用完即销毁。</p>
+            <div class="guide-example-pills">
+              <span class="ai-skill-chip">? 电脑发热卡顿</span>
+              <span class="ai-skill-chip">? 找上周截屏</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="guide-feature-card glass">
+          <div class="guide-illus" aria-hidden="true">
+            <svg viewBox="0 0 280 116" class="guide-svg">
+              <rect x="10" y="16" width="86" height="36" rx="8" fill="rgba(168,85,247,0.16)" stroke="rgba(168,85,247,0.5)"/>
+              <text x="20" y="38" font-size="10.5" fill="currentColor" font-family="sans-serif">外部强 Agent</text>
+              <path d="M98 34 L126 34" stroke="#a855f7" stroke-width="2"/>
+              <rect x="128" y="16" width="60" height="36" rx="8" fill="rgba(14,165,233,0.16)" stroke="rgba(14,165,233,0.45)"/>
+              <text x="139" y="38" font-size="10.5" fill="currentColor" font-family="sans-serif">MCP ×19</text>
+              <path d="M190 34 L214 34" stroke="#22c55e" stroke-width="2"/>
+              <rect x="216" y="16" width="54" height="36" rx="8" fill="rgba(34,197,94,0.16)" stroke="rgba(34,197,94,0.5)"/>
+              <text x="225" y="38" font-size="10.5" fill="currentColor" font-family="sans-serif">Diff 卡</text>
+              <rect x="30" y="68" width="220" height="36" rx="9" fill="rgba(15,23,42,0.45)" stroke="rgba(245,158,11,0.45)"/>
+              <circle cx="48" cy="86" r="5" fill="#f59e0b"/>
+              <text x="60" y="90" font-size="10.5" fill="currentColor" font-family="sans-serif">顶栏灵动岛 · Tier 3 人工拍板审批</text>
+            </svg>
+          </div>
+          <div class="guide-feature-body">
+            <span class="guide-badge">亮点 02 · 开放 MCP 底座</span>
+            <h3>接管 Antigravity / DeepSeekHarness</h3>
+            <p class="muted-hint">开放 19 项原生 MCP 能力（新增 <code class="mono">ui_present_surface</code>）。外部 Coding Agent 跑完后台任务，直接在桌面弹 Diff 对照与确认卡片。</p>
+            <div class="guide-example-pills">
+              <span class="ai-skill-chip" id="guide-mcp-count-chip">MCP 客户端：检测中</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="guide-feature-card glass">
+          <div class="guide-illus" aria-hidden="true">
+            <svg viewBox="0 0 280 116" class="guide-svg">
+              <rect x="12" y="14" width="114" height="50" rx="8" fill="rgba(148,163,184,0.12)" stroke="rgba(148,163,184,0.35)"/>
+              <text x="20" y="34" font-size="10" fill="#f87171" font-family="monospace">- IMG_01.png</text>
+              <text x="20" y="52" font-size="10" fill="#4ade80" font-family="monospace">+ 2026_01.png</text>
+              <path d="M132 39 L154 39" stroke="#22c55e" stroke-width="2"/>
+              <rect x="158" y="14" width="110" height="50" rx="8" fill="rgba(34,197,94,0.14)" stroke="rgba(34,197,94,0.45)"/>
+              <text x="170" y="36" font-size="10.5" fill="currentColor" font-family="sans-serif">安全路径白名单</text>
+              <text x="170" y="52" font-size="10" fill="#4ade80" font-family="sans-serif">$HOME &amp; ↺ Undo</text>
+              <rect x="12" y="76" width="256" height="28" rx="8" fill="rgba(15,23,42,0.38)" stroke="rgba(56,189,248,0.3)"/>
+              <text x="24" y="94" font-size="10" fill="currentColor" font-family="sans-serif">密钥 0600 独立隔离 · Doctor 报告自动 sk-*** 脱敏</text>
+            </svg>
+          </div>
+          <div class="guide-feature-body">
+            <span class="guide-badge">亮点 03 · 可逆事务保障</span>
+            <h3>先预览 Diff、误改一键撤销</h3>
+            <p class="muted-hint">批量重命名严格限制在用户目录内，执行前强制预览对照表，并在运行时保留撤销清单；API 密钥永不写入系统诊断与遥测报告。</p>
+            <div class="guide-example-pills">
+              <span class="ai-skill-chip">3 个内置技能已就绪</span>
+            </div>
+          </div>
+        </article>
+      </div>
+    </div>
+
+    <footer class="modal-footer surface-footer">
+      <span class="muted-hint">随时可通过 Alt+Space 搜索「AI 引导」或「设置 → 权限与安全」再次打开</span>
+      <div class="footer-actions wrap">
+        <button type="button" class="btn ghost" id="btn-guide-dismiss" data-cmd="guide:dismiss">不再显示</button>
+        <button type="button" class="btn" id="btn-guide-close" data-cmd="guide:close">稍后提醒</button>
+        <button type="button" class="btn primary" data-cmd="settings:open:perms">前往 AI 设置</button>
+      </div>
+    </footer>
+  </section>
+
   <div id="app-uninstall-dialog" class="store-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="app-uninstall-title" aria-describedby="app-uninstall-description">
     <div class="store-modal-card glass">
       <strong id="app-uninstall-title">卸载应用？</strong>
@@ -2265,5 +2475,6 @@
   <script defer src="js/settings_monitor_doctor.js"></script>
   <script defer src="js/settings_locale_time.js"></script>
   <script defer src="js/installer_welcome.js"></script>
+  <script defer src="js/surface.js"></script>
 </body>
 </html>

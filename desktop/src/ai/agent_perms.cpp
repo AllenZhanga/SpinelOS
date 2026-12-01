@@ -41,6 +41,7 @@ constexpr CapabilityMeta kCapabilityTable[] = {
     {"action.vram_yield", AgentCapabilityTier::Tier0Observe, "tier0_observe", "GameMode 自动协同释放推理显存"},
     {"action.service_status", AgentCapabilityTier::Tier0Observe, "tier0_observe", "查询本地 AI/容器/打印服务状态"},
     {"approval.list", AgentCapabilityTier::Tier0Observe, "tier0_observe", "查询待审批请求列表"},
+    {"ui.present_surface", AgentCapabilityTier::Tier0Observe, "tier0_observe", "向桌面弹出瞬态确认/验收卡片"},
 
     // Tier 1: Sensitive desktop context
     {"context.clipboard", AgentCapabilityTier::Tier1Context, "tier1_clipboard", "读取剪贴板近期历史"},
@@ -59,6 +60,7 @@ constexpr CapabilityMeta kCapabilityTable[] = {
     {"action.workspace_focus", AgentCapabilityTier::Tier3HostControl, "tier3_policy", "切换宿主机工作区或激活窗口"},
     {"approval.request", AgentCapabilityTier::Tier3HostControl, "tier3_policy", "发起人工交互审批请求"},
     {"approval.resolve", AgentCapabilityTier::Tier3HostControl, "tier3_policy", "裁决挂起的审批请求（仅限可信本地控制台）"},
+    {"surface.resolve", AgentCapabilityTier::Tier3HostControl, "tier3_policy", "提交瞬态卡片人工决策（仅限可信本地桌面端）"},
 };
 
 bool parse_bool_str(const std::string &v, bool fallback) {

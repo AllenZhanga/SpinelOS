@@ -58,6 +58,15 @@ struct AppState {
     WebKitWebView *monitor_view = nullptr;
     bool memory_cleanup_running = false;
 
+    GtkWindow *surface_win = nullptr;
+    WebKitWebView *surface_view = nullptr;
+    std::string active_surface_id;
+    std::string pending_intent_query;
+    bool surface_submitted = false;
+
+    GtkWindow *guide_win = nullptr;
+    WebKitWebView *guide_view = nullptr;
+
     std::atomic<bool> install_running{false};
     std::atomic<bool> shutting_down{false};
     std::shared_ptr<StoreSession> store;

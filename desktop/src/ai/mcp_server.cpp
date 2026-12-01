@@ -3,6 +3,7 @@
 #include "ai/agent_perms.hpp"
 #include "ai/agent_tracker.hpp"
 #include "ai/json_util.hpp"
+#include "ai/surface_spec.hpp"
 #include "ai/task_inbox.hpp"
 #include "common.hpp"
 
@@ -179,6 +180,23 @@ constexpr McpToolDef kMcpTools[] = {
         R"("timeout_ms":{"type":"integer","minimum":500,"maximum":300000})"
         R"(},"required":["summary"]})"
     },
+    {
+        "ui_present_surface",
+        "Present a declarative Ephemeral Surface card (summary, metrics, diffs, tables, image_compare, interactive controls, actions) to the desktop user via Spinel WebUI and return the user's submitted action & control values.",
+        R"({"type":"object","properties":{)"
+        R"("title":{"type":"string","description":"Short headline for the Ephemeral Surface."},)"
+        R"("subtitle":{"type":"string","description":"Optional subtitle or agent context."},)"
+        R"("source":{"type":"string","description":"Optional source label (e.g. Antigravity, Codex, DeepSeekHarness)."},)"
+        R"("badge":{"type":"string","description":"Optional compact badge label."},)"
+        R"("tone":{"type":"string","enum":["info","ok","warn","danger"],"description":"Semantic visual tone."},)"
+        R"("blocks":{"type":"array","description":"Declarative blocks: summary, kv_metrics, diff, table_preview, image_compare, controls (switch/slider/select/text), note."},)"
+        R"("actions":{"type":"array","description":"Action buttons [{id,label,tone,cmd}], at least one action or default Cancel/Confirm."},)"
+        R"("handoff_title":{"type":"string","description":"Task title if user clicks handoff."},)"
+        R"("handoff_notes":{"type":"string","description":"Task details queued to Task Inbox on handoff."},)"
+        R"("async":{"type":"boolean","description":"If true, pop surface non-blockingly and return surface id immediately."},)"
+        R"("timeout_ms":{"type":"integer","minimum":1000,"maximum":300000})"
+        R"(},"required":["title","blocks"]})"
+    },
 };
 
 std::string mcp_client_label() {
@@ -320,7 +338,9 @@ struct BusCallSpec {
     std::string validation_err;
 };
 
-BusCallSpec map_tool_to_bus(const std::string &tool_name, const std::map<std::string, std::string> &args) {
+BusCallSpec map_tool_to_bus(const std::string &tool_name,
+                            const std::map<std::string, std::string> &args,
+                            const std::string &args_raw = "{}") {
     BusCallSpec spec;
     auto has_nonempty = [&](const char *k) { return !arg_str(args, k).empty(); };
 
@@ -537,6 +557,21 @@ BusCallSpec map_tool_to_bus(const std::string &tool_name, const std::map<std::st
         return spec;
     }
 
+    if (tool_name == "ui_present_surface") {
+        SurfaceSpec sspec;
+        std::string verr;
+        if (!parse_and_validate_surface_json(args_raw, sspec, verr)) {
+            spec.valid = false;
+            spec.validation_err = verr;
+            return spec;
+        }
+        spec.method = "ui.present_surface";
+        spec.interactive = !sspec.async;
+        spec.timeout_ms = sspec.async ? 5000 : (std::clamp(sspec.timeout_ms, 1000, 300000) + 5000);
+        spec.params_json = serialize_surface_json(sspec);
+        return spec;
+    }
+
     spec.valid = false;
     return spec;
 }
@@ -614,6 +649,7 @@ std::string dispatch_mcp_jsonrpc(const std::string &req_json, McpBusCallFn bus_c
             << "\"instructions\":\""
             << json_escape("SpinelOS native OS MCP gateway: use agent_report/todo_* to sync tasks with Dynamic Island, "
                            "desktop_get_context/screenshot_capture/doctor_diagnose/logs_tail for OS awareness, "
+                           "ui_present_surface to render Ephemeral UI surfaces on desktop, "
                            "and sandbox_launch/snapshot_checkpoint for guarded execution & Btrfs safety checkpoints.")
             << "\""
             << "}";
@@ -641,7 +677,7 @@ std::string dispatch_mcp_jsonrpc(const std::string &req_json, McpBusCallFn bus_c
 
         std::map<std::string, std::string> args;
         json_parse_flat_object(args_raw, args);
-        BusCallSpec spec = map_tool_to_bus(tool_name, args);
+        BusCallSpec spec = map_tool_to_bus(tool_name, args, args_raw);
         if (!spec.valid) {
             if (!spec.validation_err.empty()) {
                 return jsonrpc_ok(id_raw, mcp_text_result(spec.validation_err, true));

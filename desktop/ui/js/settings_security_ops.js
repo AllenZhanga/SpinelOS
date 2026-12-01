@@ -254,6 +254,129 @@
   });
   renderAiMcpSnippet();
 
+  /* ---------------- Built-in Intent Engine (DeepSeek API) ---------------- */
+  let aiEngineState = {
+    enabled: false,
+    preset: "deepseek",
+    api_base: "https://api.deepseek.com",
+    model: "deepseek-chat",
+    has_key: false,
+    key_masked: "",
+    skills: []
+  };
+
+  window.__spinelAiEngineFeedback = (ok, msg) => showFeedback("ai-engine-feedback", msg || "", !ok);
+
+  function collectAiEngineFormFields() {
+    const preset = document.getElementById("sel-ai-engine-preset")?.value || "deepseek";
+    const api_base = (document.getElementById("inp-ai-engine-base")?.value || "").trim() || "https://api.deepseek.com";
+    const model = (document.getElementById("inp-ai-engine-model")?.value || "").trim() || "deepseek-chat";
+    const api_key = (document.getElementById("inp-ai-engine-key")?.value || "").trim();
+    const out = {
+      enabled: aiEngineState.enabled ? "true" : "false",
+      preset,
+      api_base,
+      model
+    };
+    if (api_key) out.api_key = api_key;
+    return out;
+  }
+
+  function renderAiEngineSkills(skills) {
+    const box = document.getElementById("ai-engine-skills-list");
+    if (!box) return;
+    box.textContent = "";
+    const list = Array.isArray(skills) ? skills : [];
+    if (!list.length) {
+      const sp = document.createElement("span");
+      sp.className = "muted-hint";
+      sp.textContent = "内置技能：系统诊断 / 语义查找 / 安全批处理";
+      box.appendChild(sp);
+      return;
+    }
+    list.forEach((sk) => {
+      const chip = document.createElement("span");
+      chip.className = "ai-skill-chip";
+      chip.title = `${sk.description || ""}\n(${sk.source || "builtin"})`;
+      chip.textContent = `${sk.name || sk.id}${sk.allow_batch_plan ? " · 可撤销" : ""}`;
+      box.appendChild(chip);
+    });
+  }
+
+  window.__spinelAiEngineState = (data) => {
+    if (!data) return;
+    aiEngineState = { ...aiEngineState, ...data };
+    setSwitchState(document.getElementById("sw-ai-engine-enabled"), Boolean(aiEngineState.enabled));
+    syncSelectValue(document.getElementById("sel-ai-engine-preset"), aiEngineState.preset || "deepseek");
+
+    const baseEl = document.getElementById("inp-ai-engine-base");
+    if (baseEl) baseEl.value = aiEngineState.api_base || "https://api.deepseek.com";
+    const modelEl = document.getElementById("inp-ai-engine-model");
+    if (modelEl) modelEl.value = aiEngineState.model || "deepseek-chat";
+    const keyEl = document.getElementById("inp-ai-engine-key");
+    if (keyEl) {
+      keyEl.value = "";
+      keyEl.placeholder = aiEngineState.has_key
+        ? `已存储密钥 (${aiEngineState.key_masked || "sk-***"})，留空保持不变`
+        : "sk-...";
+    }
+    document.getElementById("btn-ai-engine-clear-key")?.classList.toggle("hidden", !aiEngineState.has_key);
+
+    const chip = document.getElementById("ai-engine-status-chip");
+    if (chip) {
+      chip.classList.remove("ok", "warn");
+      if (!aiEngineState.has_key) {
+        chip.textContent = "未配置密钥";
+        chip.classList.add("warn");
+      } else if (aiEngineState.enabled) {
+        chip.textContent = `${aiEngineState.model || "DeepSeek"} 已就绪`;
+        chip.classList.add("ok");
+      } else {
+        chip.textContent = "密钥已存（待开启路由）";
+      }
+    }
+    renderAiEngineSkills(aiEngineState.skills);
+  };
+
+  document.getElementById("sw-ai-engine-enabled")?.addEventListener("click", () => {
+    aiEngineState.enabled = !Boolean(aiEngineState.enabled);
+    setSwitchState(document.getElementById("sw-ai-engine-enabled"), aiEngineState.enabled);
+    sendCommand(buildKvCommand("ai:engine-save", collectAiEngineFormFields()));
+  });
+
+  document.getElementById("sel-ai-engine-preset")?.addEventListener("change", (ev) => {
+    const p = ev.target.value || "deepseek";
+    const baseEl = document.getElementById("inp-ai-engine-base");
+    const modelEl = document.getElementById("inp-ai-engine-model");
+    if (p === "deepseek") {
+      if (baseEl) baseEl.value = "https://api.deepseek.com";
+      if (modelEl) modelEl.value = "deepseek-chat";
+    } else if (p === "deepseek-reasoner") {
+      if (baseEl) baseEl.value = "https://api.deepseek.com";
+      if (modelEl) modelEl.value = "deepseek-reasoner";
+    }
+  });
+
+  document.getElementById("btn-ai-engine-save")?.addEventListener("click", () => {
+    sendCommand(buildKvCommand("ai:engine-save", collectAiEngineFormFields()));
+  });
+
+  document.getElementById("btn-ai-engine-test")?.addEventListener("click", () => {
+    showFeedback("ai-engine-feedback", "正在测试与模型端点的连通性...", false);
+    sendCommand(buildKvCommand("ai:engine-test", collectAiEngineFormFields()));
+  });
+
+  document.getElementById("btn-ai-engine-clear-key")?.addEventListener("click", () => {
+    const fields = collectAiEngineFormFields();
+    delete fields.api_key;
+    fields.clear_key = "true";
+    sendCommand(buildKvCommand("ai:engine-save", fields));
+  });
+
+  document.getElementById("btn-ai-surface-demo")?.addEventListener("click", () => {
+    sendCommand("ai:surface-demo");
+  });
+
   window.__spinelPermsData = (data) => {
     if (!data) return;
     const polkitDesc = document.getElementById("perms-polkit-desc");

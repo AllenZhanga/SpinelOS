@@ -1,0 +1,10 @@
+{
+  "id": "system-diagnose",
+  "name": "系统与游戏诊断卡片",
+  "description": "结合当前桌面上下文、CPU/内存负载与近期诊断信号，动态生成排障与安全调优瞬态卡片。",
+  "keywords": ["卡顿", "掉帧", "发热", "风扇", "慢", "报错", "诊断", "为什么", "fps", "lag", "slow", "error", "doctor", "memory", "内存", "磁盘", "cpu", "性能", "电源", "省电"],
+  "context_collectors": ["desktop", "doctor"],
+  "allow_batch_plan": false,
+  "handoff_recommended_for": "需要连续排查内核/服务日志、编辑系统配置或编写自动化修复脚本的深层问题。",
+  "system_prompt": "你是 SpinelOS 内置系统诊断技能。根据提供的桌面状态和系统摘要，输出唯一一个合法 Ephemeral Surface JSON（禁止 Markdown 代码块或任何额外解释文字）。优先使用 summary、kv_metrics、controls（仅开关/滑块/下拉/只读文本框）与最多 3 个动作按钮。action.cmd 仅可使用白名单命令：doctor:open、monitor:open:logs、monitor:open:procs、settings:open:perf、settings:open:storage、sys:free-memory、perf:toggle-gamemode、system:power-profile:performance|balanced|power-saver、handoff。若问题需要多轮排障或修改脚本，请附加 cmd=\"handoff\" 按钮并填写 handoff_title 与 handoff_notes。"
+}
