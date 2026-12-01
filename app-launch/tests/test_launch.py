@@ -27,6 +27,19 @@ def no_core():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
+def under_rosetta():
+    if Path('/run/rosetta/rosetta').exists():
+        return True
+    for probe in ('/proc/1/exe', '/proc/self/exe'):
+        try:
+            exe = os.readlink(probe)
+            if Path(exe).name == 'rosetta' or exe.startswith('/run/rosetta/'):
+                return True
+        except OSError:
+            pass
+    return False
+
+
 class LaunchTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='spinel-app-launch-')
@@ -46,9 +59,15 @@ class LaunchTests(unittest.TestCase):
         self.worker = subprocess.Popen([str(executable), '30'], start_new_session=True)
         self.addCleanup(self.stop_worker)
         deadline = time.monotonic() + 3
+        expected_cmd = str(executable).encode() + b'\x00'
         while time.monotonic() < deadline:
             try:
-                if Path(os.readlink(Path('/proc') / str(self.worker.pid) / 'exe')) == executable: break
+                proc = Path('/proc') / str(self.worker.pid)
+                if under_rosetta():
+                    if (proc / 'cmdline').read_bytes().startswith(expected_cmd):
+                        break
+                elif Path(os.readlink(proc / 'exe')) == executable:
+                    break
             except OSError: pass
             time.sleep(.005)
         else: self.fail('fixture process did not exec')
@@ -69,12 +88,16 @@ class LaunchTests(unittest.TestCase):
             env=self.env, capture_output=True, text=True, timeout=4, preexec_fn=no_core)
 
     def test_scoped_handoff_and_other_exit_codes(self):
+        if under_rosetta():
+            self.skipTest('Rosetta user-mode emulation masks /proc/<pid>/exe')
         reply = self.run_command(); self.assertEqual(reply.returncode, 0, reply.stderr)
         self.assertIn('handoff', reply.stderr)
         self.script('exit 42'); self.assertEqual(self.run_command().returncode, 42)
         self.script('exit 0'); self.assertEqual(self.run_command().returncode, 0)
 
     def test_cold_start_stale_lock_and_replaced_cookie_are_not_success(self):
+        if under_rosetta():
+            self.skipTest('Rosetta user-mode emulation masks /proc/<pid>/exe')
         (self.profile / 'SingletonCookie').unlink()
         self.assertEqual(self.run_command().returncode, 34)
         (self.profile / 'SingletonCookie').symlink_to('before')
@@ -83,6 +106,8 @@ class LaunchTests(unittest.TestCase):
         self.stop_worker(); self.assertEqual(self.run_command().returncode, 34)
 
     def test_exited_instance_is_not_success(self):
+        if under_rosetta():
+            self.skipTest('Rosetta user-mode emulation masks /proc/<pid>/exe')
         self.script('kill -TERM ' + str(self.worker.pid) + '\nexit 34')
         self.assertEqual(self.run_command().returncode, 34)
 

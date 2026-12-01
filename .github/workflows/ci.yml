@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  quick-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run quick checks (JS, shell, manifest, Go relay)
+        run: bash scripts/check.sh --quick
+
+  cpp-unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build spinelos-builder image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.builder
+          load: true
+          tags: spinelos-builder
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build desktop & run CTest
+        run: |
+          docker run --rm -v "$PWD":/workspace -w /workspace spinelos-builder \
+            bash -c "cmake -S desktop -B build/linux-amd64 -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux-amd64 -j$(nproc) && ctest --test-dir build/linux-amd64 --output-on-failure -V"
+
+  macos-remote-client:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run SpinelRemoteCore self-tests
+        run: |
+          if swift run --help 2>&1 | grep -q -- '--build-system'; then
+            swift run --package-path remote-client/macos/SpinelRemotePiP --build-system native SpinelRemoteSelfTest
+          else
+            swift run --package-path remote-client/macos/SpinelRemotePiP SpinelRemoteSelfTest
+          fi
