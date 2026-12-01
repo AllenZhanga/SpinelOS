@@ -1798,6 +1798,8 @@ void run_relay_host_signaling(const std::atomic<bool> &stop_flag, const RelaySes
 
         append_app_log("[RelayHostd] connected to " + cfg.server_addr + " as " + cfg.device_name);
         auto last_hb = std::chrono::steady_clock::now();
+        bool last_allow_remote = cfg.allow_remote;
+        bool last_allow_host_remote = cfg.allow_host_remote;
 
         while (!stop_flag.load() && ctrl.is_open()) {
             uint8_t ft = 0;
@@ -1832,11 +1834,15 @@ void run_relay_host_signaling(const std::atomic<bool> &stop_flag, const RelaySes
                     }
                 }
             }
+            RelayConfig fresh = load_relay_config();
+            if (!fresh.allow_remote && !fresh.allow_host_remote) break;
             auto now = std::chrono::steady_clock::now();
-            if (now - last_hb >= std::chrono::seconds(15)) {
+            bool perm_changed = (fresh.allow_remote != last_allow_remote ||
+                                 fresh.allow_host_remote != last_allow_host_remote);
+            if (perm_changed || now - last_hb >= std::chrono::seconds(15)) {
                 last_hb = now;
-                RelayConfig fresh = load_relay_config();
-                if (!fresh.allow_remote && !fresh.allow_host_remote) break;
+                last_allow_remote = fresh.allow_remote;
+                last_allow_host_remote = fresh.allow_host_remote;
                 if (!ctrl.send_control(build_device_meta_json("heartbeat", "hb", fresh, pub_hex))) break;
             }
         }
