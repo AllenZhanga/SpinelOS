@@ -8,5 +8,5 @@ install(FILES README.md DESTINATION share/doc/spinel-app-launch COMPONENT Runtim
 install(FILES LICENSE DESTINATION share/licenses/spinel-app-launch COMPONENT Runtime)
 if(BUILD_TESTING)
     add_test(NAME spinel_app_launch_adapters COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_launch.py")
-    set_tests_properties(spinel_app_launch_adapters PROPERTIES TIMEOUT 25)
+    set_tests_properties(spinel_app_launch_adapters PROPERTIES TIMEOUT 25 LABELS slow)
 endif()

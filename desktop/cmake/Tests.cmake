@@ -28,25 +28,26 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(spinel_package_uninstall PROPERTIES TIMEOUT 15)
     add_test(NAME spinel_login_policy COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_login_policy.py" --repo "${CMAKE_CURRENT_SOURCE_DIR}/..")
-    set_tests_properties(spinel_login_policy PROPERTIES TIMEOUT 15)
+    set_tests_properties(spinel_login_policy PROPERTIES TIMEOUT 15 LABELS slow)
     add_test(NAME spinel_keyring_pam COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_keyring_pam.py" --repo "${CMAKE_CURRENT_SOURCE_DIR}/..")
-    set_tests_properties(spinel_keyring_pam PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77)
+    set_tests_properties(spinel_keyring_pam PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77 LABELS slow)
     add_test(NAME spinel_component_configuration
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_component_build.py"
             --cmake "${CMAKE_COMMAND}" --source "${CMAKE_CURRENT_SOURCE_DIR}")
-    set_tests_properties(spinel_component_configuration PROPERTIES TIMEOUT 30)
+    set_tests_properties(spinel_component_configuration PROPERTIES TIMEOUT 30 LABELS slow)
     add_test(NAME spinel_ota_release
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ota_release.py"
                 --repo "${CMAKE_CURRENT_SOURCE_DIR}/..")
-    set_tests_properties(spinel_ota_release PROPERTIES TIMEOUT 60)
+    set_tests_properties(spinel_ota_release PROPERTIES TIMEOUT 60 LABELS slow)
     add_test(NAME spinel_screenshot_flow COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_screenshot_flow.py"
         --script "${CMAKE_CURRENT_SOURCE_DIR}/../archiso/airootfs/usr/local/bin/spinel-screenshot")
+    set_tests_properties(spinel_screenshot_flow PROPERTIES LABELS slow)
     add_test(NAME spinel_default_apps COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_default_apps.py"
         --probe "$<TARGET_FILE:spinel-default-apps-probe>" --repo "${CMAKE_CURRENT_SOURCE_DIR}/..")
-    set_tests_properties(spinel_default_apps PROPERTIES TIMEOUT 40)
+    set_tests_properties(spinel_default_apps PROPERTIES TIMEOUT 40 LABELS slow)
     add_test(NAME spinel_iso_builder_context COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_iso_builder_context.py"
         --repo "${CMAKE_CURRENT_SOURCE_DIR}/..")
@@ -62,7 +63,7 @@ if(Python3_Interpreter_FOUND AND SPINEL_UNSHARE)
     add_test(NAME spinel_proxy_route_integration
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_proxy_route.py"
                 --binary $<TARGET_FILE:spinel-proxy-route> --unshare "${SPINEL_UNSHARE}")
-    set_tests_properties(spinel_proxy_route_integration PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+    set_tests_properties(spinel_proxy_route_integration PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30 LABELS slow)
 endif()
 
 configure_file(../archiso/airootfs/usr/local/bin/spinel-wine spinel-wine COPYONLY)
@@ -70,6 +71,7 @@ configure_file(../archiso/airootfs/usr/local/bin/spinel-proton spinel-proton COP
 configure_file(../archiso/airootfs/usr/local/bin/spinel-windows spinel-windows COPYONLY)
 if(Python3_Interpreter_FOUND)
     add_test(NAME spinel_windows_runtime COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_windows_runtime.py")
+    set_tests_properties(spinel_windows_runtime PROPERTIES LABELS slow)
 endif()
 configure_file(../archiso/airootfs/usr/local/bin/spinel-pkg spinel-pkg COPYONLY)
 
@@ -146,7 +148,7 @@ find_program(XVFB_EXECUTABLE Xvfb)
 if(Python3_Interpreter_FOUND AND XVFB_EXECUTABLE)
     add_test(NAME spinel_xembed_tray COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_xembed_tray.py" --server "${XVFB_EXECUTABLE}" --binary "$<TARGET_FILE:spinel-xembed-tests>")
-    set_tests_properties(spinel_xembed_tray PROPERTIES TIMEOUT 35 ENVIRONMENT "G_DEBUG=fatal-warnings")
+    set_tests_properties(spinel_xembed_tray PROPERTIES TIMEOUT 35 ENVIRONMENT "G_DEBUG=fatal-warnings" LABELS slow)
 endif()
 
 if(Python3_Interpreter_FOUND AND LABWC_EXECUTABLE)
@@ -160,7 +162,7 @@ if(Python3_Interpreter_FOUND AND LABWC_EXECUTABLE)
     add_test(NAME spinel_native_task_lifetimes COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_native_tasks.py"
         --binary "$<TARGET_FILE:spinel-native-task-tests>" --labwc "${LABWC_EXECUTABLE}")
-    set_tests_properties(spinel_native_task_lifetimes PROPERTIES TIMEOUT 40 RESOURCE_LOCK spinel_ime_input)
+    set_tests_properties(spinel_native_task_lifetimes PROPERTIES TIMEOUT 40 RESOURCE_LOCK spinel_ime_input LABELS slow)
     add_test(NAME spinel_shell_cold_start COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_shell_startup.py"
         --binary "$<TARGET_FILE:spinel-shell>" --labwc "${LABWC_EXECUTABLE}")
@@ -168,11 +170,11 @@ if(Python3_Interpreter_FOUND AND LABWC_EXECUTABLE)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_shell_startup.py"
         --binary "$<TARGET_FILE:spinel-shell>" --labwc "${LABWC_EXECUTABLE}" --previous-css)
     set_tests_properties(spinel_shell_cold_start spinel_shell_css_update
-        PROPERTIES TIMEOUT 35 RESOURCE_LOCK spinel_ime_input)
+        PROPERTIES TIMEOUT 35 RESOURCE_LOCK spinel_ime_input LABELS slow)
     add_test(NAME spinel_system_ime_install
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_system_ime.py"
             --repo "${CMAKE_CURRENT_SOURCE_DIR}/.." --build "${CMAKE_CURRENT_BINARY_DIR}" --labwc "${LABWC_EXECUTABLE}")
-    set_tests_properties(spinel_system_ime_install PROPERTIES TIMEOUT 30 RESOURCE_LOCK spinel_ime_input)
+    set_tests_properties(spinel_system_ime_install PROPERTIES TIMEOUT 30 RESOURCE_LOCK spinel_ime_input LABELS slow)
 endif()
 
 add_test(NAME spinel_unit_tests_core COMMAND spinel-tests --suite core)

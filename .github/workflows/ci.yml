@@ -49,7 +49,7 @@ jobs:
       - name: Build desktop & run CTest
         run: |
           docker run --rm -v "$PWD":/workspace -w /workspace spinelos-builder \
-            bash -c "cmake -S desktop -B build/linux-amd64 -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux-amd64 -j$(nproc) && ctest --test-dir build/linux-amd64 --output-on-failure -V"
+            bash -c "cmake -S desktop -B build/linux-amd64 -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux-amd64 -j$(nproc) && ctest --test-dir build/linux-amd64 -j$(nproc) --output-on-failure"
 
   macos-remote-client:
     runs-on: macos-latest

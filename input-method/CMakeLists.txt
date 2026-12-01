@@ -186,6 +186,7 @@ endif()
 if(SPINEL_IME_BUILD_TESTS AND Python3_Interpreter_FOUND)
     add_test(NAME spinel_ime_trial_session COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_trial_session.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/tools/spinel-ime-try")
+    set_tests_properties(spinel_ime_trial_session PROPERTIES LABELS slow)
     add_test(NAME spinel_ime_cli COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli.py"
         "$<TARGET_FILE:spinel-ime>" "$<TARGET_FILE:spinel-ime-ctl>" "${PROJECT_VERSION}")
     if(SPINEL_IME_INSTALL AND CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
@@ -199,7 +200,7 @@ if(SPINEL_IME_BUILD_TESTS AND Python3_Interpreter_FOUND)
         add_test(NAME spinel_ime_install COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_install.py"
             "${CMAKE_COMMAND}" "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_INSTALL_PREFIX}"
             "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_FULL_DATADIR}" ${ime_installed_adapters})
-        set_tests_properties(spinel_ime_install PROPERTIES RUN_SERIAL TRUE)
+        set_tests_properties(spinel_ime_install PROPERTIES RUN_SERIAL TRUE LABELS slow)
     endif()
 endif()
 

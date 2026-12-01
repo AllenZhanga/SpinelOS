@@ -95,7 +95,7 @@ docker run --rm --platform linux/amd64 \
   -v "${ROOT_DIR}:/workspace" \
   -w /workspace \
   spinelos-builder \
-  bash -c "cmake -S desktop -B build/linux-amd64 -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux-amd64 -j\$(nproc) && bash scripts/stage-ime.sh build/linux-amd64 build/ime-system-stage $( [[ ${RUN_TESTS} -eq 1 ]] && echo '&& ctest --test-dir build/linux-amd64 --output-on-failure' )"
+  bash -c "cmake -S desktop -B build/linux-amd64 -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux-amd64 -j\$(nproc) && bash scripts/stage-ime.sh build/linux-amd64 build/ime-system-stage $( [[ ${RUN_TESTS} -eq 1 ]] && echo '&& ctest --test-dir build/linux-amd64 -j$(nproc) --output-on-failure' )"
 
 BUNDLE_NAME="spinelos-ota-${VERSION}.tar.zst"
 STAGE_REL="out/.ota-stage"

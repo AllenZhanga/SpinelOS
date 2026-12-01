@@ -29,7 +29,7 @@ if [[ -f /run/.containerenv || -f /.dockerenv ]]; then echo 'Run on the host, ou
 cmake -S "$repo/desktop" -B "$build" -DCMAKE_BUILD_TYPE=Release
 if [[ $verify == true ]]; then
   cmake --build "$build" -j4
-  ctest --test-dir "$build" --output-on-failure
+  ctest --test-dir "$build" -j"$(nproc)" --output-on-failure
 else
   echo '==> Building runtime components only (use --verify for full regression testing).'
   # The dictionary is an ALL target, not a dependency of the IME executable.

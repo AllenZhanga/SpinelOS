@@ -28,7 +28,7 @@ add_executable(spinel-ime-supervisor-tests tests/test_ime_supervisor.cpp src/ime
 target_include_directories(spinel-ime-supervisor-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(spinel-ime-supervisor-tests PRIVATE PkgConfig::IME_GIO)
 add_test(NAME spinel_ime_supervisor COMMAND spinel-ime-supervisor-tests)
-set_tests_properties(spinel_ime_supervisor PROPERTIES TIMEOUT 30)
+set_tests_properties(spinel_ime_supervisor PROPERTIES TIMEOUT 30 LABELS slow)
 
 ime_protocol(xdg-shell "${WAYLAND_PROTOCOLS_DATADIR}/stable/xdg-shell/xdg-shell.xml")
 ime_protocol(wlr-virtual-pointer-unstable-v1 "${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-virtual-pointer-unstable-v1.xml")
@@ -93,7 +93,7 @@ if(LABWC_EXECUTABLE AND Python3_Interpreter_FOUND)
             --labwc "${LABWC_EXECUTABLE}" --service "$<TARGET_FILE:spinel-ime>" --client "$<TARGET_FILE:${driver}>"
             --compiler "$<TARGET_FILE:spinel-ime-query>" --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/ime_wayland_fixture.tsv"
             --control-tool "$<TARGET_FILE:spinel-ime-ctl>" ${ARGN})
-        set_tests_properties(${name} PROPERTIES TIMEOUT 40 RESOURCE_LOCK spinel_ime_input)
+        set_tests_properties(${name} PROPERTIES TIMEOUT 40 RESOURCE_LOCK spinel_ime_input LABELS slow)
     endfunction()
     ime_integration(spinel_ime_wayland spinel-ime-wayland-tests)
     if(TARGET spinel-ime-gtk-probe)

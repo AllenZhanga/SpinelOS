@@ -5,12 +5,15 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "${ROOT_DIR}/scripts/manifest.env"
 
 QUICK=0
+FAST=0
 for arg in "$@"; do
   case "${arg}" in
     --quick) QUICK=1 ;;
+    --fast) FAST=1 ;;
     -h|--help)
-      echo "Usage: ./scripts/check.sh [--quick]"
+      echo "Usage: ./scripts/check.sh [--quick | --fast]"
       echo "  --quick   Skip Docker C++20 build & ctest (run JS, bash, manifest, and Go relay checks only)"
+      echo "  --fast    Build Release targets and run fast CTest unit tests only (-j4 -LE slow)"
       exit 0
       ;;
     *)
@@ -105,11 +108,16 @@ if [[ "${QUICK}" -eq 1 ]]; then
   exit 0
 fi
 
+CTEST_ARGS="-j4 --output-on-failure"
+if [[ "${FAST}" -eq 1 ]]; then
+  CTEST_ARGS="-j4 -LE slow --output-on-failure"
+fi
+
 echo "==> [5/5] Running Docker C++20 Release build + CTest suites..."
 docker run --rm --platform linux/amd64 \
   -v "${ROOT_DIR}:/workspace" \
   -w /workspace \
   spinelos-builder \
-  bash -c "cmake -S desktop -B build/linux-amd64 -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux-amd64 -j4 && ctest --test-dir build/linux-amd64 --output-on-failure -V"
+  bash -c "cmake -S desktop -B build/linux-amd64 -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux-amd64 -j4 && ctest --test-dir build/linux-amd64 ${CTEST_ARGS}"
 
 echo "All SpinelOS checks passed cleanly!"

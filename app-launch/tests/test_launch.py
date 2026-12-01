@@ -135,13 +135,20 @@ class LaunchTests(unittest.TestCase):
 
     def test_termination_is_forwarded(self):
         marker = self.root / 'pid'
-        self.script('echo $$ > "' + str(marker) + '"\nexec sleep 30')
+        tmp_marker = self.root / 'pid.tmp'
+        self.script('echo $$ > "' + str(tmp_marker) + '" && mv "' + str(tmp_marker) + '" "' + str(marker) + '"\nexec sleep 30')
         runner = subprocess.Popen([str(self.runner), '--auto', '--', str(self.command)], env=self.env, start_new_session=True)
         try:
             deadline = time.monotonic() + 3
-            while not marker.exists() and time.monotonic() < deadline: time.sleep(.005)
-            self.assertTrue(marker.exists())
-            child = int(marker.read_text())
+            pid_text = ''
+            while time.monotonic() < deadline:
+                if marker.exists():
+                    pid_text = marker.read_text().strip()
+                    if pid_text.isdigit():
+                        break
+                time.sleep(.005)
+            self.assertTrue(pid_text.isdigit(), f'expected child pid in marker, got {pid_text!r}')
+            child = int(pid_text)
             runner.terminate(); self.assertEqual(runner.wait(timeout=3), -signal.SIGTERM)
             with self.assertRaises(ProcessLookupError): os.kill(child, 0)
         finally:
