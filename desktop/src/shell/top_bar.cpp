@@ -3,6 +3,7 @@
 #include "shell/sni_tray.hpp"
 #include "shell/xembed_tray.hpp"
 #include "common.hpp"
+#include "system_control.hpp"
 
 #include <gtk4-layer-shell.h>
 
@@ -15,17 +16,50 @@ namespace shell_internal {
 
 namespace {
 
+ClockFormatConfig &cached_clock_cfg(bool reload = false) {
+    static ClockFormatConfig cfg = load_clock_format_config();
+    static bool initialized = false;
+    if (!initialized || reload) {
+        cfg = load_clock_format_config();
+        initialized = true;
+    }
+    return cfg;
+}
+
 gboolean on_clock_tick(gpointer user_data) {
     auto *ns = static_cast<NativeShellState *>(user_data);
     if (!ns || !ns->bar_clock_lbl) return G_SOURCE_REMOVE;
+    tzset();
+    const ClockFormatConfig &cfg = cached_clock_cfg(false);
     std::time_t now = std::time(nullptr);
     std::tm tm_now{};
     localtime_r(&now, &tm_now);
     static const char *kDays[] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%d月%d日 %s %02d:%02d",
-                  tm_now.tm_mon + 1, tm_now.tm_mday,
-                  kDays[tm_now.tm_wday % 7], tm_now.tm_hour, tm_now.tm_min);
+    char buf[80];
+    if (cfg.use_24h) {
+        if (cfg.show_seconds) {
+            std::snprintf(buf, sizeof(buf), "%d月%d日 %s %02d:%02d:%02d",
+                          tm_now.tm_mon + 1, tm_now.tm_mday,
+                          kDays[tm_now.tm_wday % 7], tm_now.tm_hour, tm_now.tm_min, tm_now.tm_sec);
+        } else {
+            std::snprintf(buf, sizeof(buf), "%d月%d日 %s %02d:%02d",
+                          tm_now.tm_mon + 1, tm_now.tm_mday,
+                          kDays[tm_now.tm_wday % 7], tm_now.tm_hour, tm_now.tm_min);
+        }
+    } else {
+        const char *mer = tm_now.tm_hour < 12 ? "上午" : "下午";
+        int h12 = tm_now.tm_hour % 12;
+        if (h12 == 0) h12 = 12;
+        if (cfg.show_seconds) {
+            std::snprintf(buf, sizeof(buf), "%d月%d日 %s %s%d:%02d:%02d",
+                          tm_now.tm_mon + 1, tm_now.tm_mday,
+                          kDays[tm_now.tm_wday % 7], mer, h12, tm_now.tm_min, tm_now.tm_sec);
+        } else {
+            std::snprintf(buf, sizeof(buf), "%d月%d日 %s %s%d:%02d",
+                          tm_now.tm_mon + 1, tm_now.tm_mday,
+                          kDays[tm_now.tm_wday % 7], mer, h12, tm_now.tm_min);
+        }
+    }
     gtk_label_set_text(GTK_LABEL(ns->bar_clock_lbl), buf);
     return G_SOURCE_CONTINUE;
 }
@@ -201,7 +235,7 @@ void sync_top_bar_app_menus(NativeShellState *ns,
         });
         add_topbar_menu(ns, "性能", {
             {"游戏性能与 MangoHud 设置...", "settings:open:perf"},
-            {"蓝牙手柄配对...", "settings:open:bt"}
+            {"蓝牙设置...", "settings:open:bt"}
         });
         add_topbar_menu(ns, "窗口", {
             {"应用中心", "store:open"},
@@ -225,11 +259,12 @@ void sync_top_bar_app_menus(NativeShellState *ns,
         });
     } else if (profile == "settings") {
         add_topbar_menu(ns, "设置", {
+            {"系统与硬件信息", "settings:open:system"},
             {"Wi-Fi 与网络代理", "settings:open:wifi"},
-            {"蓝牙与手柄", "settings:open:bt"},
+            {"蓝牙", "settings:open:bt"},
             {"显示器分辨率", "settings:open:display"},
             {"设备管理器与外置存储", "settings:open:devices"},
-            {"声音设备与电源", "settings:open:audio"},
+            {"声音", "settings:open:audio"},
             {"键盘与快捷键", "settings:open:shortcuts"},
             {"游戏性能优化", "settings:open:perf"},
             {"外观主题与输入法", "settings:open:appearance"},
@@ -306,7 +341,7 @@ void sync_top_bar_app_menus(NativeShellState *ns,
         });
         add_topbar_menu(ns, "性能", {
             {"MangoHud 与锁帧设置...", "settings:open:perf"},
-            {"蓝牙手柄配对...", "settings:open:bt"}
+            {"蓝牙设置...", "settings:open:bt"}
         });
     } else {
         add_topbar_menu(ns, "应用", {
@@ -317,7 +352,7 @@ void sync_top_bar_app_menus(NativeShellState *ns,
         add_topbar_menu(ns, "前往", {
             {"应用中心", "store:open"},
             {"游戏中心", "games:open"},
-            {"系统设置...", "settings:open:display"}
+            {"系统设置...", "settings:open:system"}
         });
     }
 }
@@ -397,9 +432,9 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
         {"浏览器", "launch:browser"},
         {"搜索应用 (Alt+Space)", "launcher:toggle"}
     } : std::vector<TopBarMenuEntry>{
-        {"关于 Spinel OS", "settings:open:appearance"},
+        {"关于 Spinel OS", "settings:open:system"},
         {nullptr, ""},
-        {"系统设置...", "settings:open:display"},
+        {"系统设置...", "settings:open:system"},
         {"应用中心", "store:open"},
         {"游戏中心", "games:open"},
         {"系统监视器", "monitor:open:procs"},
@@ -698,6 +733,16 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
 #endif
         }), calendar);
         gtk_box_append(GTK_BOX(date_row), today);
+        GtkWidget *clock_cfg_btn = gtk_button_new_from_icon_name("preferences-system-time-symbolic");
+        gtk_widget_set_tooltip_text(clock_cfg_btn, "日期、时间与语言设置");
+        gtk_accessible_update_property(GTK_ACCESSIBLE(clock_cfg_btn), GTK_ACCESSIBLE_PROPERTY_LABEL, "日期、时间与语言设置", -1);
+        g_signal_connect(clock_cfg_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
+            auto *st_ns = static_cast<NativeShellState *>(d);
+            if (!st_ns) return;
+            trigger_cmd(st_ns->app_state, "settings:open:locale");
+            if (st_ns->notif_popover) gtk_popover_popdown(GTK_POPOVER(st_ns->notif_popover));
+        }), n);
+        gtk_box_append(GTK_BOX(date_row), clock_cfg_btn);
         gtk_box_append(GTK_BOX(n->notif_list_box), date_row);
         gtk_box_append(GTK_BOX(n->notif_list_box), calendar);
         gtk_box_append(GTK_BOX(n->notif_list_box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
@@ -944,9 +989,26 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
     gtk_window_set_child(win, root);
 
     ns->bar_win = win;
+    const ClockFormatConfig &init_cfg = cached_clock_cfg(true);
     on_clock_tick(ns);
-    ns->clock_timer_id = g_timeout_add_seconds(5, on_clock_tick, ns);
+    ns->clock_timer_id = g_timeout_add_seconds(init_cfg.show_seconds ? 1 : 5, on_clock_tick, ns);
     gtk_window_present(win);
 }
 
+void sync_clock_state(NativeShellState *ns) {
+    if (!ns || !ns->bar_clock_lbl) return;
+    const ClockFormatConfig &cfg = cached_clock_cfg(true);
+    on_clock_tick(ns);
+    if (ns->clock_timer_id) {
+        g_source_remove(ns->clock_timer_id);
+        ns->clock_timer_id = 0;
+    }
+    ns->clock_timer_id = g_timeout_add_seconds(cfg.show_seconds ? 1 : 5, on_clock_tick, ns);
+}
+
 }  // namespace shell_internal
+
+void native_shell_sync_clock(AppState *state) {
+    if (!state || !state->native) return;
+    shell_internal::sync_clock_state(state->native);
+}

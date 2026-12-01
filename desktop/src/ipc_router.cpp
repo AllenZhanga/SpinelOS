@@ -595,6 +595,27 @@ bool dispatch_ipc_command(AppState *state,
         {"settings:snapshot-delete", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
             delete_system_snapshot(s, r.legacy_raw);
         }},
+        {"settings:locale-get", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
+            push_locale_time_state(s);
+        }},
+        {"settings:locale-set-tz", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            set_system_timezone(s, r.legacy_raw);
+        }},
+        {"settings:locale-set-ntp", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            set_system_ntp(s, r.legacy_raw);
+        }},
+        {"settings:locale-set-time", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            set_system_datetime(s, r.legacy_raw);
+        }},
+        {"settings:locale-set-rtc", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            set_system_local_rtc(s, r.legacy_raw);
+        }},
+        {"settings:locale-set-lang", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            set_system_locale(s, r.legacy_raw);
+        }},
+        {"settings:locale-set-clock", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            set_clock_format(s, r.legacy_raw);
+        }},
         {"system:audio-down", +[](AppState *, const IpcRequest &, const IpcHostActions &) {
             spawn_argv_detached({"wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"});
         }},
@@ -836,11 +857,11 @@ bool dispatch_ipc_command(AppState *state,
         {"monitor:procs-get", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             push_process_list(s);
         }},
-        {"monitor:memory-clean", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
-            cleanup_monitor_memory(s);
+        {"monitor:memory-clean", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            cleanup_monitor_memory(s, r.legacy_raw);
         }},
-        {"monitor:temp-clean", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
-            cleanup_monitor_memory(s);
+        {"monitor:temp-clean", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            cleanup_monitor_memory(s, r.legacy_raw);
         }},
         {"settings:devices-get", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             push_devices_state(s);
@@ -919,7 +940,7 @@ bool dispatch_ipc_command(AppState *state,
                 if (a.open_monitor) a.open_monitor(s, tab);
                 return;
             }
-            if (tab == "wifi" || tab == "bt" || tab == "display" || tab == "devices" || tab == "audio" || tab == "shortcuts" ||
+            if (tab == "system" || tab == "locale" || tab == "wifi" || tab == "bt" || tab == "display" || tab == "devices" || tab == "audio" || tab == "shortcuts" ||
                 tab == "perf" || tab == "default-apps" || tab == "background" || tab == "appearance" || tab == "perms" || tab == "snapshots" || tab == "updates" || tab == "relay") {
                 native_shell_set_cc_visible(s, false);
                 if (a.open_settings) a.open_settings(s, tab);

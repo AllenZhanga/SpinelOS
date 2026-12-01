@@ -171,6 +171,7 @@ set(SPINEL_SYS_SOURCES
     src/sys/devices.cpp
     src/sys/doctor_logs.cpp
     src/sys/clipboard_notifications.cpp
+    src/sys/locale_time.cpp
     src/sys/snapshots_sandbox.cpp
     src/sys/relay_ipc.cpp
 )

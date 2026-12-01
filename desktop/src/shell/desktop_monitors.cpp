@@ -509,7 +509,7 @@ void rebuild_desktop_shortcuts(NativeShellState *ns) {
         push_sc("主机大屏", "launch:steam-gamepadui", "gamepad", "");
         push_sc("文件管理", "launch:files", "files", "");
         push_sc("终端", "launch:terminal", "terminal", "");
-        push_sc("系统设置", "settings:open:display", "settings", "");
+        push_sc("系统设置", "settings:open:system", "settings", "");
         if (ns->telemetry.is_live) {
             push_sc("安装 Spinel OS", "installer:open", "installer", "");
         }

@@ -84,6 +84,8 @@
     snapSudoNopass = Boolean(data.sudo_nopass);
     const chip = document.getElementById("snap-status-chip");
     const createBtn = document.getElementById("btn-snap-create");
+    const descInput = document.getElementById("snap-desc-input");
+    const createHint = document.getElementById("snap-create-hint");
     const listEl = document.getElementById("snap-list");
     const snaps = Array.isArray(data.snapshots) ? data.snapshots : [];
 
@@ -93,7 +95,18 @@
       chip.classList.toggle("ok", st.ready);
       chip.classList.toggle("warn", !st.ready);
     }
-    if (createBtn) createBtn.disabled = !st.ready;
+    if (descInput) descInput.disabled = !st.ready;
+    if (createBtn) {
+      createBtn.disabled = !st.ready;
+      createBtn.title = st.ready
+        ? "创建系统快照"
+        : `当前不可创建快照（${st.text}，需 Btrfs 根分区与 snapper root 子卷）`;
+    }
+    if (createHint) {
+      createHint.textContent = st.ready
+        ? "支持自定义备注名称（例如：升级驱动前 / 安装 AI 环境前）"
+        : `当前不可用（${st.text}）：需在 Btrfs 根分区并初始化 snapper root 子卷后启用`;
+    }
 
     if (!listEl) return;
     listEl.innerHTML = "";
@@ -121,19 +134,21 @@
       const actions = document.createElement("div");
       actions.className = "disk-tags";
 
-      const rbBtn = document.createElement("button");
-      rbBtn.type = "button";
-      rbBtn.className = "btn small primary";
-      rbBtn.textContent = "回滚到此状态";
-      rbBtn.disabled = Boolean(s.is_current);
-      rbBtn.addEventListener("click", () => requestSnapOp({ action: "rollback", id: s.id }));
+      const rbBtn = UI.createIconButton({
+        icon: "undo",
+        title: s.is_current ? "当前正在运行此快照" : `回滚到快照 #${s.id}`,
+        className: "btn small primary icon-btn",
+        disabled: Boolean(s.is_current),
+        onClick: () => requestSnapOp({ action: "rollback", id: s.id })
+      });
 
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "btn small danger";
-      delBtn.textContent = "删除";
-      delBtn.disabled = Boolean(s.is_current);
-      delBtn.addEventListener("click", () => requestSnapOp({ action: "delete", id: s.id }));
+      const delBtn = UI.createIconButton({
+        icon: "trash",
+        title: s.is_current ? "无法删除当前运行中的快照" : `删除快照 #${s.id}`,
+        className: "btn small danger icon-btn",
+        disabled: Boolean(s.is_current),
+        onClick: () => requestSnapOp({ action: "delete", id: s.id })
+      });
 
       actions.append(rbBtn, delBtn);
       item.append(left, actions);

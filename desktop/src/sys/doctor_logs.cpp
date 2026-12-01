@@ -14,16 +14,22 @@
 #include <array>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <sstream>
 #include <thread>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include <fcntl.h>
@@ -332,7 +338,351 @@ bool read_total_cpu_jiffies(unsigned long long &total_out, unsigned long long &i
     return true;
 }
 
+std::string read_trimmed_line(const fs::path &p) {
+    std::ifstream ifs(p);
+    if (!ifs.is_open()) return "";
+    std::string line;
+    std::getline(ifs, line);
+    return trim_copy(line);
+}
+
+std::string collapse_ascii_ws(const std::string &raw) {
+    std::string out;
+    bool prev = false;
+    for (unsigned char c : raw) {
+        if (std::isspace(c)) {
+            if (!out.empty() && !prev) out.push_back(' ');
+            prev = true;
+        } else {
+            out.push_back(static_cast<char>(c));
+            prev = false;
+        }
+    }
+    if (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
+struct StaticCpuTopology {
+    std::string model;
+    int physical_cores = 1;
+    int logical_cores = 1;
+    int max_mhz = 0;
+    std::string cache_l1d;
+    std::string cache_l1i;
+    std::string cache_l2;
+    std::string cache_l3;
+};
+
+const StaticCpuTopology &get_static_cpu_topology() {
+    static std::once_flag once;
+    static StaticCpuTopology topo;
+    std::call_once(once, []() {
+        topo.logical_cores = static_cast<int>(std::max(1L, sysconf(_SC_NPROCESSORS_ONLN)));
+        std::ifstream ifs("/proc/cpuinfo");
+        std::string line;
+        std::set<std::pair<int, int>> cpuinfo_cores;
+        int cur_pkg = 0;
+        int cur_core = -1;
+        while (std::getline(ifs, line)) {
+            auto colon = line.find(':');
+            if (colon == std::string::npos) continue;
+            std::string key = trim_copy(line.substr(0, colon));
+            std::string val = collapse_ascii_ws(line.substr(colon + 1));
+            if (key == "model name" && topo.model.empty()) {
+                topo.model = val;
+            } else if (key == "physical id") {
+                cur_pkg = std::atoi(val.c_str());
+            } else if (key == "core id") {
+                cur_core = std::atoi(val.c_str());
+                cpuinfo_cores.emplace(cur_pkg, cur_core);
+            }
+        }
+        if (topo.model.empty()) topo.model = "x86_64 Processor";
+
+        std::set<std::pair<std::string, std::string>> phys_pairs;
+        struct CacheAccum {
+            uint64_t total_kib = 0;
+            int instances = 0;
+            std::set<std::string> seen_groups;
+        };
+        CacheAccum l1d, l1i, l2, l3;
+
+        std::error_code ec;
+        const fs::path sys_cpu("/sys/devices/system/cpu");
+        for (const auto &entry : fs::directory_iterator(sys_cpu, ec)) {
+            std::string name = entry.path().filename().string();
+            if (name.rfind("cpu", 0) != 0 || name.size() <= 3 ||
+                !std::all_of(name.begin() + 3, name.end(), ::isdigit)) {
+                continue;
+            }
+            std::string pkg_id = read_trimmed_line(entry.path() / "topology/physical_package_id");
+            std::string core_id = read_trimmed_line(entry.path() / "topology/core_id");
+            if (!core_id.empty()) {
+                phys_pairs.emplace(pkg_id.empty() ? "0" : pkg_id, core_id);
+            }
+            std::string max_khz = read_trimmed_line(entry.path() / "cpufreq/cpuinfo_max_freq");
+            if (!max_khz.empty()) {
+                int mhz = static_cast<int>(std::strtoll(max_khz.c_str(), nullptr, 10) / 1000);
+                if (mhz > topo.max_mhz) topo.max_mhz = mhz;
+            }
+
+            fs::path cache_dir = entry.path() / "cache";
+            std::error_code cec;
+            for (const auto &centry : fs::directory_iterator(cache_dir, cec)) {
+                std::string cname = centry.path().filename().string();
+                if (cname.rfind("index", 0) != 0) continue;
+                std::string lvl = read_trimmed_line(centry.path() / "level");
+                std::string ctype = read_trimmed_line(centry.path() / "type");
+                std::string size_str = read_trimmed_line(centry.path() / "size");
+                std::string shared = read_trimmed_line(centry.path() / "shared_cpu_list");
+                uint64_t kib = parse_cpu_cache_kib(size_str);
+                if (kib == 0 || shared.empty()) continue;
+
+                CacheAccum *acc = nullptr;
+                if (lvl == "1" && ctype == "Data") acc = &l1d;
+                else if (lvl == "1" && ctype == "Instruction") acc = &l1i;
+                else if (lvl == "2") acc = &l2;
+                else if (lvl == "3") acc = &l3;
+                if (!acc) continue;
+
+                if (acc->seen_groups.insert(shared).second) {
+                    acc->total_kib += kib;
+                    acc->instances += 1;
+                }
+            }
+        }
+
+        if (!phys_pairs.empty()) topo.physical_cores = static_cast<int>(phys_pairs.size());
+        else if (!cpuinfo_cores.empty()) topo.physical_cores = static_cast<int>(cpuinfo_cores.size());
+        else topo.physical_cores = topo.logical_cores;
+
+        topo.cache_l1d = format_cpu_cache_label(l1d.total_kib, l1d.instances);
+        topo.cache_l1i = format_cpu_cache_label(l1i.total_kib, l1i.instances);
+        topo.cache_l2 = format_cpu_cache_label(l2.total_kib, l2.instances);
+        topo.cache_l3 = format_cpu_cache_label(l3.total_kib, l3.instances);
+    });
+    return topo;
+}
+
+bool cached_monitor_sudo_nopass(bool force_refresh = false) {
+    static std::mutex mtx;
+    static bool initialized = false;
+    static bool nopass = false;
+    static std::chrono::steady_clock::time_point last_check{};
+    std::lock_guard<std::mutex> lock(mtx);
+    auto now = std::chrono::steady_clock::now();
+    if (!force_refresh && initialized &&
+        std::chrono::duration_cast<std::chrono::seconds>(now - last_check).count() < 30) {
+        return nopass;
+    }
+    std::string out;
+    int rc = 1;
+    nopass = run_argv_capture({"sudo", "-n", "true"}, out, rc) && rc == 0;
+    last_check = now;
+    initialized = true;
+    return nopass;
+}
+
+#if SPINEL_HAS_WEBKIT
+std::map<std::string, std::string> parse_monitor_kv(const std::string &payload) {
+    std::map<std::string, std::string> kv;
+    for (const auto &line : split_lines(payload)) {
+        auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        kv[trim_copy(line.substr(0, eq))] = line.substr(eq + 1);
+    }
+    return kv;
+}
+#endif
+
 }  // namespace
+
+uint64_t parse_cpu_cache_kib(const std::string &raw) {
+    std::string s = trim_copy(raw);
+    if (s.empty() || !std::isdigit(static_cast<unsigned char>(s[0]))) return 0;
+    char *end = nullptr;
+    unsigned long long num = std::strtoull(s.c_str(), &end, 10);
+    if (num == 0 || end == s.c_str()) return 0;
+    std::string unit = trim_copy(end);
+    for (char &c : unit) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    if (unit.empty() || unit == "K" || unit == "KB" || unit == "KIB") return static_cast<uint64_t>(num);
+    if (unit == "M" || unit == "MB" || unit == "MIB") return static_cast<uint64_t>(num) * 1024ULL;
+    if (unit == "G" || unit == "GB" || unit == "GIB") return static_cast<uint64_t>(num) * 1024ULL * 1024ULL;
+    return 0;
+}
+
+std::string format_cpu_cache_label(uint64_t total_kib, int instances) {
+    if (total_kib == 0) return "--";
+    std::ostringstream oss;
+    if (total_kib >= 1024ULL) {
+        double mib = static_cast<double>(total_kib) / 1024.0;
+        if (std::abs(mib - std::round(mib)) < 0.05) {
+            oss << static_cast<long long>(std::llround(mib)) << " MiB";
+        } else {
+            oss << std::fixed << std::setprecision(1) << mib << " MiB";
+        }
+    } else {
+        oss << total_kib << " KiB";
+    }
+    if (instances > 0) oss << " (" << instances << "×)";
+    return oss.str();
+}
+
+CpuDetailSnapshot collect_cpu_detail_snapshot() {
+    const auto &topo = get_static_cpu_topology();
+    CpuDetailSnapshot snap;
+    snap.model = topo.model;
+    snap.physical_cores = topo.physical_cores;
+    snap.logical_cores = topo.logical_cores;
+    snap.max_mhz = topo.max_mhz;
+    snap.cache_l1d = topo.cache_l1d;
+    snap.cache_l1i = topo.cache_l1i;
+    snap.cache_l2 = topo.cache_l2;
+    snap.cache_l3 = topo.cache_l3;
+    snap.governor = read_trimmed_line("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor");
+
+    static std::mutex cpu_stat_mtx;
+    static std::map<int, std::pair<unsigned long long, unsigned long long>> prev_core_ticks;
+    {
+        std::lock_guard<std::mutex> lock(cpu_stat_mtx);
+        std::map<int, std::pair<unsigned long long, unsigned long long>> next_ticks;
+        std::ifstream stat_ifs("/proc/stat");
+        std::string line;
+        long mhz_sum = 0;
+        int mhz_cnt = 0;
+        while (std::getline(stat_ifs, line)) {
+            if (line.rfind("cpu", 0) != 0 || line.size() < 4 ||
+                !std::isdigit(static_cast<unsigned char>(line[3]))) {
+                continue;
+            }
+            std::istringstream iss(line);
+            std::string tag;
+            unsigned long long u = 0, n = 0, s = 0, id = 0, io = 0, irq = 0, sirq = 0, st = 0;
+            if (!(iss >> tag >> u >> n >> s >> id >> io >> irq >> sirq >> st)) continue;
+            int core_idx = std::atoi(tag.c_str() + 3);
+            unsigned long long idle = id + io;
+            unsigned long long total = u + n + s + idle + irq + sirq + st;
+            next_ticks[core_idx] = {total, idle};
+
+            double pct = 0.0;
+            auto it = prev_core_ticks.find(core_idx);
+            if (it != prev_core_ticks.end() && total > it->second.first) {
+                unsigned long long dt = total - it->second.first;
+                unsigned long long di = (idle >= it->second.second) ? (idle - it->second.second) : 0;
+                pct = std::clamp(100.0 * static_cast<double>(dt - di) / static_cast<double>(dt), 0.0, 100.0);
+            }
+
+            std::string cur_khz = read_trimmed_line(
+                fs::path("/sys/devices/system/cpu") / ("cpu" + std::to_string(core_idx)) / "cpufreq/scaling_cur_freq");
+            int mhz = cur_khz.empty() ? 0 : static_cast<int>(std::strtoll(cur_khz.c_str(), nullptr, 10) / 1000);
+            if (mhz > 0) {
+                mhz_sum += mhz;
+                ++mhz_cnt;
+            }
+            snap.cores.push_back({core_idx, pct, mhz});
+        }
+        prev_core_ticks = std::move(next_ticks);
+        if (mhz_cnt > 0) snap.avg_mhz = static_cast<int>(mhz_sum / mhz_cnt);
+    }
+
+    auto sensor_priority = [](const std::string &name) -> int {
+        if (name == "coretemp") return 5;
+        if (name == "k10temp") return 4;
+        if (name == "zenpower" || name == "zenpower3") return 4;
+        if (name == "cpu_thermal") return 3;
+        if (name == "acpitz") return 1;
+        return 0;
+    };
+
+    int best_prio = 0;
+    fs::path best_hwmon;
+    std::error_code ec;
+    for (const auto &entry : fs::directory_iterator("/sys/class/hwmon", ec)) {
+        std::string name = read_trimmed_line(entry.path() / "name");
+        int prio = sensor_priority(name);
+        if (prio > best_prio) {
+            best_prio = prio;
+            best_hwmon = entry.path();
+        }
+    }
+
+    if (!best_hwmon.empty()) {
+        std::vector<std::pair<int, fs::path>> temp_inputs;
+        for (const auto &entry : fs::directory_iterator(best_hwmon, ec)) {
+            std::string fname = entry.path().filename().string();
+            if (fname.rfind("temp", 0) != 0 || fname.rfind("_input") != fname.size() - 6) continue;
+            int idx = std::atoi(fname.c_str() + 4);
+            temp_inputs.emplace_back(idx, entry.path());
+        }
+        std::sort(temp_inputs.begin(), temp_inputs.end(),
+                  [](const auto &a, const auto &b) { return a.first < b.first; });
+        double fallback_pkg = -1.0;
+        for (const auto &[idx, inp_path] : temp_inputs) {
+            std::string val_str = read_trimmed_line(inp_path);
+            if (val_str.empty()) continue;
+            long millic = std::strtol(val_str.c_str(), nullptr, 10);
+            if (millic <= 0 || millic > 150000) continue;
+            double deg = static_cast<double>(millic) / 1000.0;
+            if (fallback_pkg < 0.0) fallback_pkg = deg;
+
+            std::string lbl_name = "temp" + std::to_string(idx) + "_label";
+            std::string label = read_trimmed_line(best_hwmon / lbl_name);
+            if (label.rfind("Package", 0) == 0 || label == "Tctl" || label == "Tdie") {
+                snap.temp_c = deg;
+            } else if (!label.empty() && snap.core_temps.size() < 24) {
+                snap.core_temps.push_back({label, deg});
+            }
+        }
+        if (snap.temp_c < 0.0 && fallback_pkg >= 0.0) snap.temp_c = fallback_pkg;
+    }
+
+    if (snap.temp_c < 0.0) {
+        for (const auto &entry : fs::directory_iterator("/sys/class/thermal", ec)) {
+            if (entry.path().filename().string().rfind("thermal_zone", 0) != 0) continue;
+            std::string val_str = read_trimmed_line(entry.path() / "temp");
+            if (val_str.empty()) continue;
+            long millic = std::strtol(val_str.c_str(), nullptr, 10);
+            if (millic > 0 && millic <= 150000) {
+                snap.temp_c = static_cast<double>(millic) / 1000.0;
+                break;
+            }
+        }
+    }
+    return snap;
+}
+
+MemoryDetailSnapshot collect_memory_detail_snapshot() {
+    MemoryDetailSnapshot snap;
+    std::ifstream ifs("/proc/meminfo");
+    if (!ifs.is_open()) return snap;
+    std::map<std::string, long long> kb;
+    std::string line;
+    while (std::getline(ifs, line)) {
+        auto colon = line.find(':');
+        if (colon == std::string::npos) continue;
+        std::string key = line.substr(0, colon);
+        long long val = std::strtoll(line.c_str() + colon + 1, nullptr, 10);
+        kb[key] = val;
+    }
+    auto mb = [&](const char *k) -> int {
+        auto it = kb.find(k);
+        return it == kb.end() ? 0 : static_cast<int>(it->second / 1024);
+    };
+    snap.total_mb = mb("MemTotal");
+    snap.free_mb = mb("MemFree");
+    snap.available_mb = kb.count("MemAvailable") ? mb("MemAvailable") : snap.free_mb;
+    snap.used_mb = std::max(0, snap.total_mb - snap.available_mb);
+    snap.anon_mb = mb("AnonPages");
+    snap.buffers_mb = mb("Buffers");
+    snap.shmem_mb = mb("Shmem");
+    // /proc/meminfo "Cached" includes Shmem; separate pure page cache so caches aren't double-counted.
+    snap.cached_mb = std::max(0, mb("Cached") - snap.shmem_mb);
+    snap.reclaimable_mb = std::max(mb("SReclaimable"), mb("KReclaimable"));
+    snap.dirty_mb = mb("Dirty");
+    snap.swap_total_mb = mb("SwapTotal");
+    snap.swap_used_mb = std::max(0, snap.swap_total_mb - mb("SwapFree"));
+    return snap;
+}
 
 /* ==================== Logs & Native Log Window ==================== */
 
@@ -1290,6 +1640,9 @@ void push_process_list(AppState *state) {
 
     int mem_used = 0;
     std::string mem_str = detect_mem_usage(&mem_used);
+    CpuDetailSnapshot cpu_det = collect_cpu_detail_snapshot();
+    MemoryDetailSnapshot mem_det = collect_memory_detail_snapshot();
+    const bool sudo_nopass = cached_monitor_sudo_nopass(false);
 
     std::ostringstream js;
     js << "window.__spinelProcessList && window.__spinelProcessList({"
@@ -1299,7 +1652,55 @@ void push_process_list(AppState *state) {
     if (const auto bytes = tmpfs_used_bytes("/tmp")) js << *bytes;
     else js << "null";
     js << ",\"memory_cleanup_running\":" << (state->memory_cleanup_running ? "true" : "false") << ","
+       << "\"sudo_nopass\":" << (sudo_nopass ? "true" : "false") << ","
        << "\"total_procs\":" << total_procs << ","
+       << "\"cpu_detail\":{"
+       << "\"model\":\"" << json_escape(cpu_det.model) << "\","
+       << "\"physical_cores\":" << cpu_det.physical_cores << ","
+       << "\"logical_cores\":" << cpu_det.logical_cores << ",";
+    if (cpu_det.temp_c >= 0.0) {
+        char tbuf[16];
+        std::snprintf(tbuf, sizeof(tbuf), "%.1f", cpu_det.temp_c);
+        js << "\"temp_c\":" << tbuf << ",";
+    } else {
+        js << "\"temp_c\":null,";
+    }
+    js << "\"avg_mhz\":" << cpu_det.avg_mhz << ","
+       << "\"max_mhz\":" << cpu_det.max_mhz << ","
+       << "\"governor\":\"" << json_escape(cpu_det.governor) << "\","
+       << "\"cache_l1d\":\"" << json_escape(cpu_det.cache_l1d) << "\","
+       << "\"cache_l1i\":\"" << json_escape(cpu_det.cache_l1i) << "\","
+       << "\"cache_l2\":\"" << json_escape(cpu_det.cache_l2) << "\","
+       << "\"cache_l3\":\"" << json_escape(cpu_det.cache_l3) << "\","
+       << "\"core_temps\":[";
+    for (size_t i = 0; i < cpu_det.core_temps.size(); ++i) {
+        if (i > 0) js << ",";
+        char tbuf[16];
+        std::snprintf(tbuf, sizeof(tbuf), "%.1f", cpu_det.core_temps[i].temp_c);
+        js << "{\"label\":\"" << json_escape(cpu_det.core_temps[i].label) << "\",\"temp_c\":" << tbuf << "}";
+    }
+    js << "],\"cores\":[";
+    for (size_t i = 0; i < cpu_det.cores.size(); ++i) {
+        if (i > 0) js << ",";
+        char pbuf[16];
+        std::snprintf(pbuf, sizeof(pbuf), "%.1f", cpu_det.cores[i].pct);
+        js << "{\"id\":" << cpu_det.cores[i].id << ",\"pct\":" << pbuf << ",\"mhz\":" << cpu_det.cores[i].mhz << "}";
+    }
+    js << "]},"
+       << "\"mem_detail\":{"
+       << "\"total_mb\":" << mem_det.total_mb << ","
+       << "\"available_mb\":" << mem_det.available_mb << ","
+       << "\"used_mb\":" << mem_det.used_mb << ","
+       << "\"free_mb\":" << mem_det.free_mb << ","
+       << "\"anon_mb\":" << mem_det.anon_mb << ","
+       << "\"buffers_mb\":" << mem_det.buffers_mb << ","
+       << "\"cached_mb\":" << mem_det.cached_mb << ","
+       << "\"reclaimable_mb\":" << mem_det.reclaimable_mb << ","
+       << "\"dirty_mb\":" << mem_det.dirty_mb << ","
+       << "\"shmem_mb\":" << mem_det.shmem_mb << ","
+       << "\"swap_total_mb\":" << mem_det.swap_total_mb << ","
+       << "\"swap_used_mb\":" << mem_det.swap_used_mb
+       << "},"
        << "\"procs\":[";
     for (size_t i = 0; i < rows.size(); ++i) {
         if (i > 0) js << ",";
@@ -1320,25 +1721,66 @@ void push_process_list(AppState *state) {
     eval_js(state->settings_view, js.str());
 }
 
-void cleanup_monitor_memory(AppState *state) {
+void cleanup_monitor_memory(AppState *state, const std::string &payload) {
 #if SPINEL_HAS_WEBKIT
     GApplication *app = g_application_get_default();
     if (!state || !state->monitor_view || !app || state->memory_cleanup_running) return;
+    auto kv = parse_monitor_kv(payload);
+    std::string mode = kv.count("mode") ? trim_copy(kv["mode"]) : "auto";
+    std::string password = kv.count("password") ? kv["password"] : "";
+    bool sudo_nopass = cached_monitor_sudo_nopass(true);
+    if (mode.empty() || mode == "auto") {
+        if (sudo_nopass || !password.empty()) {
+            mode = "deep";
+        } else {
+            eval_js(state->monitor_view,
+                    "window.__spinelMemoryCleanupNeedAuth && window.__spinelMemoryCleanupNeedAuth();");
+            return;
+        }
+    }
+
     struct Cleanup {
-        GApplication *app;
-        AppState *state;
+        GApplication *app = nullptr;
+        AppState *state = nullptr;
+        std::string mode;
+        std::string password;
+        bool sudo_nopass = false;
         TempMemoryCleanup temporary;
+        bool kernel_attempted = false;
+        bool kernel_dropped = false;
+        std::string kernel_error;
+        int cache_freed_mb = 0;
+        int free_gained_mb = 0;
+        int avail_gained_mb = 0;
+        int dirty_flushed_mb = 0;
+        int anon_mb = 0;
     };
-    auto *cleanup = new Cleanup{app, state, {}};
+    auto *cleanup = new Cleanup();
+    cleanup->app = app;
+    cleanup->state = state;
+    cleanup->mode = mode;
+    cleanup->password = password;
+    cleanup->sudo_nopass = sudo_nopass;
     state->memory_cleanup_running = true;
     g_application_hold(app);
     g_autoptr(GTask) task = g_task_new(app, nullptr,
         +[](GObject *, GAsyncResult *async, gpointer data) {
             auto *cleanup = static_cast<Cleanup *>(data);
-            std::unique_ptr<TempMemoryCleanup> result(
-                static_cast<TempMemoryCleanup *>(g_task_propagate_pointer(G_TASK(async), nullptr)));
-            if (result) cleanup->temporary = *result;
-            else cleanup->temporary.incomplete = true;
+            std::unique_ptr<Cleanup> worker_res(
+                static_cast<Cleanup *>(g_task_propagate_pointer(G_TASK(async), nullptr)));
+            if (worker_res) {
+                cleanup->temporary = worker_res->temporary;
+                cleanup->kernel_attempted = worker_res->kernel_attempted;
+                cleanup->kernel_dropped = worker_res->kernel_dropped;
+                cleanup->kernel_error = worker_res->kernel_error;
+                cleanup->cache_freed_mb = worker_res->cache_freed_mb;
+                cleanup->free_gained_mb = worker_res->free_gained_mb;
+                cleanup->avail_gained_mb = worker_res->avail_gained_mb;
+                cleanup->dirty_flushed_mb = worker_res->dirty_flushed_mb;
+                cleanup->anon_mb = worker_res->anon_mb;
+            } else {
+                cleanup->temporary.incomplete = true;
+            }
 
             auto *session = webkit_network_session_get_default();
             auto *manager = webkit_network_session_get_website_data_manager(session);
@@ -1352,24 +1794,83 @@ void cleanup_monitor_memory(AppState *state) {
 
                     const auto &temporary = cleanup->temporary;
                     std::ostringstream script;
-                    script << "(window.__spinelMemoryCleanup || window.__spinelTempCleanup)?.("
+                    script << "if(window.__spinelMemoryCleanupResult){window.__spinelMemoryCleanupResult({"
+                           << "\"mode\":\"" << json_escape(cleanup->mode) << "\","
+                           << "\"kernel_attempted\":" << (cleanup->kernel_attempted ? "true" : "false") << ","
+                           << "\"kernel_dropped\":" << (cleanup->kernel_dropped ? "true" : "false") << ","
+                           << "\"kernel_error\":\"" << json_escape(cleanup->kernel_error) << "\","
+                           << "\"cache_freed_mb\":" << cleanup->cache_freed_mb << ","
+                           << "\"free_gained_mb\":" << cleanup->free_gained_mb << ","
+                           << "\"avail_gained_mb\":" << cleanup->avail_gained_mb << ","
+                           << "\"dirty_flushed_mb\":" << cleanup->dirty_flushed_mb << ","
+                           << "\"anon_mb\":" << cleanup->anon_mb << ","
+                           << "\"directories\":" << temporary.directories_removed << ","
+                           << "\"tmpfs_bytes\":";
+                    if (temporary.released_bytes) script << *temporary.released_bytes;
+                    else script << "null";
+                    script << ",\"incomplete\":" << (temporary.incomplete ? "true" : "false")
+                           << ",\"cache_cleared\":" << (cache_cleared ? "true" : "false")
+                           << ",\"heap_released\":" << (heap_released ? "true" : "false")
+                           << "});} else if(window.__spinelMemoryCleanup||window.__spinelTempCleanup){"
+                           << "(window.__spinelMemoryCleanup||window.__spinelTempCleanup)("
                            << temporary.directories_removed << ",";
                     if (temporary.released_bytes) script << *temporary.released_bytes;
                     else script << "null";
                     script << "," << (temporary.incomplete ? "true" : "false")
                            << "," << (cache_cleared ? "true" : "false")
-                           << "," << (heap_released ? "true" : "false") << ");";
+                           << "," << (heap_released ? "true" : "false") << ");}";
                     eval_js(cleanup->state->monitor_view, script.str());
                     g_application_release(cleanup->app);
                 }, cleanup);
         }, cleanup);
-    g_task_run_in_thread(task, +[](GTask *task, gpointer, gpointer, GCancellable *) {
-        g_task_return_pointer(task, new TempMemoryCleanup(clean_temp_memory("/tmp")), +[](gpointer result) {
-            delete static_cast<TempMemoryCleanup *>(result);
+    g_task_set_task_data(task, new std::tuple<std::string, std::string, bool>(mode, password, sudo_nopass),
+        +[](gpointer p) { delete static_cast<std::tuple<std::string, std::string, bool> *>(p); });
+    g_task_run_in_thread(task, +[](GTask *task, gpointer, gpointer task_data, GCancellable *) {
+        const auto *cfg = static_cast<const std::tuple<std::string, std::string, bool> *>(task_data);
+        const std::string &mode = std::get<0>(*cfg);
+        const std::string &password = std::get<1>(*cfg);
+        const bool nopass = std::get<2>(*cfg);
+
+        auto *out_res = new Cleanup{};
+        MemoryDetailSnapshot before = collect_memory_detail_snapshot();
+        out_res->temporary = clean_temp_memory("/tmp");
+
+        if (mode == "deep") {
+            out_res->kernel_attempted = true;
+            static constexpr const char *kDropCachesScript =
+                "sync && echo 3 > /proc/sys/vm/drop_caches && "
+                "if [ -w /proc/sys/vm/compact_memory ]; then echo 1 > /proc/sys/vm/compact_memory || true; fi";
+            std::vector<std::string> cmd = nopass
+                ? std::vector<std::string>{"sudo", "-n", "sh", "-c", kDropCachesScript}
+                : std::vector<std::string>{"sudo", "-S", "-p", "", "sh", "-c", kDropCachesScript};
+            std::string cmd_out;
+            int rc = 1;
+            if (!nopass && password.empty()) {
+                out_res->kernel_error = "需要管理员密码授权以释放内核页缓存";
+            } else if (run_argv_stdin_capture(cmd, nopass ? "" : password, cmd_out, rc) && rc == 0) {
+                out_res->kernel_dropped = true;
+                append_app_log("[Monitor] 已同步脏页并释放内核 PageCache/Dentries/Inodes");
+            } else {
+                out_res->kernel_error = nopass ? "内核缓存释放权限不足" : "管理员密码验证失败，无法释放内核页缓存";
+            }
+        }
+
+        MemoryDetailSnapshot after = collect_memory_detail_snapshot();
+        const int cache_before = before.buffers_mb + before.cached_mb + before.reclaimable_mb;
+        const int cache_after = after.buffers_mb + after.cached_mb + after.reclaimable_mb;
+        out_res->cache_freed_mb = std::max(0, cache_before - cache_after);
+        out_res->free_gained_mb = after.free_mb - before.free_mb;
+        out_res->avail_gained_mb = after.available_mb - before.available_mb;
+        out_res->dirty_flushed_mb = std::max(0, before.dirty_mb - after.dirty_mb);
+        out_res->anon_mb = after.anon_mb;
+
+        g_task_return_pointer(task, out_res, +[](gpointer result) {
+            delete static_cast<Cleanup *>(result);
         });
     });
 #else
     (void)state;
+    (void)payload;
 #endif
 }
 

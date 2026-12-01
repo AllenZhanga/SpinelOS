@@ -10,6 +10,7 @@ void native_shell_sync_desktop(AppState *) {}
 void native_shell_sync_wallpaper(AppState *) {}
 void native_shell_sync_theme(AppState *) {}
 void native_shell_sync_dock(AppState *) {}
+void native_shell_sync_clock(AppState *) {}
 void native_shell_sync_perf(AppState *) {}
 void native_shell_toggle_cc(AppState *) {}
 void native_shell_set_cc_visible(AppState *, bool) {}
@@ -220,6 +221,8 @@ int main(int argc, char **argv) {
         std::cerr << "Unknown test suite: " << suite << "\n";
         return 2;
     }
+
+    wait_all_async_tasks(5000);
 
     if (spinel_test::g_failures > 0) {
         std::cerr << spinel_test::g_failures << " assertion(s) failed.\n";

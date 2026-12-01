@@ -278,7 +278,7 @@ std::vector<DockPinSpec> default_dock_pins(bool is_live, bool sandbox_mode) {
         {"Gamescope 主机大屏", "launch:steam-gamepadui", "gamepad", {}, {"gamescope"}},
         {"文件管理", "launch:files", "files", {}, {"spinel-files", "org.spinelos.files", "thunar"}},
         {"终端", "launch:terminal", "terminal", {}, {"spinel-terminal", "org.spinelos.terminal", "spinel 终端", "ptyxis", "org.gnome.ptyxis", "foot"}},
-        {"系统设置", "settings:open:display", "settings", {}, {"spinel os 系统设置", "spinelos 系统设置"}}
+        {"系统设置", "settings:open:system", "settings", {}, {"spinel os 系统设置", "spinelos 系统设置"}}
     };
     if (is_live) {
         defs.push_back({"安装 Spinel OS 到硬盘", "installer:open", "installer", {}, {"安装 spinel"}});
@@ -364,7 +364,7 @@ DockPinSpec resolve_pin_spec_from_item(const NativeShellState *ns, const DockIte
         return {"应用中心", "store:open", "store", {"org.spinelos.store"}, {"spinel 应用中心", "应用中心", "spinel os 应用商店", "spinelos 应用商店", "应用商店"}};
     }
     if (hay.find("spinel os 系统设置") != std::string::npos || hay.find("spinelos 系统设置") != std::string::npos) {
-        return {"系统设置", "settings:open:display", "settings", {}, {"spinel os 系统设置", "spinelos 系统设置"}};
+        return {"系统设置", "settings:open:system", "settings", {}, {"spinel os 系统设置", "spinelos 系统设置"}};
     }
     if (hay.find("系统监视器") != std::string::npos || hay.find("spinel monitor") != std::string::npos) {
         return {"系统监视器", "monitor:open:procs", "settings", {}, {"系统监视器"}};

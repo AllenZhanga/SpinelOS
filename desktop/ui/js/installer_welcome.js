@@ -676,7 +676,16 @@
     set("desk-mem", data.mem);
     set("desk-net", data.net);
     set("desk-kernel", data.kernel);
+    set("about-hostname", data.hostname);
+    set("about-rootfs", data.root_fs);
+    set("about-cpu", data.cpu);
+    set("about-board", data.board);
     set("about-gpu", data.gpu);
+    if (data.mem_total && data.mem) {
+      set("about-mem", `${data.mem_total}（已用 ${data.mem}）`);
+    } else {
+      set("about-mem", data.mem_total || data.mem);
+    }
     set("about-kernel", data.kernel);
     set("about-spinel-version", data.spinel_version);
     if (data.spinel_version) {
