@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Configure console-login keyring integration without reading users' secrets.
+# Configure console/graphical login keyring integration without reading users' secrets.
 set -euo pipefail
 root=/
 password_login=false
@@ -9,7 +9,7 @@ while (($#)); do
     --integrate) shift ;;
     --password-login) password_login=true; shift ;;
     --help) echo 'Usage: spinel-login-setup [--root OFFLINE_ROOT] [--integrate | --password-login]'
-      echo 'Integrate PAM while preserving login mode; --password-login disables tty1 autologin on the next login.'
+      echo 'Integrate PAM while preserving login mode; --password-login enables greetd graphical login (or TTY fallback) on the next login.'
       exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -32,8 +32,14 @@ if [[ $root != / ]]; then
     esac
   done
 fi
+
+pam_targets=(login passwd)
+if [[ -e "$pam/greetd" ]]; then
+  pam_targets+=(greetd)
+fi
+
 # Preflight every file before changing PAM or the next-login policy.
-for name in login passwd; do
+for name in "${pam_targets[@]}"; do
   [[ -f "$pam/$name" && ! -L "$pam/$name" ]] || { echo "Unsupported PAM file: $pam/$name" >&2; exit 1; }
   awk '
     /^# BEGIN SpinelOS keyring$/ { if (inside) exit 1; inside=1; next }
@@ -56,7 +62,7 @@ mkdir -p "$backup"
 chmod 700 "$backup"
 temporary=''
 trap '[[ -z $temporary ]] || rm -f -- "$temporary"' EXIT
-for name in login passwd; do
+for name in "${pam_targets[@]}"; do
   original="$pam/$name"
   if [[ ! -e "$backup/$name" ]]; then
     cp -p -- "$original" "$backup/$name"
@@ -69,7 +75,7 @@ for name in login passwd; do
   ' "$original" > "$temporary"
   # Preserve independently managed keyring rules; add only missing phases.
   rules=''
-  if [[ $name == login ]]; then
+  if [[ $name == login || $name == greetd ]]; then
     if ! grep -Eq '^[[:space:]]*-?auth[[:space:]][^#]*pam_gnome_keyring[.]so([[:space:]]|$)' "$temporary"; then
       rules+=$'auth       optional     pam_gnome_keyring.so\n'
     fi
@@ -101,6 +107,15 @@ if [[ $password_login == true ]]; then
     chmod 644 "$temporary"
     mv -fT "$temporary" "$getty/session-class.conf"
     temporary=''
+  fi
+  if [[ -f "$base/usr/lib/systemd/system/greetd.service" || -f "$base/etc/systemd/system/greetd.service" ]]; then
+    if command -v systemctl >/dev/null 2>&1; then
+      if [[ $root == / ]]; then
+        systemctl enable greetd.service >/dev/null 2>&1 || true
+      else
+        systemctl --root="$root" enable greetd.service >/dev/null 2>&1 || true
+      fi
+    fi
   fi
   if [[ $root == / ]]; then systemctl daemon-reload; fi
   echo 'Password login configured for the next login. The current session was not restarted.'

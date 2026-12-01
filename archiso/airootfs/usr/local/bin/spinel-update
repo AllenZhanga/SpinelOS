@@ -6,6 +6,8 @@ OTA_BASE_URL="${SPINEL_OTA_URL:-}"
 OTA_PUBKEY="${SPINEL_OTA_PUBKEY:-/etc/spinelos/ota-pubkey.pem}"
 OTA_CURL_INSECURE="true"
 VERSION_FILE="/etc/spinelos/version"
+SPINEL_STATE_DIR="${SPINEL_STATE_DIR:-/var/lib/spinelos}"
+SPINEL_SKIP_RESTART="${SPINEL_SKIP_RESTART:-0}"
 
 if [[ -f "${OTA_CONF}" ]]; then
   # shellcheck disable=SC1090
@@ -26,11 +28,14 @@ STAGE_DIR_ARG=""
 STAGE_VER_ARG=""
 STAGE_MANIFEST_ARG=""
 TARGET_USER_OVERRIDE=""
+ROLLBACK_SNAP_ARG=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     check) SUBCMD="check"; shift ;;
     upgrade) SUBCMD="upgrade"; shift ;;
+    rollback) SUBCMD="rollback"; shift ;;
+    --snapshot) ROLLBACK_SNAP_ARG="${2:-}"; shift 2 ;;
     offline)
       SUBCMD="offline"
       if [[ $# -ge 2 && "$2" != -* ]]; then
@@ -67,6 +72,7 @@ Usage:
   spinel-update check [--json] [--url <base_url>]
   sudo spinel-update [upgrade] [--app | --ui-only | --full] [--yes] [--force] [--no-kill-webui] [--url <base_url>]
   sudo spinel-update offline <bundle.tar.zst> [--app | --ui-only | --full] [--sha256 <hex>] [--yes] [--no-kill-webui]
+  sudo spinel-update rollback [--snapshot <id>] [--yes]
 
 Notes:
   - Online updates require a logged-in remote account (~/.config/spinelos/relay.conf)
@@ -321,23 +327,225 @@ release_relation() {
   echo incomparable
 }
 
-apply_stage_and_restart() {
-  local stage_dir="$1"
-  local ver="$2"
-  local manifest_path="${3:-}"
+atomic_install_file() {
+  local mode="$1"
+  local src="$2"
+  local dst="$3"
+  local dir tmp
+  dir="$(dirname "${dst}")"
+  mkdir -p "${dir}"
+  tmp="$(mktemp "${dir}/.${dst##*/}.XXXXXX")"
+  if ! install -m "${mode}" "${src}" "${tmp}" || ! mv -fT "${tmp}" "${dst}"; then
+    rm -f "${tmp}"
+    return 1
+  fi
+}
 
+# Atomically swap a target directory while retaining a temporary .bak.$$ sibling
+# so an interrupted copy never leaves a half-populated or missing UI directory.
+atomic_sync_dir() {
+  local src_dir="$1"
+  local dst_dir="$2"
+  local parent base new_dir bak_dir
+  parent="$(dirname "${dst_dir}")"
+  base="$(basename "${dst_dir}")"
+  mkdir -p "${parent}"
+  new_dir="${parent}/.${base}.new.$$"
+  bak_dir="${parent}/.${base}.bak.$$"
+  rm -rf -- "${new_dir}" "${bak_dir}"
+  mkdir -p "${new_dir}"
+  if ! cp -a "${src_dir}/." "${new_dir}/"; then
+    rm -rf -- "${new_dir}"
+    return 1
+  fi
+  if [[ -e "${dst_dir}" || -L "${dst_dir}" ]]; then
+    if ! mv -T "${dst_dir}" "${bak_dir}"; then
+      rm -rf -- "${new_dir}"
+      return 1
+    fi
+  fi
+  if ! mv -T "${new_dir}" "${dst_dir}"; then
+    if [[ -e "${bak_dir}" || -L "${bak_dir}" ]]; then
+      mv -T "${bak_dir}" "${dst_dir}" || true
+    fi
+    rm -rf -- "${new_dir}"
+    return 1
+  fi
+  rm -rf -- "${bak_dir}"
+}
+
+load_stage_manifest() {
+  local stage_dir="$1"
+  local manifest_file=""
+  if [[ -f "${stage_dir}/etc/spinelos/manifest.env" ]]; then
+    manifest_file="${stage_dir}/etc/spinelos/manifest.env"
+  elif [[ -f /etc/spinelos/manifest.env ]]; then
+    manifest_file="/etc/spinelos/manifest.env"
+  fi
+  if [[ -n "${manifest_file}" ]]; then
+    # shellcheck disable=SC1090
+    source "${manifest_file}"
+  fi
+  SPINEL_NATIVE_BINS=(${SPINEL_NATIVE_BINS[@]:-spinel-proxy-route spinel-shell spinel-greeter spinel-webui spinel-terminal spinel-files spinel-screenshot-editor spinel-sandbox spinel-agent-ctl spinel-os-mcp})
+  SPINEL_HELPER_BINS=(${SPINEL_HELPER_BINS[@]:-spinel-login-setup spinel-screenshot spinel-windows spinel-proton spinel-wine spinel-pkg spinel-update})
+  SPINEL_SESSION_SCRIPTS=(${SPINEL_SESSION_SCRIPTS[@]:-start-spinel-desktop spinel-greeter-session spinel-install spinel-screenshot spinel-lock})
+  SPINEL_DESKTOP_FILES=(${SPINEL_DESKTOP_FILES[@]:-org.spinelos.files.desktop org.spinelos.Store.desktop org.spinelos.Games.desktop org.spinelos.WindowsApps.desktop org.spinelos.WineOpen.desktop org.spinelos.PkgInstall.desktop})
+  SPINEL_ICON_SVGS=(${SPINEL_ICON_SVGS[@]:-spinel-files.svg org.spinelos.Store.svg org.spinelos.Games.svg org.spinelos.WindowsApps.svg})
+  SPINEL_APP_RUNTIME_PKGS=(${SPINEL_APP_RUNTIME_PKGS[@]:-vte4 iproute2 umu-launcher gnome-keyring libsecret})
+  SPINEL_FULL_SYSTEM_PKGS=(${SPINEL_FULL_SYSTEM_PKGS[@]:-flatpak bubblewrap podman distrobox ffmpeg vte4 zstd curl openssl plymouth greetd mako libnotify swaylock swayidle grim slurp brightnessctl power-profiles-daemon zram-generator btrfs-progs ntfs-3g exfatprogs snapper reflector spice-vdagent file-roller 7zip gvfs mousepad ristretto papers cups cups-pdf system-config-printer wlr-randr wl-clipboard wl-clip-persist os-prober polkit-gnome xdg-desktop-portal-gtk noto-fonts-cjk noto-fonts-emoji umu-launcher gnome-keyring libsecret wayland libxkbcommon glib2 pango cairo fontconfig util-linux procps-ng})
+}
+
+is_btrfs_snapper_ready() {
+  local root_fs=""
+  command -v snapper >/dev/null 2>&1 || return 1
+  if command -v findmnt >/dev/null 2>&1; then
+    root_fs="$(findmnt -n -o FSTYPE / 2>/dev/null || true)"
+  fi
+  [[ "${root_fs}" == "btrfs" ]] || return 1
+  snapper --no-dbus -c root list >/dev/null 2>&1 || [[ -f /etc/snapper/configs/root ]]
+}
+
+snapper_create_checkpoint() {
+  local kind="$1"
+  local desc="$2"
+  local pre_num="${3:-}"
+  local out=""
+  if [[ "${kind}" == "post" && -n "${pre_num}" ]]; then
+    out="$(snapper --no-dbus -c root create -t post --pre-number "${pre_num}" -p -c number -d "${desc}" 2>/dev/null || true)"
+  else
+    out="$(snapper --no-dbus -c root create -t pre -p -c number -d "${desc}" 2>/dev/null || true)"
+  fi
+  out="$(printf '%s' "${out}" | tr -cd '0-9')"
+  [[ -n "${out}" ]] && printf '%s' "${out}"
+}
+
+write_upgrade_state() {
+  local status="$1"
+  local from_ver="$2"
+  local to_ver="$3"
+  local mode="$4"
+  local pre_snap="${5:-}"
+  local post_snap="${6:-}"
+  local state_file="${SPINEL_STATE_DIR}/last-upgrade.json"
+  mkdir -p "${SPINEL_STATE_DIR}"
+  local ts
+  ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  local tmp
+  tmp="$(mktemp "${SPINEL_STATE_DIR}/.last-upgrade.XXXXXX")"
+  printf '{"status":"%s","from_version":"%s","to_version":"%s","mode":"%s","pre_snapshot":"%s","post_snapshot":"%s","updated_at":"%s"}\n' \
+    "$(json_escape "${status}")" \
+    "$(json_escape "${from_ver}")" \
+    "$(json_escape "${to_ver}")" \
+    "$(json_escape "${mode}")" \
+    "$(json_escape "${pre_snap}")" \
+    "$(json_escape "${post_snap}")" \
+    "$(json_escape "${ts}")" > "${tmp}"
+  chmod 644 "${tmp}"
+  mv -fT "${tmp}" "${state_file}"
+}
+
+preflight_stage() {
+  local stage_dir="$1"
   if [[ -x /usr/local/bin/spinel-ime-session && ! -x ${stage_dir}/usr/local/bin/spinel-ime-install ]]; then
     echo 'This bundle predates the first-party input migration; refusing to restore the removed backend.' >&2
     return 1
   fi
-
   if [[ $MODE == ui && ! -x /usr/local/bin/spinel-ime-session ]]; then
     echo 'The first-party input migration requires upgrade --full before UI-only updates.' >&2
     return 1
   fi
+  if [[ "${MODE}" == "ui" && ! -d "${stage_dir}/ui" ]]; then
+    echo "[ERROR] 更新包缺少 ui/ 目录，无法执行 --ui-only 更新。" >&2
+    return 1
+  fi
+  if command -v df >/dev/null 2>&1; then
+    local avail_kb
+    avail_kb="$(df -Pk / 2>/dev/null | awk 'NR==2{print $4}' || true)"
+    if [[ "${avail_kb}" =~ ^[0-9]+$ && "${avail_kb}" -lt 262144 ]]; then
+      echo "[ERROR] 根目录可用空间不足 256 MB（剩余 $((avail_kb / 1024)) MB），已中止升级以保护系统。" >&2
+      return 1
+    fi
+  fi
+}
+
+run_rollback() {
+  if [[ "${EUID}" -ne 0 ]]; then
+    local -a reexec=(rollback)
+    [[ -n "${ROLLBACK_SNAP_ARG}" ]] && reexec+=(--snapshot "${ROLLBACK_SNAP_ARG}")
+    [[ "${YES}" -eq 1 ]] && reexec+=(--yes)
+    exec sudo "$0" "${reexec[@]}"
+  fi
+  local state_file="${SPINEL_STATE_DIR}/last-upgrade.json"
+  local pre_snap="${ROLLBACK_SNAP_ARG}"
+  local from_ver="" to_ver=""
+  if [[ -f "${state_file}" ]]; then
+    [[ -z "${pre_snap}" ]] && pre_snap="$(json_field "${state_file}" "pre_snapshot")"
+    from_ver="$(json_field "${state_file}" "from_version")"
+    to_ver="$(json_field "${state_file}" "to_version")"
+  fi
+  if [[ -z "${pre_snap}" || ! "${pre_snap}" =~ ^[0-9]+$ ]]; then
+    echo "[ERROR] 未找到可用于回滚的 Btrfs Snapper 升级前快照（ext4 安装或首次升级无快照记录）。" >&2
+    return 1
+  fi
+  if ! is_btrfs_snapper_ready; then
+    echo "[ERROR] 当前系统未启用 Btrfs + Snapper，无法执行快照回滚。" >&2
+    return 1
+  fi
+  if [[ "${YES}" -eq 0 ]]; then
+    echo "即将回滚到升级前 Btrfs 快照 #${pre_snap}${from_ver:+ (版本 ${from_ver})}"
+    read -r -p "确认恢复系统文件？[y/N] " ans
+    case "${ans}" in
+      y|Y|yes|YES) ;;
+      *) echo "已取消回滚。"; return 0 ;;
+    esac
+  fi
+  echo "==> 正在通过 Snapper 恢复系统文件至快照 #${pre_snap}..."
+  snapper --no-dbus -c root undochange "${pre_snap}..0"
+  write_upgrade_state "rolled_back" "${to_ver}" "${from_ver}" "rollback" "${pre_snap}" ""
+  echo "==> 回滚完成！建议重启系统使已运行服务与内核完全回到快照状态。"
+}
+
+apply_stage_and_restart() {
+  local stage_dir="$1"
+  local ver="$2"
+  local manifest_path="${3:-}"
+  local prev_ver
+  prev_ver="$(get_local_version)"
+
+  preflight_stage "${stage_dir}"
+  load_stage_manifest "${stage_dir}"
+
+  local pre_snap="" post_snap=""
+  if is_btrfs_snapper_ready; then
+    pre_snap="$(snapper_create_checkpoint pre "spinel-update ${prev_ver} -> ${ver} (${MODE})")"
+    if [[ -n "${pre_snap}" ]]; then
+      echo "==> 已创建升级前 Btrfs 系统快照 #${pre_snap}"
+    fi
+  fi
+  write_upgrade_state "in_progress" "${prev_ver}" "${ver}" "${MODE}" "${pre_snap}" ""
+
+  local ui_dest="${SPINEL_UI_DEST:-/usr/share/spinel-shell/ui}"
+  on_apply_error() {
+    local rc=$?
+    local ui_parent ui_base ui_bak
+    ui_parent="$(dirname "${ui_dest}")"
+    ui_base="$(basename "${ui_dest}")"
+    ui_bak="${ui_parent}/.${ui_base}.bak.$$"
+    if [[ ! -e "${ui_dest}" && -d "${ui_bak}" ]]; then
+      mv -T "${ui_bak}" "${ui_dest}" || true
+    fi
+    rm -rf -- "${ui_parent}/.${ui_base}.new.$$" 2>/dev/null || true
+    write_upgrade_state "failed" "${prev_ver}" "${ver}" "${MODE}" "${pre_snap}" ""
+    echo "[ERROR] 升级过程中出现错误 (exit=${rc})。" >&2
+    if [[ -n "${pre_snap}" ]]; then
+      echo "        可执行回滚恢复到升级前快照: sudo spinel-update rollback --yes" >&2
+    fi
+    return "${rc}"
+  }
+  trap 'on_apply_error' ERR
 
   if [[ "${MODE}" != "ui" ]]; then
-    for dependency in vte4 iproute2 umu-launcher gnome-keyring libsecret; do
+    for dependency in "${SPINEL_APP_RUNTIME_PKGS[@]}"; do
       if ! pacman -Qq "$dependency" >/dev/null 2>&1; then
         pacman -S --noconfirm --needed "$dependency"
       fi
@@ -345,40 +553,43 @@ apply_stage_and_restart() {
     if [[ -x ${stage_dir}/usr/local/bin/spinel-ime-install ]]; then
       bash "${stage_dir}/usr/local/bin/spinel-ime-install" --source "${stage_dir}"
     fi
-    for bin in spinel-screenshot spinel-proxy-route spinel-wine spinel-proton spinel-windows spinel-pkg spinel-shell spinel-webui spinel-terminal spinel-files spinel-screenshot-editor spinel-sandbox spinel-agent-ctl spinel-os-mcp spinel-update; do
+    for bin in "${SPINEL_NATIVE_BINS[@]}" "${SPINEL_HELPER_BINS[@]}"; do
       if [[ -f "${stage_dir}/bin/${bin}" ]]; then
-        install -Dm755 "${stage_dir}/bin/${bin}" "/usr/local/bin/${bin}"
+        atomic_install_file 755 "${stage_dir}/bin/${bin}" "/usr/local/bin/${bin}"
       fi
     done
     if [[ -f "${stage_dir}/assets/spinel-proxy-route.service" ]]; then
-      install -Dm644 "${stage_dir}/assets/spinel-proxy-route.service" /usr/local/lib/systemd/system/spinel-proxy-route.service
+      atomic_install_file 644 "${stage_dir}/assets/spinel-proxy-route.service" /usr/local/lib/systemd/system/spinel-proxy-route.service
       systemctl daemon-reload
       systemctl enable spinel-proxy-route.service
       systemctl restart spinel-proxy-route.service
     fi
-    for icon_svg in spinel-files.svg org.spinelos.Store.svg org.spinelos.Games.svg org.spinelos.WindowsApps.svg; do
+    for icon_svg in "${SPINEL_ICON_SVGS[@]}"; do
       if [[ -f "${stage_dir}/assets/${icon_svg}" ]]; then
-        install -Dm644 "${stage_dir}/assets/${icon_svg}" "/usr/share/icons/hicolor/scalable/apps/${icon_svg}"
+        atomic_install_file 644 "${stage_dir}/assets/${icon_svg}" "/usr/share/icons/hicolor/scalable/apps/${icon_svg}"
       fi
     done
     gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
-    for dfile in org.spinelos.files.desktop org.spinelos.Store.desktop org.spinelos.Games.desktop org.spinelos.WindowsApps.desktop org.spinelos.WineOpen.desktop org.spinelos.PkgInstall.desktop; do
+    for dfile in "${SPINEL_DESKTOP_FILES[@]}"; do
       if [[ -f "${stage_dir}/assets/${dfile}" ]]; then
-        install -Dm644 "${stage_dir}/assets/${dfile}" "/usr/share/applications/${dfile}"
+        atomic_install_file 644 "${stage_dir}/assets/${dfile}" "/usr/share/applications/${dfile}"
       fi
     done
     if [[ -f "${stage_dir}/assets/org.spinelos.FileManager1.service" ]]; then
-      install -Dm644 "${stage_dir}/assets/org.spinelos.FileManager1.service" /usr/share/dbus-1/services/org.spinelos.FileManager1.service
+      atomic_install_file 644 "${stage_dir}/assets/org.spinelos.FileManager1.service" /usr/share/dbus-1/services/org.spinelos.FileManager1.service
     fi
     if [[ -f "${stage_dir}/assets/mimeapps.list" ]]; then
-      install -Dm644 "${stage_dir}/assets/mimeapps.list" /etc/xdg/mimeapps.list
+      atomic_install_file 644 "${stage_dir}/assets/mimeapps.list" /etc/xdg/mimeapps.list
     fi
     mkdir -p /etc/spinelos
+    if [[ -f "${stage_dir}/etc/spinelos/manifest.env" ]]; then
+      atomic_install_file 644 "${stage_dir}/etc/spinelos/manifest.env" /etc/spinelos/manifest.env
+    fi
     if [[ -f "${stage_dir}/etc/spinelos/ota-pubkey.pem" ]]; then
-      install -Dm644 "${stage_dir}/etc/spinelos/ota-pubkey.pem" /etc/spinelos/ota-pubkey.pem
+      atomic_install_file 644 "${stage_dir}/etc/spinelos/ota-pubkey.pem" /etc/spinelos/ota-pubkey.pem
     fi
     if [[ ! -f /etc/spinelos/ota.conf && -f "${stage_dir}/etc/spinelos/ota.conf" ]]; then
-      install -Dm644 "${stage_dir}/etc/spinelos/ota.conf" /etc/spinelos/ota.conf
+      atomic_install_file 644 "${stage_dir}/etc/spinelos/ota.conf" /etc/spinelos/ota.conf
     fi
     for old_fm in thunar-archive-plugin thunar; do
       if pacman -Qq "$old_fm" >/dev/null 2>&1; then
@@ -390,26 +601,16 @@ apply_stage_and_restart() {
   fi
 
   if [[ -d "${stage_dir}/ui" ]]; then
-    mkdir -p /usr/share/spinel-shell/ui
-    rm -rf /usr/share/spinel-shell/ui/*
-    cp -a "${stage_dir}/ui/." /usr/share/spinel-shell/ui/
+    atomic_sync_dir "${stage_dir}/ui" "${ui_dest}"
     # Keep legacy OTA packages consistent with the shared runtime installer.
     rm -rf -- /usr/local/share/spinel-shell/ui
   fi
 
   if [[ "${MODE}" == "full" ]]; then
     echo "==> Updating system packages, SpinelDark theme, Plymouth splash, labwc & system scripts (--full)..."
-    local -a full_pkgs=(
-      flatpak bubblewrap podman distrobox ffmpeg vte4 zstd curl openssl plymouth mako libnotify swaylock swayidle grim slurp brightnessctl power-profiles-daemon
-      zram-generator btrfs-progs ntfs-3g exfatprogs snapper reflector
-      spice-vdagent file-roller 7zip gvfs mousepad ristretto papers cups cups-pdf system-config-printer
-      wlr-randr wl-clipboard wl-clip-persist os-prober
-      polkit-gnome xdg-desktop-portal-gtk noto-fonts-cjk noto-fonts-emoji
-      wayland libxkbcommon glib2 pango cairo fontconfig util-linux procps-ng
-    )
     local -a missing_pkgs=()
     local pkg_item
-    for pkg_item in "${full_pkgs[@]}"; do
+    for pkg_item in "${SPINEL_FULL_SYSTEM_PKGS[@]}"; do
       if ! pacman -Qq "${pkg_item}" >/dev/null 2>&1; then
         missing_pkgs+=("${pkg_item}")
       fi
@@ -430,9 +631,10 @@ apply_stage_and_restart() {
     systemctl enable --now power-profiles-daemon.service 2>/dev/null || true
     systemctl enable --now cups.service 2>/dev/null || true
 
-    mkdir -p /etc/xdg/labwc /etc/xdg/xdg-desktop-portal /etc/udev/rules.d /etc/polkit-1/rules.d /etc/plymouth /usr/share/themes/SpinelDark /usr/share/themes/SpinelLight /usr/share/plymouth/themes/spinelos /usr/share/grub/themes/spinelos /boot/grub/themes/spinelos /usr/share/pixmaps /usr/share/icons/hicolor/256x256/apps /usr/share/icons/hicolor/scalable/apps
+    mkdir -p /etc/xdg/labwc /etc/xdg/xdg-desktop-portal /etc/spinelos/greeter-labwc /etc/greetd /etc/pam.d /etc/udev/rules.d /etc/polkit-1/rules.d /etc/plymouth /usr/share/themes/SpinelDark /usr/share/themes/SpinelLight /usr/share/plymouth/themes/spinelos /usr/share/grub/themes/spinelos /boot/grub/themes/spinelos /usr/share/pixmaps /usr/share/icons/hicolor/256x256/apps /usr/share/icons/hicolor/scalable/apps
     [[ -d "${stage_dir}/full/labwc" ]] && cp -a "${stage_dir}/full/labwc/." /etc/xdg/labwc/
     [[ -d "${stage_dir}/full/portals" ]] && cp -a "${stage_dir}/full/portals/." /etc/xdg/xdg-desktop-portal/
+    [[ -d "${stage_dir}/full/greeter-labwc" ]] && cp -a "${stage_dir}/full/greeter-labwc/." /etc/spinelos/greeter-labwc/
     [[ -d "${stage_dir}/full/SpinelDark" ]] && cp -a "${stage_dir}/full/SpinelDark/." /usr/share/themes/SpinelDark/
     [[ -d "${stage_dir}/full/SpinelLight" ]] && cp -a "${stage_dir}/full/SpinelLight/." /usr/share/themes/SpinelLight/
     [[ -d "${stage_dir}/full/plymouth-theme" ]] && cp -a "${stage_dir}/full/plymouth-theme/." /usr/share/plymouth/themes/spinelos/
@@ -440,13 +642,20 @@ apply_stage_and_restart() {
       cp -a "${stage_dir}/full/grub-theme/." /usr/share/grub/themes/spinelos/
       cp -a "${stage_dir}/full/grub-theme/." /boot/grub/themes/spinelos/
     fi
-    [[ -f "${stage_dir}/full/plymouthd.conf" ]] && install -Dm644 "${stage_dir}/full/plymouthd.conf" /etc/plymouth/plymouthd.conf
-    [[ -f "${stage_dir}/full/faillock.conf" ]] && install -Dm644 "${stage_dir}/full/faillock.conf" /etc/security/faillock.conf
-    if [[ -f "${stage_dir}/full/spinelos.png" ]]; then
-      install -Dm644 "${stage_dir}/full/spinelos.png" /usr/share/pixmaps/spinelos.png
-      install -Dm644 "${stage_dir}/full/spinelos.png" /usr/share/icons/hicolor/256x256/apps/spinelos.png
+    [[ -f "${stage_dir}/full/plymouthd.conf" ]] && atomic_install_file 644 "${stage_dir}/full/plymouthd.conf" /etc/plymouth/plymouthd.conf
+    [[ -f "${stage_dir}/full/greetd-config.toml" ]] && atomic_install_file 644 "${stage_dir}/full/greetd-config.toml" /etc/greetd/config.toml
+    if [[ ! -e /etc/pam.d/greetd && -f "${stage_dir}/full/pam-greetd" ]]; then
+      atomic_install_file 644 "${stage_dir}/full/pam-greetd" /etc/pam.d/greetd
     fi
-    [[ -f "${stage_dir}/full/spinelos.svg" ]] && install -Dm644 "${stage_dir}/full/spinelos.svg" /usr/share/icons/hicolor/scalable/apps/spinelos.svg
+    [[ -f "${stage_dir}/full/faillock.conf" ]] && atomic_install_file 644 "${stage_dir}/full/faillock.conf" /etc/security/faillock.conf
+    if [[ -x /usr/local/bin/spinel-login-setup ]]; then
+      /usr/local/bin/spinel-login-setup --integrate >/dev/null 2>&1 || true
+    fi
+    if [[ -f "${stage_dir}/full/spinelos.png" ]]; then
+      atomic_install_file 644 "${stage_dir}/full/spinelos.png" /usr/share/pixmaps/spinelos.png
+      atomic_install_file 644 "${stage_dir}/full/spinelos.png" /usr/share/icons/hicolor/256x256/apps/spinelos.png
+    fi
+    [[ -f "${stage_dir}/full/spinelos.svg" ]] && atomic_install_file 644 "${stage_dir}/full/spinelos.svg" /usr/share/icons/hicolor/scalable/apps/spinelos.svg
     gtk-update-icon-cache -f /usr/share/icons/hicolor 2>/dev/null || true
 
     if [[ -f /etc/mkinitcpio.conf ]] && ! grep -q '\bplymouth\b' /etc/mkinitcpio.conf; then
@@ -475,12 +684,12 @@ apply_stage_and_restart() {
       fi
       grub-mkconfig -o /boot/grub/grub.cfg
     fi
-    [[ -f "${stage_dir}/full/zram-generator.conf" ]] && install -Dm644 "${stage_dir}/full/zram-generator.conf" /etc/systemd/zram-generator.conf
-    [[ -f "${stage_dir}/full/90-spinel-backlight.rules" ]] && install -Dm644 "${stage_dir}/full/90-spinel-backlight.rules" /etc/udev/rules.d/90-spinel-backlight.rules
-    [[ -f "${stage_dir}/full/49-spinelos-udisks.rules" ]] && install -Dm644 "${stage_dir}/full/49-spinelos-udisks.rules" /etc/polkit-1/rules.d/49-spinelos-udisks.rules
+    [[ -f "${stage_dir}/full/zram-generator.conf" ]] && atomic_install_file 644 "${stage_dir}/full/zram-generator.conf" /etc/systemd/zram-generator.conf
+    [[ -f "${stage_dir}/full/90-spinel-backlight.rules" ]] && atomic_install_file 644 "${stage_dir}/full/90-spinel-backlight.rules" /etc/udev/rules.d/90-spinel-backlight.rules
+    [[ -f "${stage_dir}/full/49-spinelos-udisks.rules" ]] && atomic_install_file 644 "${stage_dir}/full/49-spinelos-udisks.rules" /etc/polkit-1/rules.d/49-spinelos-udisks.rules
     systemctl reload-or-restart polkit.service 2>/dev/null || true
-    [[ -f "${stage_dir}/full/75-spinel-fonts.conf" ]] && install -Dm644 "${stage_dir}/full/75-spinel-fonts.conf" /etc/fonts/conf.d/75-spinel-fonts.conf
-    [[ -f "${stage_dir}/full/10-spinel-mirrors.conf" ]] && install -Dm644 "${stage_dir}/full/10-spinel-mirrors.conf" /etc/containers/registries.conf.d/10-spinel-mirrors.conf
+    [[ -f "${stage_dir}/full/75-spinel-fonts.conf" ]] && atomic_install_file 644 "${stage_dir}/full/75-spinel-fonts.conf" /etc/fonts/conf.d/75-spinel-fonts.conf
+    [[ -f "${stage_dir}/full/10-spinel-mirrors.conf" ]] && atomic_install_file 644 "${stage_dir}/full/10-spinel-mirrors.conf" /etc/containers/registries.conf.d/10-spinel-mirrors.conf
     if [[ -n "${TARGET_USER}" && "${TARGET_USER}" != "root" ]]; then
       for subf in /etc/subuid /etc/subgid; do
         touch "${subf}"
@@ -507,45 +716,57 @@ apply_stage_and_restart() {
     fi
     systemctl daemon-reload 2>/dev/null || true
     systemctl start systemd-zram-setup@zram0.service 2>/dev/null || true
-    for sbin in start-spinel-desktop spinel-install spinel-screenshot spinel-lock; do
+    for sbin in "${SPINEL_SESSION_SCRIPTS[@]}"; do
       if [[ -f "${stage_dir}/full/${sbin}" ]]; then
-        install -Dm755 "${stage_dir}/full/${sbin}" "/usr/local/bin/${sbin}"
+        atomic_install_file 755 "${stage_dir}/full/${sbin}" "/usr/local/bin/${sbin}"
       fi
     done
   fi
 
-  mkdir -p /etc/spinelos
-  printf '%s\n' "${ver}" > "${VERSION_FILE}"
-  chmod 644 "${VERSION_FILE}"
+  local ver_dir
+  ver_dir="$(dirname "${VERSION_FILE}")"
+  mkdir -p "${ver_dir}"
+  printf '%s\n' "${ver}" > "${VERSION_FILE}.tmp.$$"
+  chmod 644 "${VERSION_FILE}.tmp.$$"
+  mv -fT "${VERSION_FILE}.tmp.$$" "${VERSION_FILE}"
   if [[ -n "${manifest_path}" && -f "${manifest_path}" ]]; then
-    cp -f "${manifest_path}" /etc/spinelos/release.json
-    chmod 644 /etc/spinelos/release.json
+    atomic_install_file 644 "${manifest_path}" "${ver_dir}/release.json"
   fi
 
-  echo "==> 正在热重启桌面会话组件..."
-  if [[ -n "${TARGET_USER}" && "${TARGET_USER}" != "root" && -n "${TARGET_HOME}" ]]; then
-    local target_uid
-    target_uid="$(id -u "${TARGET_USER}")"
-    runuser -u "${TARGET_USER}" -- env -i \
-      HOME="${TARGET_HOME}" \
-      USER="${TARGET_USER}" \
-      LOGNAME="${TARGET_USER}" \
-      PATH="/usr/local/bin:/usr/bin:/bin" \
-      XDG_RUNTIME_DIR="/run/user/${target_uid}" \
-      DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${target_uid}/bus" \
-      XDG_SESSION_TYPE="wayland" \
-      GDK_BACKEND="wayland" \
-      XDG_CURRENT_DESKTOP="SpinelOS:GNOME" \
-      GTK_THEME="Adwaita" \
-      GTK_IM_MODULE="wayland" \
-      XMODIFIERS="" \
-      QT_IM_MODULE="" \
-      SDL_IM_MODULE="" \
-      SPINEL_OTA_MODE="${MODE}" \
-      SPINEL_NO_KILL_WEBUI="${NO_KILL_WEBUI}" \
-      bash -s <<'RESTART_EOF'
+  if [[ -n "${pre_snap}" ]]; then
+    post_snap="$(snapper_create_checkpoint post "spinel-update ${ver} complete" "${pre_snap}")"
+    if [[ -n "${post_snap}" ]]; then
+      echo "==> 已创建升级后 Btrfs 系统快照 #${post_snap}"
+    fi
+  fi
+  write_upgrade_state "committed" "${prev_ver}" "${ver}" "${MODE}" "${pre_snap}" "${post_snap}"
+  trap - ERR
+
+  if [[ "${SPINEL_SKIP_RESTART}" != "1" ]]; then
+    echo "==> 正在热重启桌面会话组件..."
+    if [[ -n "${TARGET_USER}" && "${TARGET_USER}" != "root" && -n "${TARGET_HOME}" ]]; then
+      local target_uid
+      target_uid="$(id -u "${TARGET_USER}")"
+      runuser -u "${TARGET_USER}" -- env -i \
+        HOME="${TARGET_HOME}" \
+        USER="${TARGET_USER}" \
+        LOGNAME="${TARGET_USER}" \
+        PATH="/usr/local/bin:/usr/bin:/bin" \
+        XDG_RUNTIME_DIR="/run/user/${target_uid}" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${target_uid}/bus" \
+        XDG_SESSION_TYPE="wayland" \
+        GDK_BACKEND="wayland" \
+        XDG_CURRENT_DESKTOP="SpinelOS:GNOME" \
+        GTK_THEME="Adwaita" \
+        XMODIFIERS="" \
+        QT_IM_MODULE="" \
+        SDL_IM_MODULE="" \
+        SPINEL_OTA_MODE="${MODE}" \
+        SPINEL_NO_KILL_WEBUI="${NO_KILL_WEBUI}" \
+        bash -s <<'RESTART_EOF'
 set -u
 # User MIME choices override /etc/xdg/mimeapps.list and survive upgrades.
+unset GTK_IM_MODULE GTK_IM_MODULE_FILE SPINEL_IME_GTK3_DIRECT_KEYS
 WAYLAND_SOCK="$(ls "${XDG_RUNTIME_DIR}"/wayland-* 2>/dev/null | grep -v '\.lock$' | head -n1 || true)"
 if [[ -z "${WAYLAND_SOCK}" ]]; then
   echo "[WARN] 未检测到活跃的 Wayland 桌面会话，文件已更新，下次登录桌面即生效。"
@@ -572,7 +793,7 @@ if [[ -n "${LABWC_PID}" && -r "/proc/${LABWC_PID}/environ" ]]; then
     export LIBGL_ALWAYS_SOFTWARE=1
   fi
 fi
-systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GTK_THEME GTK_IM_MODULE XMODIFIERS QT_IM_MODULE SDL_IM_MODULE WLR_RENDERER GSK_RENDERER WEBKIT_DISABLE_DMABUF_RENDERER WEBKIT_DISABLE_COMPOSITING_MODE LIBGL_ALWAYS_SOFTWARE 2>/dev/null || true
+systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GTK_THEME XMODIFIERS QT_IM_MODULE SDL_IM_MODULE WLR_RENDERER GSK_RENDERER WEBKIT_DISABLE_DMABUF_RENDERER WEBKIT_DISABLE_COMPOSITING_MODE LIBGL_ALWAYS_SOFTWARE 2>/dev/null || true
 
 launch_bg() {
   if command -v systemd-run >/dev/null 2>&1 && systemctl --user is-active default.target >/dev/null 2>&1; then
@@ -610,7 +831,7 @@ if [[ "${SPINEL_OTA_MODE}" == "full" ]]; then
       launch_bg sh -c "exec swayidle -w before-sleep 'spinel-lock' </dev/null >/tmp/spinel-idle.log 2>&1"
     fi
   fi
-  dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP GTK_THEME GTK_IM_MODULE XMODIFIERS QT_IM_MODULE SDL_IM_MODULE 2>/dev/null || true
+  dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP GTK_THEME GTK_IM_MODULE= GTK_IM_MODULE_FILE= XMODIFIERS= QT_IM_MODULE= SDL_IM_MODULE= 2>/dev/null || true
   systemctl --user restart xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr >/dev/null 2>&1 || true
 fi
 
@@ -641,6 +862,7 @@ if [[ ${MODE:-${SPINEL_OTA_MODE:-app}} != ui ]]; then
   launch_bg /usr/local/bin/spinel-ime-session --restart
 fi
 RESTART_EOF
+    fi
   fi
 
   echo "==> 升级完成！当前 SpinelOS 版本: ${ver}"
@@ -687,6 +909,11 @@ if [[ "${SUBCMD}" != "check" && "${SUBCMD}" != "apply-staged" && "${EUID}" -eq 0
   exec > >(tee -a /tmp/spinel-update.log) 2>&1
   chmod 644 /tmp/spinel-update.log 2>/dev/null || true
   echo "===== $(date '+%F %T') spinel-update ${SUBCMD} (${MODE}) ====="
+fi
+
+if [[ "${SUBCMD}" == "rollback" ]]; then
+  run_rollback
+  exit 0
 fi
 
 if [[ "${SUBCMD}" == "apply-staged" ]]; then

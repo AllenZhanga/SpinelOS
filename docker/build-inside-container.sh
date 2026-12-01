@@ -2,6 +2,8 @@
 set -euo pipefail
 
 WORKSPACE="${WORKSPACE:-/workspace}"
+# shellcheck disable=SC1091
+source "${WORKSPACE}/scripts/manifest.env"
 PROFILE_DIR="/tmp/spinel-archiso-profile"
 WORK_DIR="/tmp/spinel-archiso-work"
 BUILD_DIR="/tmp/spinel-shell-build"
@@ -84,24 +86,19 @@ if [ -f /usr/share/fontconfig/conf.avail/70-no-bitmaps-except-emoji.conf ]; then
 fi
 
 # The proxy guard restores Fake-IP routes when a proxy TUN exists without policy rules.
-install -Dm755 "${BUILD_DIR}/spinel-proxy-route" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-proxy-route"
 install -Dm644 "${BUILD_DIR}/spinel-proxy-route.service" "${PROFILE_DIR}/airootfs/usr/local/lib/systemd/system/spinel-proxy-route.service"
 mkdir -p "${PROFILE_DIR}/airootfs/etc/systemd/system/multi-user.target.wants"
 ln -sf /usr/local/lib/systemd/system/spinel-proxy-route.service \
   "${PROFILE_DIR}/airootfs/etc/systemd/system/multi-user.target.wants/spinel-proxy-route.service"
 
-# Install compiled desktop shell, on-demand webui, first-party terminal & HTML/CSS/JS UI assets
-install -Dm755 "${BUILD_DIR}/spinel-shell" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-shell"
-install -Dm755 "${BUILD_DIR}/spinel-webui" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-webui"
-install -Dm755 "${BUILD_DIR}/spinel-terminal" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-terminal"
-install -Dm755 "${BUILD_DIR}/spinel-files" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-files"
-install -Dm755 "${BUILD_DIR}/spinel-screenshot-editor" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-screenshot-editor"
-install -Dm755 "${BUILD_DIR}/spinel-sandbox" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-sandbox"
-install -Dm755 "${BUILD_DIR}/spinel-agent-ctl" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-agent-ctl"
-install -Dm755 "${BUILD_DIR}/spinel-os-mcp" "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-os-mcp"
+# Install compiled desktop binaries, scripts, UI assets & unified manifest
+for bin in "${SPINEL_NATIVE_BINS[@]}"; do
+  install -Dm755 "${BUILD_DIR}/${bin}" "${PROFILE_DIR}/airootfs/usr/local/bin/${bin}"
+done
 [ -f "${WORKSPACE}/archiso/airootfs/usr/local/bin/spinel-update" ] && \
   chmod 755 "${PROFILE_DIR}/airootfs/usr/local/bin/spinel-update"
 mkdir -p "${PROFILE_DIR}/airootfs/etc/spinelos"
+install -Dm644 "${WORKSPACE}/scripts/manifest.env" "${PROFILE_DIR}/airootfs/etc/spinelos/manifest.env"
 ISO_VER="$(bash "${WORKSPACE}/scripts/source-version.sh" "${WORKSPACE}")"
 printf '%s\n' "${ISO_VER}" > "${PROFILE_DIR}/airootfs/etc/spinelos/version"
 mkdir -p "${PROFILE_DIR}/airootfs/usr/share/spinel-shell/ui"
@@ -230,6 +227,8 @@ airootfs_image_type="squashfs"
 airootfs_image_tool_options=('-comp' 'zstd' '-Xcompression-level' '10' '-b' '256K')
 file_permissions["/etc/sudoers.d/gamer"]="0:0:0440"
 file_permissions["/usr/local/bin/start-spinel-desktop"]="0:0:0755"
+file_permissions["/usr/local/bin/spinel-greeter-session"]="0:0:0755"
+file_permissions["/usr/local/bin/spinel-greeter"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-shell"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-webui"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-terminal"]="0:0:0755"

@@ -47,6 +47,7 @@ for name in "${SPINEL_HELPER_BINS[@]}"; do
 done
 mkdir -p "$payload/usr/local/share/spinel-shell/ui" "$payload/etc/spinelos"
 cp -a "$repo/desktop/ui/." "$payload/usr/local/share/spinel-shell/ui/"
+install -Dm644 "$repo/scripts/manifest.env" "$payload/etc/spinelos/manifest.env"
 bash "$repo/scripts/source-version.sh" "$repo" > "$payload/etc/spinelos/version"
 if [[ $stage_only == true ]]; then
   trap - EXIT

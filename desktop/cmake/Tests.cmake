@@ -86,6 +86,7 @@ add_executable(spinel-tests
     tests/test_sys.cpp
     tests/test_sandbox_ai.cpp
     src/file_associations.cpp
+    src/greeter_ipc.cpp
     src/ipc_router.cpp
     src/sandbox_manager.cpp
     src/relay_client.cpp

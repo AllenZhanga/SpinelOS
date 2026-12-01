@@ -3,6 +3,7 @@
 import argparse
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -15,11 +16,14 @@ with tempfile.TemporaryDirectory(prefix='spinel-login-policy-') as directory:
     pam = root / 'etc/pam.d'
     pam.mkdir(parents=True)
     originals = {}
-    for name in ('login', 'passwd'):
+    for name in ('login', 'passwd', 'greetd'):
         text = (a.repo / 'archiso/airootfs/etc/pam.d' / name).read_text()
         text = text.split('# BEGIN SpinelOS keyring')[0] + '# custom administrator rule\n'
         (pam / name).write_text(text)
         originals[name] = text
+    greetd_unit = root / 'usr/lib/systemd/system/greetd.service'
+    greetd_unit.parent.mkdir(parents=True)
+    greetd_unit.write_text('[Unit]\nDescription=Greeter daemon\n[Service]\nExecStart=/usr/bin/greetd\n[Install]\nWantedBy=multi-user.target\n')
     key = root / 'home/fixture/.local/share/keyrings/Default_Keyring.keyring'
     key.parent.mkdir(parents=True)
     key.write_bytes(b'encrypted fixture, not a real credential')
@@ -44,13 +48,20 @@ with tempfile.TemporaryDirectory(prefix='spinel-login-policy-') as directory:
         assert (pam / name).read_text().startswith(originals[name])
     assert (pam / 'login').read_text().count('auth       optional     pam_gnome_keyring.so\n') == 1
     assert (pam / 'login').read_text().count('session    optional     pam_gnome_keyring.so auto_start\n') == 1
+    assert (pam / 'greetd').read_text().count('auth       optional     pam_gnome_keyring.so\n') == 1
+    assert (pam / 'greetd').read_text().count('session    optional     pam_gnome_keyring.so auto_start\n') == 1
     assert (pam / 'passwd').read_text().count('password   optional     pam_gnome_keyring.so use_authtok\n') == 1
     apply('--password-login')
     assert not auto.exists() and (backup / 'autologin.conf').read_bytes() == saved_auto
     assert 'ExecStart' not in (getty / 'session-class.conf').read_text()
+    if shutil.which('systemctl'):
+        greetd_want = root / 'etc/systemd/system/multi-user.target.wants/greetd.service'
+        assert greetd_want.is_symlink() or greetd_want.exists(), 'greetd.service was not enabled by --password-login'
     apply('--integrate')
     assert not auto.exists(), 'upgrade silently re-enabled autologin'
     assert key.read_bytes() == b'encrypted fixture, not a real credential'
+    # Respect custom PAM rules on greetd as well as login during --integrate.
+    assert '# custom administrator rule' in (pam / 'greetd').read_text()
     # Respect independently managed rules without duplicate authentication phases.
     (pam / 'login').write_text(originals['login'] + 'auth optional pam_gnome_keyring.so only_if=login\n')
     apply('--integrate')
@@ -99,7 +110,8 @@ with tempfile.TemporaryDirectory(prefix='spinel-login-policy-') as directory:
 
 html = (a.repo / 'desktop/ui/index.html').read_text()
 assert 'id="inst-autologin" checked' not in html
-assert '文本登录' in html
+assert '图形登录' in html
+assert 'greetd' in html
 assert 'AUTOLOGIN="false"' in (a.repo / 'archiso/airootfs/usr/local/bin/spinel-install').read_text()
 assert 'std::string autologin = "false";' in (a.repo / 'desktop/src/installer.cpp').read_text()
 print('PASS PAM preservation/idempotence, backups, login-mode selection, invalid policies and credential preservation')

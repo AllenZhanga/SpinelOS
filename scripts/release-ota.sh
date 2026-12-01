@@ -124,31 +124,20 @@ cp -f "${ROOT_DIR}/archiso/airootfs/usr/share/dbus-1/services/org.spinelos.FileM
 cp -f "${ROOT_DIR}/archiso/airootfs/etc/xdg/mimeapps.list" "${STAGE_ABS}/assets/"
 
 cp -a "${ROOT_DIR}/desktop/ui/." "${STAGE_ABS}/ui/"
+cp -f "${ROOT_DIR}/scripts/manifest.env" "${STAGE_ABS}/etc/spinelos/manifest.env"
 cp -f "${ROOT_DIR}/archiso/airootfs/etc/spinelos/ota.conf" "${STAGE_ABS}/etc/spinelos/"
 cp -f "${PUB_KEY}" "${STAGE_ABS}/etc/spinelos/ota-pubkey.pem"
 printf '%s\n' "${VERSION}" > "${STAGE_ABS}/etc/spinelos/bundle-version"
 
-mkdir -p "${STAGE_ABS}/full/labwc" "${STAGE_ABS}/full/portals" "${STAGE_ABS}/full/SpinelDark" "${STAGE_ABS}/full/SpinelLight" \
-  "${STAGE_ABS}/full/plymouth-theme" "${STAGE_ABS}/full/grub-theme"
-cp -a "${ROOT_DIR}/archiso/airootfs/etc/xdg/labwc/." "${STAGE_ABS}/full/labwc/"
-cp -a "${ROOT_DIR}/archiso/airootfs/etc/xdg/xdg-desktop-portal/." "${STAGE_ABS}/full/portals/"
-cp -a "${ROOT_DIR}/archiso/airootfs/usr/share/themes/SpinelDark/." "${STAGE_ABS}/full/SpinelDark/"
-cp -a "${ROOT_DIR}/archiso/airootfs/usr/share/themes/SpinelLight/." "${STAGE_ABS}/full/SpinelLight/"
-cp -a "${ROOT_DIR}/archiso/airootfs/usr/share/plymouth/themes/spinelos/." "${STAGE_ABS}/full/plymouth-theme/"
-cp -a "${ROOT_DIR}/archiso/airootfs/usr/share/grub/themes/spinelos/." "${STAGE_ABS}/full/grub-theme/"
-cp -f "${ROOT_DIR}/archiso/airootfs/etc/plymouth/plymouthd.conf" "${STAGE_ABS}/full/"
-cp -f "${ROOT_DIR}/archiso/airootfs/etc/security/faillock.conf" "${STAGE_ABS}/full/"
-cp -f "${ROOT_DIR}/archiso/airootfs/usr/share/pixmaps/spinelos.png" "${STAGE_ABS}/full/"
-cp -f "${ROOT_DIR}/archiso/airootfs/usr/share/icons/hicolor/scalable/apps/spinelos.svg" "${STAGE_ABS}/full/"
-cp -f "${ROOT_DIR}/archiso/airootfs/etc/systemd/zram-generator.conf" "${STAGE_ABS}/full/"
-cp -f "${ROOT_DIR}/archiso/airootfs/etc/udev/rules.d/90-spinel-backlight.rules" "${STAGE_ABS}/full/"
-cp -f "${ROOT_DIR}/archiso/airootfs/etc/polkit-1/rules.d/49-spinelos-udisks.rules" "${STAGE_ABS}/full/"
-cp -f "${ROOT_DIR}/archiso/airootfs/etc/fonts/conf.d/75-spinel-fonts.conf" "${STAGE_ABS}/full/"
-cp -f "${ROOT_DIR}/archiso/airootfs/etc/containers/registries.conf.d/10-spinel-mirrors.conf" "${STAGE_ABS}/full/"
-cp -f "${ROOT_DIR}/archiso/airootfs/usr/local/bin/start-spinel-desktop" "${STAGE_ABS}/full/"
-cp -f "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-install" "${STAGE_ABS}/full/"
-cp -f "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-screenshot" "${STAGE_ABS}/full/"
-cp -f "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-lock" "${STAGE_ABS}/full/"
+for dir_spec in "${SPINEL_FULL_DIR_SPECS[@]}"; do
+  IFS='|' read -r src_rel stage_sub _ <<< "${dir_spec}"
+  mkdir -p "${STAGE_ABS}/full/${stage_sub}"
+  cp -a "${ROOT_DIR}/${src_rel}/." "${STAGE_ABS}/full/${stage_sub}/"
+done
+for file_spec in "${SPINEL_FULL_FILE_SPECS[@]}"; do
+  IFS='|' read -r src_rel stage_rel _ _ <<< "${file_spec}"
+  cp -f "${ROOT_DIR}/${src_rel}" "${STAGE_ABS}/full/${stage_rel}"
+done
 find "${STAGE_ABS}" -name '.DS_Store' -delete
 
 STRIP_TARGETS=("${SPINEL_NATIVE_BINS[@]/#/${STAGE_REL}/bin/}" "${SPINEL_IME_NATIVE_BINS[@]/#/${STAGE_REL}/usr/local/bin/}")

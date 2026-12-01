@@ -816,6 +816,7 @@ int main(int argc, char **argv) {
     g_active_app_state = &state;
     set_spawn_early_exit_handler(on_spawn_early_exit);
     GtkApplication *app = gtk_application_new("org.spinelos.webui", G_APPLICATION_HANDLES_COMMAND_LINE);
+    state.app = app;
     g_signal_connect(app, "command-line", G_CALLBACK(on_webui_command_line), &state);
     g_signal_connect(app, "activate", G_CALLBACK(on_webui_activate), &state);
     int status = g_application_run(G_APPLICATION(app), argc, argv);
@@ -823,9 +824,6 @@ int main(int argc, char **argv) {
     set_spawn_early_exit_handler(nullptr);
     g_active_app_state = nullptr;
     stop_audio_tests(&state);
-    if (state.install_thread.joinable()) {
-        state.install_thread.join();
-    }
     shutdown_store_tasks(&state);
     wait_all_async_tasks(2000);
     g_object_unref(app);

@@ -1,27 +1,20 @@
 #include "installer.hpp"
 #include "common.hpp"
+#include "process_task.hpp"
+#include "widget_task.hpp"
 
-#include <sys/wait.h>
-#include <unistd.h>
-
-#include <array>
+#include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <filesystem>
 #include <memory>
 #include <sstream>
+#include <string>
 #include <vector>
 
 namespace fs = std::filesystem;
 
 namespace {
-
-struct IdleMessage {
-    AppState *state;
-    std::string line;
-    int exit_code = 0;
-    bool is_done = false;
-};
 
 struct InstallConfig {
     std::string mode = "disk";
@@ -37,21 +30,21 @@ struct InstallConfig {
     std::string password;
 };
 
-gboolean on_installer_idle(gpointer data) {
-    std::unique_ptr<IdleMessage> msg(static_cast<IdleMessage *>(data));
-    if (msg->state->shutting_down.load() || !msg->state->installer_view) {
-        return G_SOURCE_REMOVE;
-    }
+struct InstallerEnvSnapshot {
+    bool is_live = false;
+    bool is_uefi = false;
+    std::string boot_disk;
+    std::string lsblk_json = "null";
+};
 
-    if (msg->is_done) {
-        msg->state->install_running.store(false);
-        std::ostringstream js;
-        js << "window.__spinelInstallerDone && window.__spinelInstallerDone(" << msg->exit_code << ");";
-        eval_js(msg->state->installer_view, js.str());
-        return G_SOURCE_REMOVE;
+void emit_installer_line(AppState *state, const std::string &raw_line) {
+    if (!state || state->shutting_down.load() || !state->installer_view) return;
+    std::string line = raw_line;
+    while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
+        line.pop_back();
     }
+    if (line.empty()) return;
 
-    const std::string &line = msg->line;
     constexpr const char *kProgressPrefix = "@@PROGRESS:";
     if (line.rfind(kProgressPrefix, 0) == 0) {
         std::string rest = line.substr(std::strlen(kProgressPrefix));
@@ -62,20 +55,28 @@ gboolean on_installer_idle(gpointer data) {
             std::ostringstream js;
             js << "window.__spinelInstallerProgress && window.__spinelInstallerProgress("
                << pct << ",\"" << json_escape(label) << "\");";
-            eval_js(msg->state->installer_view, js.str());
-            return G_SOURCE_REMOVE;
+            eval_js(state->installer_view, js.str());
+            return;
         }
     }
 
     std::ostringstream js;
     js << "window.__spinelInstallerLog && window.__spinelInstallerLog(\"" << json_escape(line) << "\");";
-    eval_js(msg->state->installer_view, js.str());
-    return G_SOURCE_REMOVE;
+    eval_js(state->installer_view, js.str());
 }
 
-void emit_installer_error(AppState *state, const std::string &err) {
-    g_idle_add(on_installer_idle, new IdleMessage{state, "[ERROR] " + err, 0, false});
-    g_idle_add(on_installer_idle, new IdleMessage{state, "", 1, true});
+void emit_installer_done(AppState *state, int exit_code) {
+    if (!state) return;
+    state->install_running.store(false);
+    if (state->shutting_down.load() || !state->installer_view) return;
+    std::ostringstream js;
+    js << "window.__spinelInstallerDone && window.__spinelInstallerDone(" << exit_code << ");";
+    eval_js(state->installer_view, js.str());
+}
+
+void fail_installer_start(AppState *state, const std::string &err) {
+    emit_installer_line(state, "[ERROR] " + err);
+    emit_installer_done(state, 1);
 }
 
 bool is_valid_disk(const std::string &s) {
@@ -145,167 +146,166 @@ InstallConfig parse_install_payload(const std::string &payload) {
 
 void push_installer_env(AppState *state) {
     if (!state || !state->installer_view) return;
-    bool is_live = is_live_iso_env();
-    bool is_uefi = fs::exists("/sys/firmware/efi/efivars");
-    std::string boot_disk = run_cmd_capture(
-        "src=$(findmnt -n -o SOURCE /run/archiso/bootmnt 2>/dev/null || true); "
-        "[ -n \"$src\" ] && lsblk -no PKNAME \"$src\" 2>/dev/null | head -n1 || true"
-    );
-    std::string lsblk_json = run_cmd_capture(
-        "lsblk -J -b -o NAME,PATH,SIZE,MODEL,TRAN,RM,TYPE,FSTYPE,PARTTYPENAME,MOUNTPOINT 2>/dev/null"
-    );
-    if (lsblk_json.empty() || lsblk_json.front() != '{') {
-        lsblk_json = "null";
-    }
+    spinel::ui::widget_task<InstallerEnvSnapshot>(
+        GTK_WIDGET(state->installer_view),
+        [](GCancellable *cancel, GError **) -> InstallerEnvSnapshot * {
+            auto *snap = new InstallerEnvSnapshot();
+            snap->is_live = is_live_iso_env();
+            snap->is_uefi = fs::exists("/sys/firmware/efi/efivars");
 
-    std::ostringstream js;
-    js << "window.__spinelInstallerEnv && window.__spinelInstallerEnv({"
-       << "\"is_live\":" << (is_live ? "true" : "false") << ","
-       << "\"uefi\":" << (is_uefi ? "true" : "false") << ","
-       << "\"boot_disk\":\"" << json_escape(boot_disk) << "\","
-       << "\"installing\":" << (state->install_running.load() ? "true" : "false") << ","
-       << "\"lsblk\":" << lsblk_json
-       << "});";
-    eval_js(state->installer_view, js.str());
+            spinel::process::Options findmnt_opts;
+            findmnt_opts.argv = {"findmnt", "-n", "-o", "SOURCE", "/run/archiso/bootmnt"};
+            findmnt_opts.timeout_ms = 3000;
+            findmnt_opts.cancel = cancel;
+            auto findmnt_res = spinel::process::run(findmnt_opts);
+            std::string boot_src = findmnt_res.ok() ? trim_copy(findmnt_res.out) : "";
+            if (!boot_src.empty() && !g_cancellable_is_cancelled(cancel)) {
+                spinel::process::Options pk_opts;
+                pk_opts.argv = {"lsblk", "-no", "PKNAME", boot_src};
+                pk_opts.timeout_ms = 3000;
+                pk_opts.cancel = cancel;
+                auto pk_res = spinel::process::run(pk_opts);
+                if (pk_res.ok()) {
+                    auto lines = split_lines(pk_res.out);
+                    if (!lines.empty()) snap->boot_disk = trim_copy(lines[0]);
+                }
+            }
+
+            if (!g_cancellable_is_cancelled(cancel)) {
+                spinel::process::Options lsblk_opts;
+                lsblk_opts.argv = {
+                    "lsblk", "-J", "-b", "-o",
+                    "NAME,PATH,SIZE,MODEL,TRAN,RM,TYPE,FSTYPE,PARTTYPENAME,MOUNTPOINT"
+                };
+                lsblk_opts.timeout_ms = 5000;
+                lsblk_opts.output_limit = 1024 * 1024;
+                lsblk_opts.cancel = cancel;
+                auto lsblk_res = spinel::process::run(lsblk_opts);
+                std::string json_out = lsblk_res.ok() ? trim_copy(lsblk_res.out) : "";
+                if (!json_out.empty() && json_out.front() == '{') {
+                    snap->lsblk_json = std::move(json_out);
+                }
+            }
+            return snap;
+        },
+        [state](GtkWidget *view, InstallerEnvSnapshot *snap, const GError *) {
+            if (!snap || state->shutting_down.load() || GTK_WIDGET(state->installer_view) != view) return;
+            std::ostringstream js;
+            js << "window.__spinelInstallerEnv && window.__spinelInstallerEnv({"
+               << "\"is_live\":" << (snap->is_live ? "true" : "false") << ","
+               << "\"uefi\":" << (snap->is_uefi ? "true" : "false") << ","
+               << "\"boot_disk\":\"" << json_escape(snap->boot_disk) << "\","
+               << "\"installing\":" << (state->install_running.load() ? "true" : "false") << ","
+               << "\"lsblk\":" << snap->lsblk_json
+               << "});";
+            eval_js(state->installer_view, js.str());
+        });
 }
 
 void start_disk_install(AppState *state, const std::string &payload) {
+    if (!state) return;
     if (state->install_running.exchange(true)) {
-        g_idle_add(on_installer_idle, new IdleMessage{state, "[WARN] 安装任务正在进行中，请勿重复启动。", 0, false});
+        emit_installer_line(state, "[WARN] 安装任务正在进行中，请勿重复启动。");
         return;
-    }
-
-    if (state->install_thread.joinable()) {
-        state->install_thread.join();
     }
 
     InstallConfig cfg = parse_install_payload(payload);
     if (cfg.mode == "disk") {
         if (!is_valid_disk(cfg.disk)) {
-            emit_installer_error(state, "无效的目标磁盘路径: " + cfg.disk);
+            fail_installer_start(state, "无效的目标磁盘路径: " + cfg.disk);
             return;
         }
     } else {
         if (!is_valid_disk(cfg.root_part)) {
-            emit_installer_error(state, "无效的目标根分区路径: " + cfg.root_part);
+            fail_installer_start(state, "无效的目标根分区路径: " + cfg.root_part);
             return;
         }
         if (fs::exists("/sys/firmware/efi/efivars") && !is_valid_disk(cfg.efi_part)) {
-            emit_installer_error(state, "UEFI 多分区安装需要选择有效的 FAT32 EFI 分区。");
+            fail_installer_start(state, "UEFI 多分区安装需要选择有效的 FAT32 EFI 分区。");
             return;
         }
     }
 
     if (!is_valid_username(cfg.username)) {
-        emit_installer_error(state, "用户名只能包含小写字母、数字、下划线或连字符。");
+        fail_installer_start(state, "用户名只能包含小写字母、数字、下划线或连字符。");
         return;
     }
     if (!is_valid_hostname(cfg.hostname)) {
-        emit_installer_error(state, "主机名格式无效（仅支持字母、数字和连字符）。");
+        fail_installer_start(state, "主机名格式无效（仅支持字母、数字和连字符）。");
         return;
     }
     if (!is_valid_timezone(cfg.timezone)) {
-        emit_installer_error(state, "时区格式无效: " + cfg.timezone);
+        fail_installer_start(state, "时区格式无效: " + cfg.timezone);
         return;
     }
     if (cfg.password.size() < 4) {
-        emit_installer_error(state, "密码长度至少需要 4 位。");
+        fail_installer_start(state, "密码长度至少需要 4 位。");
         return;
     }
 
-    int stdin_pipe[2]{-1, -1};
-    int stdout_pipe[2]{-1, -1};
-    if (pipe(stdin_pipe) != 0 || pipe(stdout_pipe) != 0) {
-        if (stdin_pipe[0] >= 0) { close(stdin_pipe[0]); close(stdin_pipe[1]); }
-        if (stdout_pipe[0] >= 0) { close(stdout_pipe[0]); close(stdout_pipe[1]); }
-        emit_installer_error(state, "无法创建安装进程管道。");
-        return;
-    }
-
-    pid_t pid = fork();
-    if (pid < 0) {
-        close(stdin_pipe[0]); close(stdin_pipe[1]);
-        close(stdout_pipe[0]); close(stdout_pipe[1]);
-        emit_installer_error(state, "fork() 创建安装进程失败。");
-        return;
-    }
-
-    if (pid == 0) {
-        dup2(stdin_pipe[0], STDIN_FILENO);
-        dup2(stdout_pipe[1], STDOUT_FILENO);
-        dup2(stdout_pipe[1], STDERR_FILENO);
-        close(stdin_pipe[0]);
-        close(stdin_pipe[1]);
-        close(stdout_pipe[0]);
-        close(stdout_pipe[1]);
-
-        std::vector<std::string> args = {
-            "sudo", "-n", "/usr/local/bin/spinel-install",
-            "--mode", cfg.mode,
-            "--fs", cfg.fs,
-            "--username", cfg.username,
-            "--hostname", cfg.hostname,
-            "--timezone", cfg.timezone,
-            "--autologin", cfg.autologin,
-            "--os-prober", cfg.os_prober
-        };
-        if (cfg.mode == "disk") {
-            args.push_back("--disk");
-            args.push_back(cfg.disk);
-        } else {
-            args.push_back("--root-part");
-            args.push_back(cfg.root_part);
-            if (!cfg.efi_part.empty()) {
-                args.push_back("--efi-part");
-                args.push_back(cfg.efi_part);
-            }
+    spinel::process::Options options;
+    options.argv = {
+        "sudo", "-n", "/usr/local/bin/spinel-install",
+        "--mode", cfg.mode,
+        "--fs", cfg.fs,
+        "--username", cfg.username,
+        "--hostname", cfg.hostname,
+        "--timezone", cfg.timezone,
+        "--autologin", cfg.autologin,
+        "--os-prober", cfg.os_prober
+    };
+    if (cfg.mode == "disk") {
+        options.argv.push_back("--disk");
+        options.argv.push_back(cfg.disk);
+    } else {
+        options.argv.push_back("--root-part");
+        options.argv.push_back(cfg.root_part);
+        if (!cfg.efi_part.empty()) {
+            options.argv.push_back("--efi-part");
+            options.argv.push_back(cfg.efi_part);
         }
-
-        std::vector<char *> argv;
-        argv.reserve(args.size() + 1);
-        for (auto &a : args) argv.push_back(const_cast<char *>(a.c_str()));
-        argv.push_back(nullptr);
-
-        execvp("sudo", argv.data());
-        _exit(127);
     }
+    options.input = cfg.password + "\n";
+    std::fill(cfg.password.begin(), cfg.password.end(), '\0');
+    cfg.password.clear();
 
-    close(stdin_pipe[0]);
-    close(stdout_pipe[1]);
-    state->install_pid.store(pid);
+    options.timeout_ms = 0;
+    options.own_process_group = true;
+    options.keep_output_tail = true;
+    options.output_limit = 256 * 1024;
+    options.application = state->app ? G_APPLICATION(state->app) : nullptr;
 
-    std::string pass_line = cfg.password + "\n";
-    size_t written = 0;
-    while (written < pass_line.size()) {
-        ssize_t n = write(stdin_pipe[1], pass_line.data() + written, pass_line.size() - written);
-        if (n <= 0) break;
-        written += static_cast<size_t>(n);
-    }
-    close(stdin_pipe[1]);
-
-    int read_fd = stdout_pipe[0];
-    state->install_thread = std::thread([state, pid, read_fd]() {
-        FILE *fp = fdopen(read_fd, "r");
-        if (fp) {
-            std::array<char, 1024> buf{};
-            while (fgets(buf.data(), static_cast<int>(buf.size()), fp) != nullptr) {
-                std::string line(buf.data());
-                while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
-                    line.pop_back();
-                }
-                if (!line.empty()) {
-                    g_idle_add(on_installer_idle, new IdleMessage{state, std::move(line), 0, false});
-                }
+    auto line_buffer = std::make_shared<std::string>();
+    GError *spawn_error = nullptr;
+    bool started = spinel::process::start(
+        options,
+        [state, line_buffer](bool, const std::string &chunk) {
+            line_buffer->append(chunk);
+            size_t pos = 0;
+            while ((pos = line_buffer->find('\n')) != std::string::npos) {
+                std::string line = line_buffer->substr(0, pos);
+                line_buffer->erase(0, pos + 1);
+                emit_installer_line(state, line);
             }
-            fclose(fp);
-        } else {
-            close(read_fd);
-        }
+        },
+        [state, line_buffer](spinel::process::Result result) {
+            if (!line_buffer->empty()) {
+                emit_installer_line(state, *line_buffer);
+                line_buffer->clear();
+            }
+            if (!result.ok() && result.outcome == spinel::process::Outcome::SpawnFailed && !result.message.empty()) {
+                emit_installer_line(state, "[ERROR] " + result.message);
+            }
+            int code = result.ok() ? 0 : (result.exit_code > 0 ? result.exit_code : 1);
+            emit_installer_done(state, code);
+        },
+        &spawn_error);
+    std::fill(options.input.begin(), options.input.end(), '\0');
+    options.input.clear();
 
-        int status = 0;
-        waitpid(pid, &status, 0);
-        state->install_pid.store(-1);
-        int code = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
-        g_idle_add(on_installer_idle, new IdleMessage{state, "", code, true});
-    });
+    if (!started) {
+        std::string err = (spawn_error && spawn_error->message) ? spawn_error->message : "无法启动安装进程。";
+        g_clear_error(&spawn_error);
+        fail_installer_start(state, err);
+    }
 }

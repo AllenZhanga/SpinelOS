@@ -68,9 +68,19 @@ require_token() {
 
 for bin in "${SPINEL_NATIVE_BINS[@]}"; do
   require_token "${ROOT_DIR}/desktop/CMakeLists.txt" "add_executable(${bin}"
-  require_token "${ROOT_DIR}/docker/build-inside-container.sh" "${bin}"
   require_token "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-install" "${bin}"
   require_token "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-update" "${bin}"
+done
+
+for file in \
+  docker/build-inside-container.sh \
+  archiso/airootfs/usr/local/bin/spinel-install \
+  archiso/airootfs/usr/local/bin/spinel-update \
+  scripts/dev-deploy.sh \
+  scripts/release-ota.sh \
+  scripts/stage-ime.sh \
+  scripts/upgrade-local.sh; do
+  require_token "${ROOT_DIR}/${file}" "manifest.env"
 done
 
 for bin in "${SPINEL_IME_NATIVE_BINS[@]}"; do
@@ -82,13 +92,43 @@ done
 for file in scripts/dev-deploy.sh archiso/airootfs/usr/local/bin/spinel-update; do
   require_token "${ROOT_DIR}/${file}" "spinel-ime-install"
 done
-for pkg in "${SPINEL_REQUIRED_IME_PKGS[@]}" podman distrobox gnome-keyring libsecret; do
-  require_token "${ROOT_DIR}/archiso/packages.custom.x86_64" "${pkg}"
-  require_token "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-update" "${pkg}"
-  require_token "${ROOT_DIR}/scripts/dev-deploy.sh" "${pkg}"
+for helper in "${SPINEL_HELPER_BINS[@]}" "${SPINEL_SESSION_SCRIPTS[@]}"; do
+  [[ -f "${ROOT_DIR}/archiso/airootfs/usr/local/bin/${helper}" ]] || {
+    echo "MISSING helper/script archiso/airootfs/usr/local/bin/${helper}" >&2
+    consistency_errors=1
+  }
 done
-for file in archiso/packages.custom.x86_64 scripts/dev-deploy.sh archiso/airootfs/usr/local/bin/spinel-update; do
-  require_token "${ROOT_DIR}/${file}" "umu-launcher"
+for df in "${SPINEL_DESKTOP_FILES[@]}"; do
+  [[ -f "${ROOT_DIR}/archiso/airootfs/usr/share/applications/${df}" ]] || {
+    echo "MISSING desktop file ${df}" >&2
+    consistency_errors=1
+  }
+done
+for svg in "${SPINEL_ICON_SVGS[@]}"; do
+  [[ -f "${ROOT_DIR}/archiso/airootfs/usr/share/icons/hicolor/scalable/apps/${svg}" ]] || {
+    echo "MISSING icon svg ${svg}" >&2
+    consistency_errors=1
+  }
+done
+for dir_spec in "${SPINEL_FULL_DIR_SPECS[@]}"; do
+  IFS='|' read -r src_rel _ _ <<< "${dir_spec}"
+  [[ -d "${ROOT_DIR}/${src_rel}" ]] || {
+    echo "MISSING full dir ${src_rel}" >&2
+    consistency_errors=1
+  }
+done
+for file_spec in "${SPINEL_FULL_FILE_SPECS[@]}"; do
+  IFS='|' read -r src_rel _ _ _ <<< "${file_spec}"
+  [[ -f "${ROOT_DIR}/${src_rel}" ]] || {
+    echo "MISSING full file ${src_rel}" >&2
+    consistency_errors=1
+  }
+done
+for pkg in "${SPINEL_REQUIRED_IME_PKGS[@]}" "${SPINEL_APP_RUNTIME_PKGS[@]}" "${SPINEL_FULL_SYSTEM_PKGS[@]}" podman distrobox; do
+  if ! grep -Eq "^[[:space:]]*${pkg}([[:space:]]|$)" "${ROOT_DIR}/archiso/packages.custom.x86_64"; then
+    echo "MISSING package '${pkg}' in archiso/packages.custom.x86_64" >&2
+    consistency_errors=1
+  fi
 done
 
 if [[ "${consistency_errors}" -ne 0 ]]; then

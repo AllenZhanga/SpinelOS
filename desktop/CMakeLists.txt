@@ -170,6 +170,7 @@ set(SPINEL_SYS_SOURCES
     src/sys/audio_power.cpp
     src/sys/devices.cpp
     src/sys/doctor_logs.cpp
+    src/sys/doctor_report.cpp
     src/sys/clipboard_notifications.cpp
     src/sys/locale_time.cpp
     src/sys/snapshots_sandbox.cpp
@@ -246,6 +247,28 @@ target_link_libraries(spinel-shell PRIVATE
 )
 
 target_compile_options(spinel-shell PRIVATE
+    $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -O2>
+)
+
+add_executable(spinel-greeter
+    src/spinel_greeter.cpp
+    src/greeter_ipc.cpp
+    src/ai/json_util.cpp
+)
+
+target_include_directories(spinel-greeter PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+
+target_link_libraries(spinel-greeter PRIVATE
+    spinel-common
+    spinel-process-task
+    PkgConfig::GTK4
+    PkgConfig::GIO_UNIX
+    PkgConfig::LAYER_SHELL
+)
+
+target_compile_options(spinel-greeter PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -O2>
 )
 
@@ -344,6 +367,9 @@ if(SPINEL_BUILD_FILES)
 add_executable(spinel-files
     src/spinel_files.cpp
     src/file_associations.cpp
+    src/files_app_registry.cpp
+    src/files_open_with.cpp
+    src/files_quick_look.cpp
     src/files_theme.cpp
     src/files_transfer_window.cpp
     src/files_properties_window.cpp
@@ -498,7 +524,7 @@ foreach(target spinel-shell spinel-webui spinel-files spinel-terminal spinel-scr
     endif()
 endforeach()
 
-foreach(target spinel-shell spinel-webui spinel-terminal spinel-files spinel-screenshot-editor spinel-sandbox spinel-agent-ctl spinel-os-mcp)
+foreach(target spinel-shell spinel-greeter spinel-webui spinel-terminal spinel-files spinel-screenshot-editor spinel-sandbox spinel-agent-ctl spinel-os-mcp)
     if(TARGET ${target})
         install(TARGETS ${target} DESTINATION bin)
     endif()

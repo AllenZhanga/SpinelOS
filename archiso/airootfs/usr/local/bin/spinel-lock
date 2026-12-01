@@ -35,6 +35,8 @@ fi
 if [[ "${THEME_ID}" == "tahoe-light" ]]; then
   exec swaylock -f \
     --indicator-idle-visible \
+    --indicator-caps-lock \
+    --ignore-empty-password \
     --show-failed-attempts \
     "${IMG_ARGS[@]}" \
     --color e8f0fe \
@@ -54,6 +56,8 @@ if [[ "${THEME_ID}" == "tahoe-light" ]]; then
 else
   exec swaylock -f \
     --indicator-idle-visible \
+    --indicator-caps-lock \
+    --ignore-empty-password \
     --show-failed-attempts \
     "${IMG_ARGS[@]}" \
     --color 070b14 \

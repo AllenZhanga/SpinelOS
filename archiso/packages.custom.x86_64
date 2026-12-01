@@ -52,6 +52,7 @@ polkit-gnome
 gnome-keyring
 libsecret
 plymouth
+greetd
 vte4
 mako
 libnotify
@@ -67,6 +68,9 @@ ntfs-3g
 exfatprogs
 snapper
 reflector
+zstd
+curl
+openssl
 
 # Steam-independent Windows application launcher (Proton is installed on demand)
 umu-launcher
