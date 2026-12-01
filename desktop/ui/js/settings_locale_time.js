@@ -68,6 +68,10 @@
 
   UI.hooks.localeTabChanged = (visible) => {
     localeTabVisible = Boolean(visible);
+    if (localeTabVisible && !baseEpochMs) {
+      baseEpochMs = Date.now();
+      basePerfMs = performance.now();
+    }
     syncClockTimer();
   };
 

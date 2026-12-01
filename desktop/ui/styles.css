@@ -1117,6 +1117,15 @@ body.low-fx .lg-orb {
   gap: 8px;
   font-size: 11px;
   color: var(--muted);
+  white-space: nowrap;
+}
+.settings-sidebar-foot > span:first-child {
+  flex-shrink: 0;
+}
+.settings-sidebar-foot > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .settings-main {
@@ -3310,8 +3319,9 @@ button.status-chip.chip-interactive.active {
 }
 
 /* Locale & Time tab */
-.locale-clock-hero {
+.set-card.locale-clock-hero {
   display: flex;
+  flex-direction: row;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -3348,4 +3358,26 @@ button.status-chip.chip-interactive.active {
 .locale-select-row select {
   flex: 1;
   min-width: 0;
+}
+.locale-select-row .sp-select {
+  flex: 1;
+  min-width: 180px;
+}
+.locale-select-row .sp-select-btn {
+  width: 100%;
+}
+#locale-datetime-input {
+  height: 30px;
+  padding: 4px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.btn.icon-btn.is-busy {
+  opacity: 0.65;
+  pointer-events: none;
 }

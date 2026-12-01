@@ -1296,28 +1296,60 @@ bool route_audio_to_bluetooth_sink(const std::string &mac) {
     return true;
 }
 
+namespace {
+
+bool has_bluetooth_adapter() {
+    std::error_code ec;
+    if (!fs::exists("/sys/class/bluetooth", ec)) return false;
+    fs::directory_iterator it("/sys/class/bluetooth", ec);
+    return !ec && it != fs::directory_iterator();
+}
+
+bool is_bluetooth_service_active() {
+    std::string out;
+    int rc = 1;
+    return run_argv_capture({"systemctl", "is-active", "--quiet", "bluetooth"}, out, rc) && rc == 0;
+}
+
+}  // namespace
+
 void push_bt_state(AppState *state, bool do_scan) {
     if (!state || state->bt_busy.exchange(true)) return;
 
     if (!launch_async_task("", [state, do_scan]() {
+        if (!has_bluetooth_adapter()) {
+            state->bt_busy.store(false);
+            sys_internal::post_js_to_main(
+                state,
+                "window.__spinelBtState && window.__spinelBtState({\"available\":false,\"reason\":\"no_adapter\",\"powered\":false,\"devices\":[]});");
+            return;
+        }
+        if (!is_bluetooth_service_active()) {
+            state->bt_busy.store(false);
+            sys_internal::post_js_to_main(
+                state,
+                "window.__spinelBtState && window.__spinelBtState({\"available\":false,\"reason\":\"service_inactive\",\"powered\":false,\"devices\":[]});");
+            return;
+        }
+
         if (do_scan) {
             std::string scan_out;
             int scan_rc = 0;
-            run_argv_capture({"bluetoothctl", "--timeout", "6", "scan", "on"}, scan_out, scan_rc);
+            run_argv_capture({"timeout", "8", "bluetoothctl", "--timeout", "6", "scan", "on"}, scan_out, scan_rc);
         }
 
         std::string show_out;
         int show_rc = 0;
-        run_argv_capture({"bluetoothctl", "show"}, show_out, show_rc);
+        run_argv_capture({"timeout", "3", "bluetoothctl", "show"}, show_out, show_rc);
         bool powered = (show_out.find("Powered: yes") != std::string::npos);
 
         std::string devs_out;
         int devs_rc = 0;
-        run_argv_capture({"bluetoothctl", "devices"}, devs_out, devs_rc);
+        run_argv_capture({"timeout", "3", "bluetoothctl", "devices"}, devs_out, devs_rc);
 
         std::ostringstream js;
-        js << "window.__spinelBtState && window.__spinelBtState({\"powered\":"
-           << (powered ? "true" : "false") << ",\"devices\":[";
+        js << "window.__spinelBtState && window.__spinelBtState({\"available\":true,\"reason\":\"\","
+           << "\"powered\":" << (powered ? "true" : "false") << ",\"devices\":[";
 
         bool first = true;
         for (const auto &line : split_lines(devs_out)) {
@@ -1328,7 +1360,7 @@ void push_bt_state(AppState *state, bool do_scan) {
 
             std::string info_out;
             int info_rc = 0;
-            run_argv_capture({"bluetoothctl", "info", mac}, info_out, info_rc);
+            run_argv_capture({"timeout", "3", "bluetoothctl", "info", mac}, info_out, info_rc);
             bool paired = (info_out.find("Paired: yes") != std::string::npos);
             bool connected = (info_out.find("Connected: yes") != std::string::npos);
             std::string icon;
@@ -1360,9 +1392,11 @@ void push_bt_state(AppState *state, bool do_scan) {
 void set_bt_power(AppState *state, bool on) {
     if (!state || state->bt_busy.exchange(true)) return;
     if (!launch_async_task("", [state, on]() {
-        std::string out;
-        int rc = 0;
-        run_argv_capture({"bluetoothctl", "power", on ? "on" : "off"}, out, rc);
+        if (has_bluetooth_adapter() && is_bluetooth_service_active()) {
+            std::string out;
+            int rc = 0;
+            run_argv_capture({"timeout", "4", "bluetoothctl", "power", on ? "on" : "off"}, out, rc);
+        }
         state->bt_busy.store(false);
         push_bt_state(state, false);
     })) {
@@ -1373,20 +1407,28 @@ void set_bt_power(AppState *state, bool on) {
 void bt_device_action(AppState *state, const std::string &action, const std::string &mac) {
     if (!state || !is_valid_mac(mac) || state->bt_busy.exchange(true)) return;
     if (!launch_async_task("", [state, action, mac]() {
+        if (!has_bluetooth_adapter() || !is_bluetooth_service_active()) {
+            state->bt_busy.store(false);
+            sys_internal::post_js_to_main(
+                state,
+                "window.__spinelBtAction && window.__spinelBtAction(false,\"当前未检测到可用蓝牙控制器或蓝牙服务未运行。\");");
+            push_bt_state(state, false);
+            return;
+        }
         std::string out;
         int rc = 0;
         bool switched_audio = false;
         if (action == "connect") {
-            run_argv_capture({"bluetoothctl", "trust", mac}, out, rc);
-            run_argv_capture({"bluetoothctl", "pair", mac}, out, rc);
-            run_argv_capture({"bluetoothctl", "connect", mac}, out, rc);
+            run_argv_capture({"timeout", "4", "bluetoothctl", "trust", mac}, out, rc);
+            run_argv_capture({"timeout", "8", "bluetoothctl", "pair", mac}, out, rc);
+            run_argv_capture({"timeout", "8", "bluetoothctl", "connect", mac}, out, rc);
             if (rc == 0) {
                 switched_audio = route_audio_to_bluetooth_sink(mac);
             }
         } else if (action == "disconnect") {
-            run_argv_capture({"bluetoothctl", "disconnect", mac}, out, rc);
+            run_argv_capture({"timeout", "4", "bluetoothctl", "disconnect", mac}, out, rc);
         } else if (action == "remove") {
-            run_argv_capture({"bluetoothctl", "remove", mac}, out, rc);
+            run_argv_capture({"timeout", "4", "bluetoothctl", "remove", mac}, out, rc);
         }
         state->bt_busy.store(false);
 

@@ -224,24 +224,51 @@
 
   /* ---------------- Bluetooth ---------------- */
   window.__spinelBtState = (data) => {
-    state.btPowered = Boolean(data.powered);
+    const available = data.available !== false;
+    state.btPowered = available && Boolean(data.powered);
     const badge = document.getElementById("bt-power-badge");
     const powerBtn = document.getElementById("btn-bt-power");
     const scanBtn = document.getElementById("btn-bt-scan");
+    const listEl = document.getElementById("bt-device-list");
+
+    if (scanBtn) {
+      scanBtn.classList.remove("is-busy");
+      scanBtn.title = "扫描附近蓝牙设备 (6s)";
+    }
+
+    if (!available) {
+      if (badge) {
+        badge.textContent = data.reason === "service_inactive" ? "服务未启动" : "未检测到硬件";
+        badge.classList.remove("ok");
+      }
+      if (powerBtn) {
+        UI.setSwitchState(powerBtn, false);
+        powerBtn.disabled = true;
+        powerBtn.title = data.reason === "service_inactive" ? "蓝牙服务未运行" : "未检测到蓝牙硬件";
+      }
+      if (scanBtn) scanBtn.disabled = true;
+      if (listEl) {
+        const msg = data.reason === "service_inactive"
+          ? "系统蓝牙服务 (bluetooth.service) 未运行，可在「后台与启动项」中开启。"
+          : "当前设备未检测到蓝牙适配器（若为台式机，插入 USB 蓝牙接收器后会自动识别）。";
+        listEl.innerHTML = `<div class="disk-empty">${msg}</div>`;
+      }
+      return;
+    }
+
     if (badge) {
       badge.textContent = state.btPowered ? "已开启" : "已关闭";
       badge.classList.toggle("ok", state.btPowered);
     }
     if (powerBtn) {
+      powerBtn.disabled = false;
       UI.setSwitchState(powerBtn, state.btPowered);
       powerBtn.title = state.btPowered ? "关闭蓝牙" : "开启蓝牙";
     }
     if (scanBtn) {
-      scanBtn.disabled = false;
-      scanBtn.title = "扫描附近蓝牙设备 (6s)";
+      scanBtn.disabled = !state.btPowered;
     }
 
-    const listEl = document.getElementById("bt-device-list");
     if (!listEl) return;
     listEl.innerHTML = "";
     const devs = Array.isArray(data.devices) ? data.devices : [];
