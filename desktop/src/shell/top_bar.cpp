@@ -454,7 +454,7 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
     auto make_bar_sep = +[]() -> GtkWidget * {
         GtkWidget *s = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
         gtk_widget_add_css_class(s, "spinel-bar-sep");
-        gtk_widget_set_size_request(s, 1, 12);
+        gtk_widget_set_size_request(s, 1, 14);
         gtk_widget_set_valign(s, GTK_ALIGN_CENTER);
         return s;
     };
@@ -486,7 +486,7 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
     std::string init_name;
     sync_top_bar_app_menus(ns, nullptr, init_name);
 
-    GtkWidget *right = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    GtkWidget *right = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_set_halign(right, GTK_ALIGN_END);
     gtk_widget_set_valign(right, GTK_ALIGN_CENTER);
 
@@ -678,7 +678,7 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
 
     GtkWidget *clip_btn = gtk_menu_button_new();
     gtk_menu_button_set_has_frame(GTK_MENU_BUTTON(clip_btn), FALSE);
-    gtk_widget_add_css_class(clip_btn, "spinel-bar-menubtn");
+    gtk_widget_add_css_class(clip_btn, "spinel-bar-icon-menubtn");
     gtk_widget_set_tooltip_text(clip_btn, "剪贴板历史（最多 10 条）");
     GtkWidget *clip_da = gtk_drawing_area_new();
     gtk_widget_set_size_request(clip_da, 17, 17);
@@ -886,7 +886,7 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
     gtk_widget_add_css_class(notif_clock_btn, "spinel-bar-clock-btn");
     gtk_widget_set_tooltip_text(notif_clock_btn, "通知历史、勿扰模式与日期时间");
 
-    GtkWidget *nc_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget *nc_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
     gtk_widget_set_valign(nc_row, GTK_ALIGN_CENTER);
     GtkWidget *notif_da = gtk_drawing_area_new();
     gtk_widget_set_size_request(notif_da, 16, 16);
@@ -950,19 +950,35 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
 
     GtkWidget *ai_pill = sb ? nullptr : build_agent_island_widget(ns);
 
+    GtkWidget *pills_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_widget_set_valign(pills_box, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(pills_box), ns->bar_sandbox_btn);
+    gtk_box_append(GTK_BOX(pills_box), mem_btn);
+    gtk_box_append(GTK_BOX(pills_box), ime_btn);
+
+    GtkWidget *tools_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    gtk_widget_set_valign(tools_box, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(tools_box), clip_btn);
+    gtk_box_append(GTK_BOX(tools_box), search_btn);
+
+    GtkWidget *ctrl_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    gtk_widget_add_css_class(ctrl_box, "spinel-bar-group");
+    gtk_widget_set_valign(ctrl_box, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(ctrl_box), ns->bar_vol_btn);
+    gtk_box_append(GTK_BOX(ctrl_box), ns->bar_net_btn);
+    gtk_box_append(GTK_BOX(ctrl_box), ns->bar_cc_btn);
+    gtk_box_append(GTK_BOX(ctrl_box), ns->bar_bat_box);
+
+    GtkWidget *sep_pills = make_bar_sep();
+    GtkWidget *sep1 = make_bar_sep();
+
     gtk_box_append(GTK_BOX(right), ns->bar_tray_box);
     gtk_box_append(GTK_BOX(right), ns->bar_tray_sep);
-    gtk_box_append(GTK_BOX(right), ns->bar_sandbox_btn);
-    gtk_box_append(GTK_BOX(right), mem_btn);
-    gtk_box_append(GTK_BOX(right), ime_btn);
-    gtk_box_append(GTK_BOX(right), clip_btn);
-    gtk_box_append(GTK_BOX(right), search_btn);
-    GtkWidget *sep1 = make_bar_sep();
+    gtk_box_append(GTK_BOX(right), pills_box);
+    gtk_box_append(GTK_BOX(right), sep_pills);
+    gtk_box_append(GTK_BOX(right), tools_box);
     gtk_box_append(GTK_BOX(right), sep1);
-    gtk_box_append(GTK_BOX(right), ns->bar_vol_btn);
-    gtk_box_append(GTK_BOX(right), ns->bar_net_btn);
-    gtk_box_append(GTK_BOX(right), ns->bar_cc_btn);
-    gtk_box_append(GTK_BOX(right), ns->bar_bat_box);
+    gtk_box_append(GTK_BOX(right), ctrl_box);
     gtk_box_append(GTK_BOX(right), make_bar_sep());
     gtk_box_append(GTK_BOX(right), notif_clock_btn);
 
@@ -974,6 +990,7 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
         gtk_widget_set_visible(mem_btn, FALSE);
         gtk_widget_set_visible(clip_btn, FALSE);
         gtk_widget_set_visible(sep1, FALSE);
+        gtk_widget_set_visible(ctrl_box, FALSE);
         gtk_widget_set_visible(ns->bar_vol_btn, FALSE);
         gtk_widget_set_visible(ns->bar_net_btn, FALSE);
         gtk_widget_set_visible(ns->bar_cc_btn, FALSE);
