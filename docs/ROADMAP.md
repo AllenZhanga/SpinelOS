@@ -2,8 +2,6 @@
 
 > 当前架构审计与迭代验收以 [ARCHITECTURE_AUDIT.md](ARCHITECTURE_AUDIT.md) 为准。以下保留历史规划；历史基线不代表当前默认后端。
 
-> **2026-12-01 AI 方向更新**：先做 Node.js＋TypeScript 的独立调度软件，模型无关、与 SpinelOS 松耦合，GUI／沙箱桌面为一级接入方式。先完成方案审查和用户确认，再开发；入口见 [AGENT_FRAMEWORK_PLAN.md](AGENT_FRAMEWORK_PLAN.md)。
-
 > **定位目标**：将 Spinel OS 从“轻量级 Wayland 桌面发行版（Alpha）”演进为可长期作为日常主力的 **Office（办公） + AI（Coding & AI Agent OS） + Game（游戏）三合一桌面操作系统**。
 
 ---
@@ -46,14 +44,16 @@
 
 ---
 
-## 第三步：独立 Agent 调度软件与技术审查
+## 第三步：AI（Agent-Native OS 底座）原生能力（详案见 [AI_OS_PLAN.md](AI_OS_PLAN.md)）
 
-先推进路线 A：主助理组织专业 Agent 完成工作，目标接入 Codex 与 Google Antigravity。支持经核实的 GUI 或正式协议通道，不把后台接口作为唯一入口；优先用 SpinelOS 现有沙箱桌面减少对主桌面的干扰，通用核心通过平台适配使用它。
+> **策略定位**：不自研独立 Coding Agent，专注做全生态商业/自研 Agent（Codex、Antigravity、Claude、DeepSeekHarness 等）的最佳操作系统宿主，按 **Atoms First（Stage 1 → 2 → 3）** 顺序推进。
 
-已确认 Node.js＋TypeScript。技术设计采用独立服务、SQLite 数据库 Worker、HTTP／SSE 和明确的模型／执行器契约，首版无长期个人记忆。当前阶段只审查 [技术设计](AGENT_TECHNICAL_DESIGN.md)、[执行协议](AGENT_EXECUTION_PROTOCOL.md)、[接入核实](AGENT_INTEGRATIONS.md) 与 [审查记录](AGENT_DESIGN_REVIEW.md)，用户确认后才进入编码。
-
-后续按 M1 独立核心、M2 沙箱 GUI／Codex、M3 双 Agent、M4 任务台和 UI 扩展推进，门槛见 [产品计划](AGENT_FRAMEWORK_PLAN.md)。Google 个人账户的自动调度适用条件未确认；不能用 GUI、ACP 或其他产品替换来假定门槛已通过。
-
-[动态界面计划](DYNAMIC_UI_PLAN.md) 保留为后续公共能力；首版不要求扩建办公工具、任意应用自动化或多沙箱并发。现有沙箱先按单桌面输入串行验证。对照普通软件、软件加等价系统配置与 SpinelOS 开箱整合，核对输入隔离、恢复和维护成本，之后再决定 OS 集成范围。
-
-保持 Shell 轻量、自研输入法、当前按钮布局与 Ctrl+V；OTA 继续暂缓。历史 OS 原语方案见 [AI_OS_PLAN.md](AI_OS_PLAN.md)，已有命令见 [AI_OS_GUIDE.md](AI_OS_GUIDE.md)，不将其视作新调度器已实现。
+1. **已有基础设施底座**
+   - 应用中心已集成 `podman` / `docker`、`git`、`python`、`nodejs`、VS Code、`ollama`、`vllm`、`llama.cpp`，系统设置已接入 Btrfs Snapper 快照、平行沙箱（`spinel-sandbox` + PiP 画中画）与 Cloud Relay 跨端串流。
+2. **Stage 1：基础原子能力 + CLI + 单元测试**
+   - 构建 `agent_perms`（Tier 0–3 分级权限与审计）、`agent_bus`（Unix Socket 控制总线与异步审批原语）、`agent_tracker`（三源会话注册表 + PID/窗口绑定）、`task_inbox`（原生待办派单状态机）、OS 无头原子封装（桌面上下文/截图/Doctor/快照/沙箱）与 `spinel-agent-ctl` CLI，全部纳入 `spinel-tests`。
+3. **Stage 2：协议出口层 (`spinel-os-mcp`)**
+   - 提供轻量独立 `spinel-os-mcp`（`stdio`）网关，把 Stage 1 原子能力按权限暴露给所有支持 MCP 的外部 Agent 接入与联调。
+4. **Stage 3：桌面业务展示与协同闭环**
+   - 在 `spinel-shell` 顶栏构建原生 **Agent 灵动岛**（会话聚合、一键跳窗/进沙箱 PiP、Tier 3 交互审批卡片），并在「系统设置 → 权限与安全」与「系统监视器 → 系统日志」接入分级权限配置、MCP 接入生成与审计日志查看，联动 Cloud Relay 跨端协同。
+   - 完整技术方案、数据结构与验收标准见 [docs/AI_OS_PLAN.md](docs/AI_OS_PLAN.md)。
