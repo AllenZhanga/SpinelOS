@@ -170,4 +170,75 @@ shutil.copyfile(Path(os.environ['FIXTURE_SERVER'])/args[-1].rsplit('/',1)[1],arg
     assert fields[0] == 'apply-staged' and fields[1] == 'full' and fields[3] == '0.1.999-handoff', fields
     assert fields[4] == 'spinel-test', fields
 
+    # Verify same-origin token isolation and TLS fingerprint pinning in spinel-update
+    tls_dir = root / 'tls-test'
+    tls_tools = tls_dir / 'bin'
+    tls_tools.mkdir(parents=True)
+    tls_cert = tls_dir / 'relay.pem'
+    tls_key = tls_dir / 'relay.key'
+    run('openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
+        '-nodes', '-subj', '/CN=spinel-relay', '-days', '365',
+        '-keyout', str(tls_key), '-out', str(tls_cert))
+    cert_fp_hex = run('openssl', 'x509', '-in', str(tls_cert), '-outform', 'DER').stdout
+    import hashlib, base64
+    cert_fp = 'sha256-' + hashlib.sha256(cert_fp_hex).hexdigest()
+    spki_der = run('openssl', 'pkey', '-pubin', '-in', '/dev/stdin', '-outform', 'DER',
+                   input=run('openssl', 'x509', '-in', str(tls_cert), '-pubkey', '-noout').stdout).stdout
+    expected_pin = 'sha256//' + base64.b64encode(hashlib.sha256(spki_der).digest()).decode('ascii')
+
+    real_openssl = shutil.which('openssl')
+    (tls_tools / 'openssl').write_text(f'''#!/usr/bin/env python3
+import os, sys
+if len(sys.argv) >= 2 and sys.argv[1] == 's_client':
+    sys.stdout.write(open(os.environ['FAKE_RELAY_CERT']).read())
+    sys.exit(0)
+os.execv({real_openssl!r}, ['openssl', *sys.argv[1:]])
+''')
+    (tls_tools / 'openssl').chmod(0o700)
+    (tls_tools / 'getent').write_text('#!/bin/sh\nprintf "spinel-test:x:1000:1000::%s:/bin/sh\\n" "$HOME"\n')
+    (tls_tools / 'getent').chmod(0o700)
+    curl_log = tls_dir / 'curl-calls.json'
+    (tls_tools / 'curl').write_text(f'''#!/usr/bin/env python3
+import json, shutil, sys
+from pathlib import Path
+args = sys.argv[1:]
+Path({str(curl_log)!r}).write_text(json.dumps(args))
+url = args[-1]
+out = args[args.index('-o') + 1]
+name = url.rsplit('/', 1)[1]
+shutil.copyfile(Path({str(server)!r}) / name, out)
+''')
+    (tls_tools / 'curl').chmod(0o700)
+
+    relay_conf_dir = home / '.config/spinelos'
+    relay_conf_dir.mkdir(parents=True, exist_ok=True)
+    relay_conf = relay_conf_dir / 'relay.conf'
+    tls_env = dict(env, PATH=str(tls_tools) + ':' + os.environ['PATH'], FAKE_RELAY_CERT=str(tls_cert))
+
+    manifest('0.1.245-abcdef0')
+    # Case 1: cross-origin HTTPS URL must NOT receive Relay token or -k
+    relay_conf.write_text(f'server_addr=127.0.0.1\naccount=tester\ndevice_id=dev1\ntoken=tok-secret\nserver_fp={cert_fp}\n')
+    res_cross = subprocess.run(['bash', str(updater), 'check', '--json', '--url', 'https://other-mirror.invalid/ota'],
+                               env=tls_env, capture_output=True, text=True, timeout=10)
+    assert res_cross.returncode == 0, res_cross
+    cross_args = json.loads(curl_log.read_text())
+    assert not any('tok-secret' in x or 'X-Spinel-Token' in x or 'X-Spinel-Device-ID' in x for x in cross_args), cross_args
+    assert '-k' not in cross_args, cross_args
+
+    # Case 2: same-origin Relay URL gets SPKI pin, token, and disables -L redirects
+    curl_log.unlink()
+    res_same = subprocess.run(['bash', str(updater), 'check', '--json'],
+                              env=tls_env, capture_output=True, text=True, timeout=10)
+    assert res_same.returncode == 0, res_same
+    same_args = json.loads(curl_log.read_text())
+    assert '--pinnedpubkey' in same_args and same_args[same_args.index('--pinnedpubkey') + 1] == expected_pin, same_args
+    assert 'X-Spinel-Token: tok-secret' in same_args and '-L' not in same_args, same_args
+
+    # Case 3: mismatched server_fp rejects before curl is ever invoked
+    curl_log.unlink()
+    relay_conf.write_text('server_addr=127.0.0.1:7443\naccount=tester\ndevice_id=dev1\ntoken=tok-secret\nserver_fp=sha256-' + ('0' * 64) + '\n')
+    res_bad_fp = subprocess.run(['bash', str(updater), 'check', '--json'],
+                                env=tls_env, capture_output=True, text=True, timeout=10)
+    assert res_bad_fp.returncode != 0 and not curl_log.exists(), res_bad_fp
+
 print('PASS signed OTA ordering, downgrade refusal, missing/invalid trust rejection and non-mutating release key/provenance guards')

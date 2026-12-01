@@ -121,6 +121,7 @@ fi
 
 RELAY_CONF="${TARGET_HOME}/.config/spinelos/relay.conf"
 RELAY_SERVER=""
+RELAY_SERVER_FP=""
 RELAY_ACCOUNT=""
 RELAY_DEVICE_ID=""
 RELAY_TOKEN=""
@@ -130,6 +131,7 @@ if [[ -n "${TARGET_HOME}" && -f "${RELAY_CONF}" ]]; then
     v="$(printf '%s' "${v}" | tr -d '\r\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
     case "${k}" in
       server_addr) RELAY_SERVER="${v}" ;;
+      server_fp) RELAY_SERVER_FP="${v}" ;;
       account) RELAY_ACCOUNT="${v}" ;;
       device_id) RELAY_DEVICE_ID="${v}" ;;
       token) RELAY_TOKEN="${v}" ;;
@@ -137,31 +139,122 @@ if [[ -n "${TARGET_HOME}" && -f "${RELAY_CONF}" ]]; then
   done < "${RELAY_CONF}"
 fi
 
+extract_origin() {
+  local raw="$1"
+  local scheme rest authority host port
+  case "${raw}" in
+    https://*) scheme="https"; rest="${raw#https://}" ;;
+    http://*)  scheme="http";  rest="${raw#http://}" ;;
+    *) return 0 ;;
+  esac
+  authority="${rest%%/*}"
+  authority="${authority%%\?*}"
+  authority="${authority%%#*}"
+  authority="${authority##*@}"
+  [[ -n "${authority}" ]] || return 0
+  if [[ "${authority}" == \[*\]* ]]; then
+    host="${authority%%]*}]"
+    if [[ "${authority}" == *\]:* ]]; then
+      port="${authority##*\]:}"
+    else
+      port=""
+    fi
+  elif [[ "${authority}" == *:* ]]; then
+    host="${authority%%:*}"
+    port="${authority##*:}"
+  else
+    host="${authority}"
+    port=""
+  fi
+  host="$(printf '%s' "${host}" | tr '[:upper:]' '[:lower:]')"
+  if [[ -z "${port}" ]]; then
+    [[ "${scheme}" == "https" ]] && port="443" || port="80"
+  fi
+  printf '%s://%s:%s' "${scheme}" "${host}" "${port}"
+}
+
 IS_LOGGED_IN=0
 if [[ -n "${RELAY_SERVER}" && -n "${RELAY_DEVICE_ID}" && -n "${RELAY_TOKEN}" ]]; then
   IS_LOGGED_IN=1
 fi
 
-if [[ -z "${OTA_BASE_URL}" && "${IS_LOGGED_IN}" -eq 1 ]]; then
+RELAY_HOST_PORT=""
+RELAY_ORIGIN=""
+if [[ "${IS_LOGGED_IN}" -eq 1 ]]; then
   if [[ "${RELAY_SERVER}" == \[*\] ]]; then
-    RELAY_SERVER="${RELAY_SERVER}:7443"
+    RELAY_HOST_PORT="${RELAY_SERVER}:7443"
   elif [[ "${RELAY_SERVER}" != *:* ]]; then
-    RELAY_SERVER="${RELAY_SERVER}:7443"
+    RELAY_HOST_PORT="${RELAY_SERVER}:7443"
+  else
+    RELAY_HOST_PORT="${RELAY_SERVER}"
   fi
-  OTA_BASE_URL="https://${RELAY_SERVER}/ota"
+  RELAY_ORIGIN="$(extract_origin "https://${RELAY_HOST_PORT}")"
+  if [[ -z "${OTA_BASE_URL}" ]]; then
+    OTA_BASE_URL="https://${RELAY_HOST_PORT}/ota"
+  fi
 fi
 OTA_BASE_URL="${OTA_BASE_URL%/}"
+OTA_ORIGIN="$(extract_origin "${OTA_BASE_URL}")"
+SAME_ORIGIN_RELAY=0
+if [[ "${IS_LOGGED_IN}" -eq 1 && -n "${OTA_ORIGIN}" && "${OTA_ORIGIN}" == "${RELAY_ORIGIN}" ]]; then
+  SAME_ORIGIN_RELAY=1
+fi
+RELAY_PINNED_PUBKEY=""
+
+resolve_relay_tls_pin() {
+  if [[ -n "${RELAY_PINNED_PUBKEY}" ]]; then
+    return 0
+  fi
+  [[ "${SAME_ORIGIN_RELAY}" -eq 1 && "${RELAY_SERVER_FP}" =~ ^sha256-[0-9a-fA-F]{64}$ ]] || return 1
+  local cert_pem="${WORK_DIR}/relay-peer.pem"
+  local sclient_cmd=(openssl s_client -connect "${RELAY_HOST_PORT}")
+  if command -v timeout >/dev/null 2>&1; then
+    sclient_cmd=(timeout 10 "${sclient_cmd[@]}")
+  fi
+  if ! "${sclient_cmd[@]}" </dev/null 2>/dev/null | openssl x509 -outform PEM -out "${cert_pem}" >/dev/null 2>&1; then
+    if [[ "${JSON_OUT}" -ne 1 ]]; then
+      echo "[ERROR] 无法读取 OTA 服务器 TLS 证书以校验指纹（${RELAY_HOST_PORT}）。" >&2
+    fi
+    return 1
+  fi
+  local got_hex want_hex pin_b64
+  got_hex="$(openssl x509 -in "${cert_pem}" -outform DER 2>/dev/null | openssl dgst -sha256 2>/dev/null | awk '{print $NF}' | tr '[:upper:]' '[:lower:]')"
+  want_hex="$(printf '%s' "${RELAY_SERVER_FP#sha256-}" | tr '[:upper:]' '[:lower:]')"
+  if [[ -z "${got_hex}" || "${got_hex}" != "${want_hex}" ]]; then
+    if [[ "${JSON_OUT}" -ne 1 ]]; then
+      echo "[ERROR] OTA 服务器 TLS 证书指纹不匹配，已拒绝连接（期望=${RELAY_SERVER_FP} 实际=sha256-${got_hex:-unknown}）。" >&2
+    fi
+    return 1
+  fi
+  pin_b64="$(openssl x509 -in "${cert_pem}" -pubkey -noout 2>/dev/null | openssl pkey -pubin -outform DER 2>/dev/null | openssl dgst -sha256 -binary 2>/dev/null | openssl base64 2>/dev/null | tr -d '\r\n')"
+  if [[ -z "${pin_b64}" ]]; then
+    if [[ "${JSON_OUT}" -ne 1 ]]; then
+      echo "[ERROR] 无法计算 OTA 服务器公钥固定值（SPKI）。" >&2
+    fi
+    return 1
+  fi
+  RELAY_PINNED_PUBKEY="sha256//${pin_b64}"
+  return 0
+}
 
 curl_fetch() {
   local url="$1"
   local out="$2"
   local show_prog="${3:-0}"
-  local args=(-fL --connect-timeout 12 --max-time 300)
-  if [[ "${OTA_CURL_INSECURE}" == "true" ]]; then
-    args+=(-k)
-  fi
-  if [[ "${IS_LOGGED_IN}" -eq 1 ]]; then
+  local -a args=(-f --connect-timeout 12 --max-time 300)
+  if [[ "${SAME_ORIGIN_RELAY}" -eq 1 ]]; then
+    if [[ "${url}" == https://* ]]; then
+      if [[ "${RELAY_SERVER_FP}" =~ ^sha256-[0-9a-fA-F]{64}$ ]]; then
+        resolve_relay_tls_pin || return 1
+        # Relay generates a self-signed cert without IP SAN; -k skips SAN lookup while --pinnedpubkey enforces exact key pinning.
+        args+=(-k --pinnedpubkey "${RELAY_PINNED_PUBKEY}")
+      elif [[ "${OTA_CURL_INSECURE}" == "true" ]]; then
+        args+=(-k)
+      fi
+    fi
     args+=(-H "X-Spinel-Device-ID: ${RELAY_DEVICE_ID}" -H "X-Spinel-Token: ${RELAY_TOKEN}")
+  else
+    args+=(-L)
   fi
   if [[ "${show_prog}" == "1" ]]; then
     args+=(--progress-bar)

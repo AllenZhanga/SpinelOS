@@ -482,3 +482,79 @@ func TestRelayJoinRejectsCrossAccountAndFullTunnel(t *testing.T) {
 		t.Fatalf("relay delivery broken after rejected joins: err=%v ft=%d pl=%q", err, ft, string(pl))
 	}
 }
+
+func TestPasswordLegacyMigrationAndRateLimits(t *testing.T) {
+	dir := t.TempDir()
+	srv, err := NewRelayServer(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dial := func() (net.Conn, *bufio.Reader, *bufio.Writer) {
+		a, b := net.Pipe()
+		go srv.handleConn(a)
+		return b, bufio.NewReader(b), bufio.NewWriter(b)
+	}
+
+	// Seed a legacy 4096-round SHA-256 account directly
+	salt := "00112233445566778899aabbccddeeff"
+	srv.mu.Lock()
+	srv.accounts["legacy"] = &Account{
+		Name:         "legacy",
+		SaltHex:      salt,
+		PasswordHash: legacyHashPassword("secret123", salt),
+		CreatedAt:    1700000000,
+	}
+	srv.pairCodes["000000"] = &PairCode{Code: "000000", Account: "legacy", ExpiresAt: 100}
+	srv.mu.Unlock()
+
+	// Legacy login succeeds and transparently upgrades password hash to PBKDF2-SHA256
+	c1, br1, bw1 := dial()
+	defer c1.Close()
+	sendCtrl(t, bw1, ControlMsg{
+		Type: "login", ReqID: "l1", Account: "legacy", Password: "secret123", DeviceID: "legacy-dev",
+	})
+	lr := readResp(t, br1)
+	if lr["ok"] != true {
+		t.Fatalf("legacy password login failed: %+v", lr)
+	}
+	srv.mu.RLock()
+	upgradedHash := srv.accounts["legacy"].PasswordHash
+	srv.mu.RUnlock()
+	if !strings.HasPrefix(upgradedHash, pbkdf2Prefix) {
+		t.Fatalf("expected upgraded PBKDF2 hash, got %q", upgradedHash)
+	}
+
+	// pair_create prunes expired codes and issues a fresh 6-digit code
+	sendCtrl(t, bw1, ControlMsg{Type: "pair_create", ReqID: "pc1"})
+	pcr := readResp(t, br1)
+	if pcr["ok"] != true {
+		t.Fatalf("pair_create failed: %+v", pcr)
+	}
+	srv.mu.RLock()
+	_, expiredStillPresent := srv.pairCodes["000000"]
+	srv.mu.RUnlock()
+	if expiredStillPresent {
+		t.Fatalf("expired pair code was not pruned")
+	}
+
+	// Locking registration blocks new registrations while existing accounts + pair_claim work
+	srv.allowRegister = false
+	sendCtrl(t, bw1, ControlMsg{
+		Type: "register", ReqID: "r-lock", Account: "newuser", Password: "password123", DeviceID: "d-new",
+	})
+	rr := readResp(t, br1)
+	if rr["ok"] != false {
+		t.Fatalf("expected register rejection when allowRegister=false, got %+v", rr)
+	}
+
+	// Exceeding 6 pair_claim attempts triggers per-IP rate limit
+	for i := 0; i < 6; i++ {
+		sendCtrl(t, bw1, ControlMsg{Type: "pair_claim", ReqID: "guess", PairCode: "999999", DeviceID: "d-new"})
+		_ = readResp(t, br1)
+	}
+	sendCtrl(t, bw1, ControlMsg{Type: "pair_claim", ReqID: "guess7", PairCode: "999999", DeviceID: "d-new"})
+	rlResp := readResp(t, br1)
+	if rlResp["ok"] != false || !strings.Contains(rlResp["error"].(string), "频繁") {
+		t.Fatalf("expected rate-limit error on 7th pair_claim, got %+v", rlResp)
+	}
+}

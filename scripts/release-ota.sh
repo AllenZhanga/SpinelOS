@@ -237,10 +237,40 @@ chmod +x "${OTA_LOCAL_DIR}/bootstrap.sh"
 echo "==> Bundle ready: ${BUNDLE_PATH} ($(awk -v b="${BUNDLE_SIZE}" 'BEGIN{printf "%.2f MB", b/1048576}'))"
 
 if [[ "${DO_UPLOAD}" -eq 1 ]]; then
-  echo "==> [4/4] Uploading OTA release to ${OTA_HOST}:${OTA_REMOTE_DIR} ..."
-  ssh "${OTA_HOST}" "sudo mkdir -p '${OTA_REMOTE_DIR}' && sudo chmod 755 '${OTA_REMOTE_DIR}'"
-  rsync -avz --delete --rsync-path="sudo rsync" "${OTA_LOCAL_DIR}/" "${OTA_HOST}:${OTA_REMOTE_DIR}/"
-  echo "==> Published OTA release ${VERSION} cleanly!"
+  echo "==> [4/4] Uploading OTA release atomically to ${OTA_HOST}:${OTA_REMOTE_DIR} ..."
+  REMOTE_STAGE="${OTA_REMOTE_DIR}/.staging-${VERSION}"
+  ssh "${OTA_HOST}" "sudo mkdir -p '${OTA_REMOTE_DIR}' '${REMOTE_STAGE}' && sudo chmod 755 '${OTA_REMOTE_DIR}'"
+  rsync -avz --rsync-path="sudo rsync" "${BUNDLE_PATH}" "${OTA_HOST}:${OTA_REMOTE_DIR}/${BUNDLE_NAME}"
+  rsync -avz --rsync-path="sudo rsync" \
+    "${OTA_LOCAL_DIR}/latest.json" \
+    "${OTA_LOCAL_DIR}/latest.json.sig" \
+    "${OTA_LOCAL_DIR}/bootstrap.sh" \
+    "${OTA_HOST}:${REMOTE_STAGE}/"
+  ssh "${OTA_HOST}" "sudo bash -s -- '${OTA_REMOTE_DIR}' '${REMOTE_STAGE}' '${BUNDLE_NAME}' '${BUNDLE_SHA}'" <<'SWITCH_EOF'
+set -euo pipefail
+OTA_DIR="$1"
+STAGE_DIR="$2"
+BUNDLE_NAME="$3"
+EXPECTED_SHA="$4"
+
+GOT_SHA="$(sha256sum "${OTA_DIR}/${BUNDLE_NAME}" | awk '{print $1}')"
+if [[ "${GOT_SHA}" != "${EXPECTED_SHA}" ]]; then
+  echo "[ERROR] Uploaded bundle SHA256 mismatch! expected=${EXPECTED_SHA} got=${GOT_SHA}" >&2
+  rm -rf "${STAGE_DIR}" "${OTA_DIR}/${BUNDLE_NAME}"
+  exit 1
+fi
+
+mv -f "${STAGE_DIR}/latest.json.sig" "${OTA_DIR}/latest.json.sig"
+mv -f "${STAGE_DIR}/bootstrap.sh" "${OTA_DIR}/bootstrap.sh"
+mv -f "${STAGE_DIR}/latest.json" "${OTA_DIR}/latest.json"
+chmod 644 "${OTA_DIR}/${BUNDLE_NAME}" "${OTA_DIR}/latest.json.sig" "${OTA_DIR}/latest.json"
+chmod 755 "${OTA_DIR}/bootstrap.sh"
+rm -rf "${STAGE_DIR}"
+
+# Retain current and previous bundles so active downloads never 404 during release switches.
+ls -1t "${OTA_DIR}"/spinelos-ota-*.tar.zst 2>/dev/null | tail -n +3 | xargs -r rm -f
+SWITCH_EOF
+  echo "==> Published OTA release ${VERSION} atomically!"
 else
   echo "==> [4/4] Skipped upload (--no-upload). Files are in ${OTA_LOCAL_DIR}/"
 fi

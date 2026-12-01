@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -25,6 +26,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -116,18 +118,103 @@ type RelayPair struct {
 	b       *ClientConn
 }
 
+type rateLimiter struct {
+	mu      sync.Mutex
+	buckets map[string][]time.Time
+}
+
+func (rl *rateLimiter) pruneLocked(key string, cutoff time.Time) []time.Time {
+	prev := rl.buckets[key]
+	kept := prev[:0]
+	for _, ts := range prev {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) == 0 {
+		delete(rl.buckets, key)
+		return nil
+	}
+	rl.buckets[key] = kept
+	return kept
+}
+
+func (rl *rateLimiter) allow(key string, limit int, window time.Duration) bool {
+	if limit <= 0 {
+		return true
+	}
+	now := time.Now()
+	cutoff := now.Add(-window)
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	if rl.buckets == nil {
+		rl.buckets = make(map[string][]time.Time)
+	}
+	if len(rl.buckets) > 4096 {
+		for k, times := range rl.buckets {
+			if len(times) == 0 || times[len(times)-1].Before(cutoff) {
+				delete(rl.buckets, k)
+			}
+		}
+	}
+	kept := rl.pruneLocked(key, cutoff)
+	if len(kept) >= limit {
+		return false
+	}
+	rl.buckets[key] = append(kept, now)
+	return true
+}
+
+func (rl *rateLimiter) exceeded(key string, limit int, window time.Duration) bool {
+	if limit <= 0 {
+		return false
+	}
+	cutoff := time.Now().Add(-window)
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	if rl.buckets == nil {
+		return false
+	}
+	return len(rl.pruneLocked(key, cutoff)) >= limit
+}
+
+func (rl *rateLimiter) record(key string, window time.Duration) {
+	now := time.Now()
+	cutoff := now.Add(-window)
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	if rl.buckets == nil {
+		rl.buckets = make(map[string][]time.Time)
+	}
+	kept := rl.pruneLocked(key, cutoff)
+	rl.buckets[key] = append(kept, now)
+}
+
+func remoteIPString(addr net.Addr) string {
+	if addr == nil {
+		return "unknown"
+	}
+	raw := addr.String()
+	if host, _, err := net.SplitHostPort(raw); err == nil && host != "" {
+		return host
+	}
+	return raw
+}
+
 type RelayServer struct {
-	mu           sync.RWMutex
-	dataDir      string
-	otaDir       string
-	otaPublic    bool
-	httpHandler  http.Handler
-	accounts     map[string]*Account
-	devices      map[string]*DeviceRecord
-	pairCodes    map[string]*PairCode
-	online       map[string]*ClientConn
-	tunnels      map[string]*RelayPair
-	punchWaiters map[string]*ClientConn
+	mu            sync.RWMutex
+	dataDir       string
+	otaDir        string
+	otaPublic     bool
+	allowRegister bool
+	httpHandler   http.Handler
+	accounts      map[string]*Account
+	devices       map[string]*DeviceRecord
+	pairCodes     map[string]*PairCode
+	online        map[string]*ClientConn
+	tunnels       map[string]*RelayPair
+	punchWaiters  map[string]*ClientConn
+	limiter       rateLimiter
 }
 
 func NewRelayServer(dataDir string) (*RelayServer, error) {
@@ -135,13 +222,14 @@ func NewRelayServer(dataDir string) (*RelayServer, error) {
 		return nil, err
 	}
 	s := &RelayServer{
-		dataDir:      dataDir,
-		accounts:     make(map[string]*Account),
-		devices:      make(map[string]*DeviceRecord),
-		pairCodes:    make(map[string]*PairCode),
-		online:       make(map[string]*ClientConn),
-		tunnels:      make(map[string]*RelayPair),
-		punchWaiters: make(map[string]*ClientConn),
+		dataDir:       dataDir,
+		allowRegister: true,
+		accounts:      make(map[string]*Account),
+		devices:       make(map[string]*DeviceRecord),
+		pairCodes:     make(map[string]*PairCode),
+		online:        make(map[string]*ClientConn),
+		tunnels:       make(map[string]*RelayPair),
+		punchWaiters:  make(map[string]*ClientConn),
 	}
 	_ = s.loadState()
 	return s, nil
@@ -167,10 +255,18 @@ func (s *RelayServer) authorizeOTARequest(r *http.Request) bool {
 		if err == nil {
 			parts := strings.SplitN(string(raw), ":", 2)
 			if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
-				s.mu.RLock()
+				s.mu.Lock()
 				acc := s.accounts[parts[0]]
-				ok := acc != nil && subtle.ConstantTimeCompare([]byte(acc.PasswordHash), []byte(hashPassword(parts[1], acc.SaltHex))) == 1
-				s.mu.RUnlock()
+				ok := false
+				if acc != nil {
+					var upgrade bool
+					ok, upgrade = verifyPassword(parts[1], acc.SaltHex, acc.PasswordHash)
+					if ok && upgrade {
+						acc.PasswordHash = hashPassword(parts[1], acc.SaltHex)
+						_ = s.saveStateLocked()
+					}
+				}
+				s.mu.Unlock()
 				if ok {
 					return true
 				}
@@ -210,7 +306,16 @@ func (s *RelayServer) SetOTADir(dir string, publicAccess bool) error {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		clientIP := r.RemoteAddr
+		if host, _, err := net.SplitHostPort(clientIP); err == nil && host != "" {
+			clientIP = host
+		}
+		if s.limiter.exceeded("ota_fail:"+clientIP, 20, 5*time.Minute) {
+			http.Error(w, "too many authentication failures", http.StatusTooManyRequests)
+			return
+		}
 		if !s.authorizeOTARequest(r) {
+			s.limiter.record("ota_fail:"+clientIP, 5*time.Minute)
 			w.Header().Set("WWW-Authenticate", `Basic realm="SpinelOS OTA"`)
 			http.Error(w, "authentication required", http.StatusUnauthorized)
 			return
@@ -280,7 +385,12 @@ func (s *RelayServer) saveStateLocked() error {
 	return os.Rename(tmp, s.statePath())
 }
 
-func hashPassword(password, saltHex string) string {
+const (
+	pbkdf2Prefix = "pbkdf2-sha256$"
+	pbkdf2Iter   = 210000
+)
+
+func legacyHashPassword(password, saltHex string) string {
 	h := sha256.New()
 	h.Write([]byte("spinel-relay-v1:"))
 	h.Write([]byte(saltHex))
@@ -293,6 +403,50 @@ func hashPassword(password, saltHex string) string {
 		sum = h.Sum(nil)
 	}
 	return hex.EncodeToString(sum)
+}
+
+func hashPassword(password, saltHex string) string {
+	dk, err := pbkdf2.Key(sha256.New, password, []byte(saltHex), pbkdf2Iter, 32)
+	if err != nil {
+		return legacyHashPassword(password, saltHex)
+	}
+	return fmt.Sprintf("%s%d$%s", pbkdf2Prefix, pbkdf2Iter, hex.EncodeToString(dk))
+}
+
+func verifyPassword(password, saltHex, stored string) (ok bool, needsUpgrade bool) {
+	if strings.HasPrefix(stored, pbkdf2Prefix) {
+		rest := strings.TrimPrefix(stored, pbkdf2Prefix)
+		parts := strings.SplitN(rest, "$", 2)
+		if len(parts) != 2 {
+			return false, false
+		}
+		iter, err := strconv.Atoi(parts[0])
+		if err != nil || iter < 10000 || iter > 2000000 {
+			return false, false
+		}
+		dk, err := pbkdf2.Key(sha256.New, password, []byte(saltHex), iter, 32)
+		if err != nil {
+			return false, false
+		}
+		got := hex.EncodeToString(dk)
+		if subtle.ConstantTimeCompare([]byte(got), []byte(parts[1])) == 1 {
+			return true, iter < pbkdf2Iter
+		}
+		return false, false
+	}
+	want := legacyHashPassword(password, saltHex)
+	if subtle.ConstantTimeCompare([]byte(want), []byte(stored)) == 1 {
+		return true, true
+	}
+	return false, false
+}
+
+func (s *RelayServer) pruneExpiredPairCodesLocked(now int64) {
+	for code, pc := range s.pairCodes {
+		if pc == nil || now > pc.ExpiresAt {
+			delete(s.pairCodes, code)
+		}
+	}
 }
 
 func randomHex(nBytes int) string {
@@ -601,8 +755,17 @@ func (s *RelayServer) bindDeviceLocked(cc *ClientConn, account string, msg *Cont
 }
 
 func (s *RelayServer) handleControl(cc *ClientConn, msg *ControlMsg) {
+	clientIP := remoteIPString(cc.conn.RemoteAddr())
 	switch msg.Type {
 	case "register":
+		if !s.allowRegister {
+			s.sendResp(cc, msg.ReqID, false, "服务端已关闭新账号注册，请通过已有设备生成 6 位配对码加入", nil)
+			return
+		}
+		if !s.limiter.allow("reg:"+clientIP, 5, 10*time.Minute) {
+			s.sendResp(cc, msg.ReqID, false, "注册请求过于频繁，请稍后再试", nil)
+			return
+		}
 		if msg.Account == "" || len(msg.Password) < 6 || msg.DeviceID == "" {
 			s.sendResp(cc, msg.ReqID, false, "账号、密码(至少6位)与设备ID不能为空", nil)
 			return
@@ -630,10 +793,15 @@ func (s *RelayServer) handleControl(cc *ClientConn, msg *ControlMsg) {
 			s.sendResp(cc, msg.ReqID, false, "账号与设备 ID 不能为空", nil)
 			return
 		}
+		if s.limiter.exceeded("auth_fail:"+clientIP, 15, 5*time.Minute) {
+			s.sendResp(cc, msg.ReqID, false, "登录失败次数过多，请 5 分钟后再试", nil)
+			return
+		}
 		s.mu.Lock()
 		acc := s.accounts[msg.Account]
 		if acc == nil {
 			s.mu.Unlock()
+			s.limiter.record("auth_fail:"+clientIP, 5*time.Minute)
 			s.sendResp(cc, msg.ReqID, false, "账号不存在，请先注册", nil)
 			return
 		}
@@ -643,11 +811,15 @@ func (s *RelayServer) handleControl(cc *ClientConn, msg *ControlMsg) {
 				authOK = subtle.ConstantTimeCompare([]byte(existing.Token), []byte(msg.Token)) == 1
 			}
 		} else if msg.Password != "" {
-			want := hashPassword(msg.Password, acc.SaltHex)
-			authOK = subtle.ConstantTimeCompare([]byte(want), []byte(acc.PasswordHash)) == 1
+			var upgrade bool
+			authOK, upgrade = verifyPassword(msg.Password, acc.SaltHex, acc.PasswordHash)
+			if authOK && upgrade {
+				acc.PasswordHash = hashPassword(msg.Password, acc.SaltHex)
+			}
 		}
 		if !authOK {
 			s.mu.Unlock()
+			s.limiter.record("auth_fail:"+clientIP, 5*time.Minute)
 			s.sendResp(cc, msg.ReqID, false, "账号或密码/凭证无效", nil)
 			return
 		}
@@ -666,7 +838,20 @@ func (s *RelayServer) handleControl(cc *ClientConn, msg *ControlMsg) {
 			s.sendResp(cc, msg.ReqID, false, "请先登录 Spinel ID", nil)
 			return
 		}
+		now := time.Now().Unix()
 		s.mu.Lock()
+		s.pruneExpiredPairCodesLocked(now)
+		activeForAcc := 0
+		for _, pc := range s.pairCodes {
+			if pc != nil && pc.Account == cc.account {
+				activeForAcc++
+			}
+		}
+		if activeForAcc >= 5 {
+			s.mu.Unlock()
+			s.sendResp(cc, msg.ReqID, false, "当前账号未过期的配对码过多，请稍后再生成", nil)
+			return
+		}
 		code := randomDigits(6)
 		exp := time.Now().Add(5 * time.Minute).Unix()
 		s.pairCodes[code] = &PairCode{Code: code, Account: cc.account, ExpiresAt: exp}
@@ -674,13 +859,19 @@ func (s *RelayServer) handleControl(cc *ClientConn, msg *ControlMsg) {
 		s.sendResp(cc, msg.ReqID, true, "", map[string]any{"pair_code": code, "expires_at": exp})
 
 	case "pair_claim":
+		if !s.limiter.allow("pair:"+clientIP, 6, 5*time.Minute) {
+			s.sendResp(cc, msg.ReqID, false, "配对尝试过于频繁，请 5 分钟后再试", nil)
+			return
+		}
 		if msg.PairCode == "" || msg.DeviceID == "" {
 			s.sendResp(cc, msg.ReqID, false, "配对码和设备 ID 不能为空", nil)
 			return
 		}
+		now := time.Now().Unix()
 		s.mu.Lock()
+		s.pruneExpiredPairCodesLocked(now)
 		pc := s.pairCodes[msg.PairCode]
-		if pc == nil || time.Now().Unix() > pc.ExpiresAt {
+		if pc == nil || now > pc.ExpiresAt {
 			delete(s.pairCodes, msg.PairCode)
 			s.mu.Unlock()
 			s.sendResp(cc, msg.ReqID, false, "配对码无效或已过期", nil)
@@ -956,12 +1147,14 @@ func main() {
 	dataDir := flag.String("data", "/var/lib/spinel-relay", "Data and TLS certificate directory")
 	otaDir := flag.String("ota", "", "Static OTA bundle directory served at /ota/ (defaults to <data>/ota)")
 	otaPublic := flag.Bool("ota-public", false, "Allow unauthenticated /ota downloads (default false: logged-in device/account required)")
+	allowRegister := flag.Bool("allow-register", true, "Allow new Spinel ID account registrations (set false after initial setup to lock registration)")
 	flag.Parse()
 
 	srv, err := NewRelayServer(*dataDir)
 	if err != nil {
 		log.Fatalf("init relay server: %v", err)
 	}
+	srv.allowRegister = *allowRegister
 	resolvedOTA := *otaDir
 	if resolvedOTA == "" {
 		resolvedOTA = filepath.Join(*dataDir, "ota")
