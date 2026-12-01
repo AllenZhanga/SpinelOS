@@ -754,7 +754,7 @@ void push_cc_media_state(AppState *state) {
 void push_wifi_state(AppState *state, bool rescan) {
     if (!state || state->wifi_busy.exchange(true)) return;
 
-    std::thread([state, rescan]() {
+    launch_async_task("", [state, rescan]() {
         std::string dev_out;
         int dev_rc = 0;
         run_argv_capture({"nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev", "status"}, dev_out, dev_rc);
@@ -872,7 +872,7 @@ void push_wifi_state(AppState *state, bool rescan) {
 
         state->wifi_busy.store(false);
         sys_internal::post_js_to_main(state, js.str());
-    }).detach();
+    });
 }
 
 void connect_wifi(AppState *state, const std::string &payload) {
@@ -895,7 +895,7 @@ void connect_wifi(AppState *state, const std::string &payload) {
         return;
     }
 
-    std::thread([state, ssid, password]() {
+    launch_async_task("", [state, ssid, password]() {
         std::vector<std::string> args = {"nmcli", "dev", "wifi", "connect", ssid};
         if (!password.empty()) {
             args.push_back("password");
@@ -912,12 +912,12 @@ void connect_wifi(AppState *state, const std::string &payload) {
            << json_escape(out.empty() ? (rc == 0 ? "已连接" : "连接失败") : out) << "\");";
         sys_internal::post_js_to_main(state, js.str());
         push_wifi_state(state, false);
-    }).detach();
+    });
 }
 
 void disconnect_iface(AppState *state, const std::string &iface) {
     if (!state || !is_valid_iface(iface) || state->wifi_busy.exchange(true)) return;
-    std::thread([state, iface]() {
+    launch_async_task("", [state, iface]() {
         std::string out;
         int rc = 0;
         run_argv_capture({"nmcli", "dev", "disconnect", iface}, out, rc);
@@ -928,7 +928,7 @@ void disconnect_iface(AppState *state, const std::string &iface) {
            << (rc == 0 ? "true" : "false") << ",\"" << json_escape(out) << "\");";
         sys_internal::post_js_to_main(state, js.str());
         push_wifi_state(state, false);
-    }).detach();
+    });
 }
 
 bool is_valid_ipv4_addr(const std::string &ip) {
@@ -1034,7 +1034,7 @@ void apply_iface_ip_config(AppState *state, const std::string &payload) {
         }
     }
 
-    std::thread([state, device, con_name, manual, ip, prefix, gateway, normalized_dns]() {
+    launch_async_task("", [state, device, con_name, manual, ip, prefix, gateway, normalized_dns]() {
         std::string target_con = con_name;
         if (target_con.empty() || target_con == "--") {
             std::string out;
@@ -1101,7 +1101,7 @@ void apply_iface_ip_config(AppState *state, const std::string &payload) {
                 std::string(ok ? "true" : "false") + ",\"" + json_escape(msg) + "\");");
         push_wifi_state(state, false);
         push_proxy_config(state);
-    }).detach();
+    });
 }
 
 bool route_audio_to_bluetooth_sink(const std::string &mac) {

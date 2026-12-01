@@ -675,7 +675,7 @@ bool is_valid_audio_node_name(const std::string &node) {
 
 void push_devices_state(AppState *state) {
     if (!state || state->shutting_down.load()) return;
-    std::thread([state]() {
+    launch_async_task("", [state]() {
         auto disks = collect_block_devices(false);
         auto usb = collect_usb_devices();
         auto inputs = collect_input_devices();
@@ -742,7 +742,7 @@ void push_devices_state(AppState *state) {
         }
         js << "]});";
         post_js_to_main(state, js.str(), false);
-    }).detach();
+    });
 }
 
 void mount_block_device(AppState *state, const std::string &dev_path, bool read_only) {
@@ -752,7 +752,7 @@ void mount_block_device(AppState *state, const std::string &dev_path, bool read_
         return;
     }
     append_app_log(std::string("[Devices] 请求") + (read_only ? "只读挂载: " : "挂载: ") + dev_path);
-    std::thread([state, dev_path, read_only]() {
+    launch_async_task("", [state, dev_path, read_only]() {
         std::string out;
         int rc = 1;
         auto run_udisks_mount = [&](bool ro, std::string &m_out, int &m_rc) {
@@ -819,7 +819,7 @@ void mount_block_device(AppState *state, const std::string &dev_path, bool read_
             }
         }
         push_devices_state(state);
-    }).detach();
+    });
 }
 
 void unmount_block_device(AppState *state, const std::string &dev_path) {
@@ -829,7 +829,7 @@ void unmount_block_device(AppState *state, const std::string &dev_path) {
         return;
     }
     append_app_log("[Devices] 请求卸载分区: " + dev_path);
-    std::thread([state, dev_path]() {
+    launch_async_task("", [state, dev_path]() {
         std::string out;
         int rc = 1;
         bool ok = run_argv_capture({"udisksctl", "unmount", "--no-user-interaction", "-b", dev_path}, out, rc) && rc == 0;
@@ -844,7 +844,7 @@ void unmount_block_device(AppState *state, const std::string &dev_path) {
         std::string msg = trim_copy(out);
         emit_devices_feedback(state, ok, ok ? ("已安全卸载 " + dev_path) : ("卸载失败: " + (msg.empty() ? dev_path : msg)));
         push_devices_state(state);
-    }).detach();
+    });
 }
 
 void eject_block_device(AppState *state, const std::string &disk_path) {
@@ -854,7 +854,7 @@ void eject_block_device(AppState *state, const std::string &disk_path) {
         return;
     }
     append_app_log("[Devices] 请求安全断电弹出磁盘: " + disk_path);
-    std::thread([state, disk_path]() {
+    launch_async_task("", [state, disk_path]() {
         auto devs = collect_block_devices(true);
         std::string out;
         int rc = 1;
@@ -875,7 +875,7 @@ void eject_block_device(AppState *state, const std::string &disk_path) {
         std::string msg = trim_copy(out);
         emit_devices_feedback(state, ok, ok ? ("设备已安全断电弹出，现在可以拔出: " + disk_path) : ("安全弹出失败: " + (msg.empty() ? disk_path : msg)));
         push_devices_state(state);
-    }).detach();
+    });
 }
 
 void open_mount_folder(AppState *state, const std::string &mount_path) {
@@ -907,7 +907,7 @@ void set_block_fstab_mount(AppState *state, const std::string &payload) {
     }
 
     append_app_log("[Devices] 请求设置 /etc/fstab 开机自动挂载: " + dev_path + " -> /mnt/" + mnt_leaf + (want_ro ? " (ro)" : " (rw)"));
-    std::thread([state, dev_path, mnt_leaf, want_ro, password]() {
+    launch_async_task("", [state, dev_path, mnt_leaf, want_ro, password]() {
         auto devs = collect_block_devices(true);
         const BlockDevEntry *found = nullptr;
         for (const auto &d : devs) {
@@ -1013,7 +1013,7 @@ void set_block_fstab_mount(AppState *state, const std::string &payload) {
             emit_devices_feedback(state, false, "配置固定挂载失败: " + trim_copy(out));
         }
         push_devices_state(state);
-    }).detach();
+    });
 }
 
 void remove_block_fstab_mount(AppState *state, const std::string &payload) {
@@ -1028,7 +1028,7 @@ void remove_block_fstab_mount(AppState *state, const std::string &payload) {
     }
 
     append_app_log("[Devices] 请求移除 /etc/fstab 开机自动挂载: " + dev_path);
-    std::thread([state, dev_path, password]() {
+    launch_async_task("", [state, dev_path, password]() {
         auto devs = collect_block_devices(true);
         std::string uuid;
         std::string old_mp;
@@ -1061,7 +1061,7 @@ void remove_block_fstab_mount(AppState *state, const std::string &payload) {
         emit_devices_feedback(state, ok,
             ok ? ("已取消 " + dev_path + " 的开机自动挂载配置") : ("移除开机挂载失败: " + trim_copy(out)));
         push_devices_state(state);
-    }).detach();
+    });
 }
 
 void disable_audio_device(AppState *state, const std::string &payload) {
@@ -1084,7 +1084,7 @@ void disable_audio_device(AppState *state, const std::string &payload) {
         if (ch == '\t' || ch == '\r' || ch == '\n') ch = ' ';
     }
 
-    std::thread([state, node, kind, label]() {
+    launch_async_task("", [state, node, kind, label]() {
         auto entries = load_disabled_audio_entries();
         bool exists = false;
         for (auto &e : entries) {
@@ -1099,7 +1099,7 @@ void disable_audio_device(AppState *state, const std::string &payload) {
         bool ok = save_disabled_audio_and_apply(entries);
         emit_devices_feedback(state, ok, ok ? ("已禁用音频设备: " + (label.empty() ? node : label)) : "重启 WirePlumber 应用禁用规则失败");
         push_devices_state(state);
-    }).detach();
+    });
 }
 
 void enable_audio_device(AppState *state, const std::string &node_name) {
@@ -1109,7 +1109,7 @@ void enable_audio_device(AppState *state, const std::string &node_name) {
         emit_devices_feedback(state, false, "无效的音频节点名: " + node);
         return;
     }
-    std::thread([state, node]() {
+    launch_async_task("", [state, node]() {
         auto entries = load_disabled_audio_entries();
         std::string label = node;
         entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const AudioDevEntry &e) {
@@ -1123,5 +1123,5 @@ void enable_audio_device(AppState *state, const std::string &node_name) {
         bool ok = save_disabled_audio_and_apply(entries);
         emit_devices_feedback(state, ok, ok ? ("已重新启用音频设备: " + label) : "重启 WirePlumber 恢复设备失败");
         push_devices_state(state);
-    }).detach();
+    });
 }

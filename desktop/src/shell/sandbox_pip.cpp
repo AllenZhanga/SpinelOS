@@ -916,10 +916,10 @@ void rebuild_launch_popover_items(SandboxPipState *pip) {
                         if (tun) tun->send_msg(sandbox_stream::MSG_LAUNCH_APP, target.data(), target.size());
                     } else {
                         std::string c = cmd;
-                        std::thread([c]() {
+                        launch_async_task("", [c]() {
                             std::string err;
                             launch_cmd_in_sandbox(c, err);
-                        }).detach();
+                        });
                     }
                 }
             }), nullptr);
@@ -1382,13 +1382,13 @@ void rebuild_size_popover_items(SandboxPipState *pip) {
                 next.resolution = std::to_string(w) + "x" + std::to_string(h);
                 save_sandbox_config(next);
                 if (p->size_popover) gtk_popover_popdown(GTK_POPOVER(p->size_popover));
-                std::thread([p, w, h]() {
+                launch_async_task("", [p, w, h]() {
                     apply_sandbox_resolution_live(w, h);
                     g_idle_add(+[](gpointer ptr) -> gboolean {
                         apply_pip_window_geometry(static_cast<SandboxPipState *>(ptr));
                         return G_SOURCE_REMOVE;
                     }, p);
-                }).detach();
+                });
             };
             g_signal_connect(b, "clicked", G_CALLBACK(on_res_click), nullptr);
             gtk_box_append(GTK_BOX(pip->size_popover_box), b);
@@ -1642,25 +1642,25 @@ void init_sandbox_pip(NativeShellState *ns) {
             sync_pip_state(p);
             return;
         }
-        std::thread([p]() {
+        launch_async_task("", [p]() {
             std::string err;
             stop_sandbox_session(err);
             g_idle_add(+[](gpointer ptr) -> gboolean {
                 sync_pip_state(static_cast<SandboxPipState *>(ptr));
                 return G_SOURCE_REMOVE;
             }, p);
-        }).detach();
+        });
     }), pip);
     g_signal_connect(btn_reset, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
         auto *p = static_cast<SandboxPipState *>(d);
-        std::thread([p]() {
+        launch_async_task("", [p]() {
             std::string err;
             reset_sandbox_home(err);
             g_idle_add(+[](gpointer ptr) -> gboolean {
                 sync_pip_state(static_cast<SandboxPipState *>(ptr));
                 return G_SOURCE_REMOVE;
             }, p);
-        }).detach();
+        });
     }), pip);
 
     // Mouse & Keyboard forwarding (local Wayland or remote E2EE tunnel)
@@ -1879,7 +1879,7 @@ void sandbox_pip_sync_action(NativeShellState *ns, const std::string &action) {
                 pip->minimized = false;
             }
         } else if (!st.running) {
-            std::thread([ns]() {
+            launch_async_task("sandbox:start", [ns]() {
                 std::string err;
                 if (start_sandbox_session(err)) {
                     launch_sandbox_autostart_apps();
@@ -1891,7 +1891,7 @@ void sandbox_pip_sync_action(NativeShellState *ns, const std::string &action) {
                 } else if (!err.empty()) {
                     append_app_log("[SandboxPiP] start failed: " + err);
                 }
-            }).detach();
+            });
             return;
         } else if (pip->visible && !pip->minimized) {
             pip->takeover = false;

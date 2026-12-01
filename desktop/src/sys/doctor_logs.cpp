@@ -1160,15 +1160,14 @@ void restart_polkit_agent(AppState *state) {
     spawn_argv_detached({"sh", "-c", "pkill -f '/usr/lib/polkit-gnome/[p]olkit-gnome-authentication-agent-1' 2>/dev/null || true; sleep 0.1; setsid -f /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1 >/tmp/spinel-polkit.log 2>&1 </dev/null"});
     append_app_log("[Perms] 已启动 Polkit 管理员授权弹窗代理");
     if (state) {
-        std::thread([state]() {
-            std::this_thread::sleep_for(std::chrono::milliseconds(400));
-            post_js_to_main(state, "window.__spinelPermsFeedback && window.__spinelPermsFeedback(true, \"Polkit 管理员授权弹窗代理已就绪。\");", false);
-            g_idle_add([](gpointer d) -> gboolean {
-                auto *st = static_cast<AppState *>(d);
-                if (!st->shutting_down.load()) push_perms_state(st);
-                return G_SOURCE_REMOVE;
-            }, state);
-        }).detach();
+        g_timeout_add(400, +[](gpointer d) -> gboolean {
+            auto *st = static_cast<AppState *>(d);
+            if (!st || st->shutting_down.load()) return G_SOURCE_REMOVE;
+            eval_js(st->settings_view,
+                    "window.__spinelPermsFeedback && window.__spinelPermsFeedback(true, \"Polkit 管理员授权弹窗代理已就绪。\");");
+            push_perms_state(st);
+            return G_SOURCE_REMOVE;
+        }, state);
     }
 }
 
@@ -1176,15 +1175,14 @@ void reload_desktop_portals(AppState *state) {
     spawn_argv_detached({"sh", "-c", "dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP GTK_THEME 2>/dev/null || true; systemctl --user restart xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr >/dev/null 2>&1 || true"});
     append_app_log("[Perms] 已重载 xdg-desktop-portal 权限弹窗网关");
     if (state) {
-        std::thread([state]() {
-            std::this_thread::sleep_for(std::chrono::milliseconds(600));
-            post_js_to_main(state, "window.__spinelPermsFeedback && window.__spinelPermsFeedback(true, \"已重载权限弹窗服务。\");", false);
-            g_idle_add([](gpointer d) -> gboolean {
-                auto *st = static_cast<AppState *>(d);
-                if (!st->shutting_down.load()) push_perms_state(st);
-                return G_SOURCE_REMOVE;
-            }, state);
-        }).detach();
+        g_timeout_add(600, +[](gpointer d) -> gboolean {
+            auto *st = static_cast<AppState *>(d);
+            if (!st || st->shutting_down.load()) return G_SOURCE_REMOVE;
+            eval_js(st->settings_view,
+                    "window.__spinelPermsFeedback && window.__spinelPermsFeedback(true, \"已重载权限弹窗服务。\");");
+            push_perms_state(st);
+            return G_SOURCE_REMOVE;
+        }, state);
     }
 }
 
@@ -1400,14 +1398,12 @@ void kill_process_by_pid(AppState *state, int pid, bool force) {
         eval_js(state->settings_view, script);
     }
     if (state) {
-        std::thread([state]() {
-            std::this_thread::sleep_for(std::chrono::milliseconds(180));
-            g_idle_add([](gpointer d) -> gboolean {
-                auto *st = static_cast<AppState *>(d);
-                if (!st->shutting_down.load()) push_process_list(st);
-                return G_SOURCE_REMOVE;
-            }, state);
-        }).detach();
+        g_timeout_add(180, +[](gpointer d) -> gboolean {
+            auto *st = static_cast<AppState *>(d);
+            if (!st || st->shutting_down.load()) return G_SOURCE_REMOVE;
+            push_process_list(st);
+            return G_SOURCE_REMOVE;
+        }, state);
     }
 }
 

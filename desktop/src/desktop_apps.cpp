@@ -1144,18 +1144,18 @@ bool quit_app_processes(const std::string &app_id, const std::string &title) {
     if (laid.rfind("steam_app_", 0) == 0) {
         std::string game_id = laid.substr(10);
         if (is_all_digits(game_id)) {
-            std::thread([game_id]() {
+            launch_async_task("", [game_id]() {
                 std::this_thread::sleep_for(std::chrono::milliseconds(300));
                 auto pids = find_user_pids_matching({}, game_id);
                 terminate_pids_gracefully(pids, 1200);
-            }).detach();
+            });
             return true;
         }
     }
 
     std::string hay = laid + " " + to_lower_str(title);
     if (laid == "steam" || (hay.find("steam") != std::string::npos && hay.find("steam_app_") == std::string::npos)) {
-        std::thread([]() {
+        launch_async_task("", []() {
             if (has_executable("steam")) {
                 spawn_argv_detached({"steam", "-shutdown"});
                 std::this_thread::sleep_for(std::chrono::milliseconds(1600));
@@ -1164,7 +1164,7 @@ bool quit_app_processes(const std::string &app_id, const std::string &title) {
             }
             auto pids = find_user_pids_matching({"steam", "steamwebhelper", "steam-runtime-s", "steam-launch-wr", "srt-bwrap"});
             terminate_pids_gracefully(pids, 900);
-        }).detach();
+        });
         return true;
     }
 
@@ -1180,10 +1180,10 @@ bool quit_app_processes(const std::string &app_id, const std::string &title) {
     auto names = derive_app_quit_process_names(app_id, title, exec_hint);
     if (names.empty()) return false;
 
-    std::thread([names]() {
+    launch_async_task("", [names]() {
         std::this_thread::sleep_for(std::chrono::milliseconds(350));
         auto pids = find_user_pids_matching(names);
         terminate_pids_gracefully(pids, 1100);
-    }).detach();
+    });
     return true;
 }

@@ -155,7 +155,7 @@ void rebuild_ai_popover_contents(NativeShellState *ns,
                     if (!id || !decision) return;
                     if (std::string(decision) == "snapshot_allow") {
                         std::string aid = id;
-                        std::thread([aid]() {
+                        launch_async_task("", [aid]() {
                             std::string out_json, err;
                             if (spinel::ai::create_guarded_snapshot("AI 审批前保护点", out_json, err)) {
                                 spinel::ai::resolve_pending_approval(aid, "allow");
@@ -163,7 +163,7 @@ void rebuild_ai_popover_contents(NativeShellState *ns,
                             } else {
                                 schedule_island_refresh_from_any_thread("⚠ 快照失败，请重试");
                             }
-                        }).detach();
+                        });
                     } else {
                         spinel::ai::resolve_pending_approval(id, decision);
                         agent_island_refresh(n);

@@ -890,7 +890,7 @@ bool dispatch_ipc_command(AppState *state,
         {"sandbox:launch:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
             native_shell_set_cc_visible(s, false);
             std::string target_cmd = arg_or_param(r, "sandbox:launch:", {"cmd", "id"});
-            std::thread([s, target_cmd]() {
+            launch_async_task("", [s, target_cmd]() {
                 std::string err;
                 if (launch_cmd_in_sandbox(target_cmd, err)) {
                     g_idle_add(+[](gpointer d) -> gboolean {
@@ -902,7 +902,7 @@ bool dispatch_ipc_command(AppState *state,
                     append_app_log("[Sandbox] launch failed (" + target_cmd + "): " + err);
                     notify_app_launch_failure("平行沙箱中的应用", err);
                 }
-            }).detach();
+            });
         }},
         {"store:open:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
             native_shell_set_cc_visible(s, false);
