@@ -61,10 +61,14 @@ if [[ -f $source_prefix/share/spinel-ime/english.tsv ]]; then
     --english-dictionary "$source_prefix/share/spinel-ime/english.tsv" --query srf >/dev/null
 fi
 [[ -s "$payload/etc/xdg/labwc/autostart" ]] || exit 1
-# Password storage is a desktop session dependency; upgrades preserve login mode.
+# Password storage & greeter are desktop session dependencies; upgrades preserve login mode.
 if [[ $root == / && -x $source_prefix/bin/spinel-login-setup ]]; then
   missing=()
-  for package in gnome-keyring libsecret; do
+  needed_pkgs=(gnome-keyring libsecret)
+  if [[ $password_login == true || ! -f /etc/systemd/system/getty@tty1.service.d/autologin.conf ]]; then
+    needed_pkgs+=(greetd)
+  fi
+  for package in "${needed_pkgs[@]}"; do
     if ! pacman -Qq "$package" >/dev/null 2>&1; then missing+=("$package"); fi
   done
   if ((${#missing[@]})); then pacman -S --noconfirm --needed "${missing[@]}"; fi
@@ -120,19 +124,29 @@ if [[ -f $payload/usr/share/applications/org.spinelos.WineOpen.desktop ]]; then
   if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database "${root%/}/usr/share/applications"; fi
 fi
 if [[ $root == / ]]; then remove_legacy_packages; fi
-if [[ -x $source_prefix/bin/spinel-login-setup ]]; then
-  login_mode=--integrate
-  if [[ $password_login == true ]]; then login_mode=--password-login; fi
-  "${root%/}/usr/local/bin/spinel-login-setup" --root "$root" "$login_mode"
-fi
 if [[ -f $payload/etc/greetd/config.toml ]]; then
   install -Dm644 "$payload/etc/greetd/config.toml" "${root%/}/etc/greetd/config.toml"
 fi
-if [[ -f $payload/etc/pam.d/greetd && ! -e ${root%/}/etc/pam.d/greetd ]]; then
-  install -Dm644 "$payload/etc/pam.d/greetd" "${root%/}/etc/pam.d/greetd"
+if [[ -f $payload/etc/pam.d/greetd ]]; then
+  if [[ ! -e ${root%/}/etc/pam.d/greetd ]] || (
+    grep -q 'pam_securetty\.so' "${root%/}/etc/pam.d/greetd" 2>/dev/null &&
+    ! grep -qE 'BEGIN SpinelOS keyring|pam_gnome_keyring\.so' "${root%/}/etc/pam.d/greetd" 2>/dev/null
+  ); then
+    install -Dm644 "$payload/etc/pam.d/greetd" "${root%/}/etc/pam.d/greetd"
+  fi
 fi
 if [[ -f $payload/etc/spinelos/greeter-labwc/rc.xml ]]; then
   install -Dm644 "$payload/etc/spinelos/greeter-labwc/rc.xml" "${root%/}/etc/spinelos/greeter-labwc/rc.xml"
+fi
+if [[ -x $source_prefix/bin/spinel-login-setup ]]; then
+  login_mode=--integrate
+  if [[ $password_login == true ]]; then
+    login_mode=--password-login
+  elif [[ ! -f ${root%/}/etc/systemd/system/getty@tty1.service.d/autologin.conf && \
+          ( -f ${root%/}/usr/lib/systemd/system/greetd.service || -f ${root%/}/etc/systemd/system/greetd.service ) ]]; then
+    login_mode=--password-login
+  fi
+  "${root%/}/usr/local/bin/spinel-login-setup" --root "$root" "$login_mode"
 fi
 if [[ -f $payload/etc/spinelos/manifest.env ]]; then install -Dm644 "$payload/etc/spinelos/manifest.env" "${root%/}/etc/spinelos/manifest.env"; fi
 if [[ -f $payload/etc/spinelos/version ]]; then install -Dm644 "$payload/etc/spinelos/version" "${root%/}/etc/spinelos/version"; fi

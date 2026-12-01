@@ -162,14 +162,20 @@ if [ "$MODE" = "full" ]; then
   for file_spec in "${SPINEL_FULL_FILE_SPECS[@]}"; do
     IFS='|' read -r _ stage_rel dest_file fmode <<< "${file_spec}"
     if [ "${dest_file}" = "/etc/pam.d/greetd" ] && sudo test -e "${dest_file}"; then
-      continue
+      if ! (sudo grep -q 'pam_securetty\.so' "${dest_file}" 2>/dev/null && ! sudo grep -qE 'BEGIN SpinelOS keyring|pam_gnome_keyring\.so' "${dest_file}" 2>/dev/null); then
+        continue
+      fi
     fi
     if [ -f "/tmp/spinel-dev/${stage_rel}" ]; then
       sudo install "-Dm${fmode}" "/tmp/spinel-dev/${stage_rel}" "${dest_file}"
     fi
   done
   if sudo test -x /usr/local/bin/spinel-login-setup; then
-    sudo /usr/local/bin/spinel-login-setup --integrate >/dev/null 2>&1 || true
+    if [ ! -f /etc/systemd/system/getty@tty1.service.d/autologin.conf ] && (sudo test -f /usr/lib/systemd/system/greetd.service || sudo test -f /etc/systemd/system/greetd.service); then
+      sudo /usr/local/bin/spinel-login-setup --password-login >/dev/null 2>&1 || true
+    else
+      sudo /usr/local/bin/spinel-login-setup --integrate >/dev/null 2>&1 || true
+    fi
   fi
   if [ -f /tmp/spinel-dev/spinelos.png ]; then
     sudo install -Dm644 /tmp/spinel-dev/spinelos.png /usr/share/icons/hicolor/256x256/apps/spinelos.png

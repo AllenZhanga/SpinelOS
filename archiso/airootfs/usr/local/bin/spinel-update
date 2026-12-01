@@ -644,12 +644,27 @@ apply_stage_and_restart() {
     fi
     [[ -f "${stage_dir}/full/plymouthd.conf" ]] && atomic_install_file 644 "${stage_dir}/full/plymouthd.conf" /etc/plymouth/plymouthd.conf
     [[ -f "${stage_dir}/full/greetd-config.toml" ]] && atomic_install_file 644 "${stage_dir}/full/greetd-config.toml" /etc/greetd/config.toml
-    if [[ ! -e /etc/pam.d/greetd && -f "${stage_dir}/full/pam-greetd" ]]; then
-      atomic_install_file 644 "${stage_dir}/full/pam-greetd" /etc/pam.d/greetd
+    if [[ -f "${stage_dir}/full/pam-greetd" ]]; then
+      if [[ ! -e /etc/pam.d/greetd ]] || (
+        grep -q 'pam_securetty\.so' /etc/pam.d/greetd 2>/dev/null &&
+        ! grep -qE 'BEGIN SpinelOS keyring|pam_gnome_keyring\.so' /etc/pam.d/greetd 2>/dev/null
+      ); then
+        atomic_install_file 644 "${stage_dir}/full/pam-greetd" /etc/pam.d/greetd
+      fi
     fi
     [[ -f "${stage_dir}/full/faillock.conf" ]] && atomic_install_file 644 "${stage_dir}/full/faillock.conf" /etc/security/faillock.conf
+    for sbin in "${SPINEL_SESSION_SCRIPTS[@]}"; do
+      if [[ -f "${stage_dir}/full/${sbin}" ]]; then
+        atomic_install_file 755 "${stage_dir}/full/${sbin}" "/usr/local/bin/${sbin}"
+      fi
+    done
     if [[ -x /usr/local/bin/spinel-login-setup ]]; then
-      /usr/local/bin/spinel-login-setup --integrate >/dev/null 2>&1 || true
+      if [[ ! -f /etc/systemd/system/getty@tty1.service.d/autologin.conf ]] && \
+         [[ -f /usr/lib/systemd/system/greetd.service || -f /etc/systemd/system/greetd.service ]]; then
+        /usr/local/bin/spinel-login-setup --password-login >/dev/null 2>&1 || true
+      else
+        /usr/local/bin/spinel-login-setup --integrate >/dev/null 2>&1 || true
+      fi
     fi
     if [[ -f "${stage_dir}/full/spinelos.png" ]]; then
       atomic_install_file 644 "${stage_dir}/full/spinelos.png" /usr/share/pixmaps/spinelos.png
@@ -716,11 +731,6 @@ apply_stage_and_restart() {
     fi
     systemctl daemon-reload 2>/dev/null || true
     systemctl start systemd-zram-setup@zram0.service 2>/dev/null || true
-    for sbin in "${SPINEL_SESSION_SCRIPTS[@]}"; do
-      if [[ -f "${stage_dir}/full/${sbin}" ]]; then
-        atomic_install_file 755 "${stage_dir}/full/${sbin}" "/usr/local/bin/${sbin}"
-      fi
-    done
   fi
 
   local ver_dir

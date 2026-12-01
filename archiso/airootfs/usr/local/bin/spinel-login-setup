@@ -3,13 +3,15 @@
 set -euo pipefail
 root=/
 password_login=false
+allow_tty_fallback=false
 while (($#)); do
   case "$1" in
     --root) root=${2:?}; shift 2 ;;
     --integrate) shift ;;
     --password-login) password_login=true; shift ;;
-    --help) echo 'Usage: spinel-login-setup [--root OFFLINE_ROOT] [--integrate | --password-login]'
-      echo 'Integrate PAM while preserving login mode; --password-login enables greetd graphical login (or TTY fallback) on the next login.'
+    --allow-tty-fallback) allow_tty_fallback=true; shift ;;
+    --help) echo 'Usage: spinel-login-setup [--root OFFLINE_ROOT] [--integrate | --password-login] [--allow-tty-fallback]'
+      echo 'Integrate PAM while preserving login mode; --password-login enables greetd graphical login (or TTY with --allow-tty-fallback).'
       exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -31,6 +33,15 @@ if [[ $root != / ]]; then
       *) echo "Configuration escapes offline root: $path" >&2; exit 1 ;;
     esac
   done
+fi
+
+if [[ $password_login == true && $root == / && $allow_tty_fallback == false ]]; then
+  if [[ ! -f "$base/usr/lib/systemd/system/greetd.service" && ! -f "$base/etc/systemd/system/greetd.service" ]] || \
+     [[ ! -x "$base/usr/local/bin/spinel-greeter" || ! -x "$base/usr/local/bin/spinel-greeter-session" ]] || \
+     [[ ! -f "$base/etc/greetd/config.toml" ]]; then
+    echo 'Refusing to disable autologin without greetd, spinel-greeter, spinel-greeter-session and /etc/greetd/config.toml.' >&2
+    exit 1
+  fi
 fi
 
 pam_targets=(login passwd)
@@ -109,15 +120,20 @@ if [[ $password_login == true ]]; then
     temporary=''
   fi
   if [[ -f "$base/usr/lib/systemd/system/greetd.service" || -f "$base/etc/systemd/system/greetd.service" ]]; then
+    if [[ $root == / ]] && id -u greeter >/dev/null 2>&1; then
+      usermod -aG video,render,input greeter >/dev/null 2>&1 || true
+    fi
     if command -v systemctl >/dev/null 2>&1; then
       if [[ $root == / ]]; then
         systemctl enable greetd.service >/dev/null 2>&1 || true
+        systemctl set-default graphical.target >/dev/null 2>&1 || true
       else
         systemctl --root="$root" enable greetd.service >/dev/null 2>&1 || true
+        systemctl --root="$root" set-default graphical.target >/dev/null 2>&1 || true
       fi
     fi
   fi
-  if [[ $root == / ]]; then systemctl daemon-reload; fi
+  if [[ $root == / ]]; then systemctl daemon-reload >/dev/null 2>&1 || true; fi
   echo 'Password login configured for the next login. The current session was not restarted.'
 fi
 echo 'PAM keyring integration ready. Existing keyrings and login credentials were not modified.'

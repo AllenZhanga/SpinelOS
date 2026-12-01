@@ -10,6 +10,13 @@ if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
 fi
 mkdir -p "${XDG_RUNTIME_DIR}"
 chmod 700 "${XDG_RUNTIME_DIR}" 2>/dev/null || true
+GREETER_HOME="${XDG_RUNTIME_DIR}/spinel-greeter-home"
+export HOME="${GREETER_HOME}"
+export XDG_CONFIG_HOME="${GREETER_HOME}/.config"
+export XDG_CACHE_HOME="${GREETER_HOME}/.cache"
+export XDG_DATA_HOME="${GREETER_HOME}/.local/share"
+mkdir -p "${XDG_CONFIG_HOME}" "${XDG_CACHE_HOME}" "${XDG_DATA_HOME}"
+chmod 700 "${GREETER_HOME}" 2>/dev/null || true
 
 IS_VM=0
 if command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt -q; then
@@ -42,10 +49,17 @@ elif [ "${IS_VM}" -eq 1 ]; then
 fi
 
 LABWC_ARGS=(-C /etc/spinelos/greeter-labwc -S /usr/local/bin/spinel-greeter)
-LOG_FILE="/tmp/spinel-greeter.log"
+LOG_FILE="${XDG_RUNTIME_DIR}/spinel-greeter.log"
+run_greeter_labwc() {
+  if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
+    dbus-run-session -- labwc "${LABWC_ARGS[@]}"
+  else
+    labwc "${LABWC_ARGS[@]}"
+  fi
+}
 START_TS="$(date +%s)"
 set +e
-labwc "${LABWC_ARGS[@]}" >"${LOG_FILE}" 2>&1
+run_greeter_labwc >"${LOG_FILE}" 2>&1
 RC=$?
 END_TS="$(date +%s)"
 set -e
@@ -55,7 +69,8 @@ if [ "${RC}" -ne 0 ] && [ $((END_TS - START_TS)) -lt 5 ] && [ "${WLR_RENDERER:-}
   export WLR_NO_HARDWARE_CURSORS=1
   export GSK_RENDERER=cairo
   export LIBGL_ALWAYS_SOFTWARE=1
-  exec labwc "${LABWC_ARGS[@]}" >>"${LOG_FILE}" 2>&1
+  exec > >(cat >>"${LOG_FILE}") 2>&1
+  run_greeter_labwc
 fi
 
 exit "${RC}"

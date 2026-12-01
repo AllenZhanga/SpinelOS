@@ -23,7 +23,8 @@ with tempfile.TemporaryDirectory(prefix='spinel-login-policy-') as directory:
         originals[name] = text
     greetd_unit = root / 'usr/lib/systemd/system/greetd.service'
     greetd_unit.parent.mkdir(parents=True)
-    greetd_unit.write_text('[Unit]\nDescription=Greeter daemon\n[Service]\nExecStart=/usr/bin/greetd\n[Install]\nWantedBy=multi-user.target\n')
+    greetd_unit.write_text('[Unit]\nDescription=Greeter daemon\n[Service]\nExecStart=/usr/bin/greetd\n[Install]\nAlias=display-manager.service\n')
+    (greetd_unit.parent / 'graphical.target').write_text('[Unit]\nDescription=Graphical Interface\nWants=display-manager.service\n')
     key = root / 'home/fixture/.local/share/keyrings/Default_Keyring.keyring'
     key.parent.mkdir(parents=True)
     key.write_bytes(b'encrypted fixture, not a real credential')
@@ -55,8 +56,10 @@ with tempfile.TemporaryDirectory(prefix='spinel-login-policy-') as directory:
     assert not auto.exists() and (backup / 'autologin.conf').read_bytes() == saved_auto
     assert 'ExecStart' not in (getty / 'session-class.conf').read_text()
     if shutil.which('systemctl'):
-        greetd_want = root / 'etc/systemd/system/multi-user.target.wants/greetd.service'
-        assert greetd_want.is_symlink() or greetd_want.exists(), 'greetd.service was not enabled by --password-login'
+        dm_link = root / 'etc/systemd/system/display-manager.service'
+        assert dm_link.is_symlink() or dm_link.exists(), 'greetd.service (display-manager.service) was not enabled by --password-login'
+        default_tgt = root / 'etc/systemd/system/default.target'
+        assert default_tgt.is_symlink() and 'graphical.target' in os.readlink(default_tgt), 'default.target was not set to graphical.target'
     apply('--integrate')
     assert not auto.exists(), 'upgrade silently re-enabled autologin'
     assert key.read_bytes() == b'encrypted fixture, not a real credential'

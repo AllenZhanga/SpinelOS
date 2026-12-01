@@ -471,7 +471,7 @@ void on_activate(GtkApplication *app, gpointer user_data) {
 
 int main(int argc, char **argv) {
     GreeterApp ga;
-    ga.app = gtk_application_new("org.spinelos.greeter", G_APPLICATION_DEFAULT_FLAGS);
+    ga.app = gtk_application_new("org.spinelos.greeter", G_APPLICATION_NON_UNIQUE);
     g_signal_connect(ga.app, "activate", G_CALLBACK(on_activate), &ga);
     int status = g_application_run(G_APPLICATION(ga.app), argc, argv);
     if (ga.clock_timer) {
