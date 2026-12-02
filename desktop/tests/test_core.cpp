@@ -50,6 +50,9 @@ void test_common_utils() {
     const char *old_gtk_im = std::getenv("GTK_IM_MODULE");
     const std::string saved_gtk_im = old_gtk_im ? old_gtk_im : "";
     const bool had_gtk_im = old_gtk_im != nullptr;
+    const char *old_xmodifiers = std::getenv("XMODIFIERS");
+    const std::string saved_xmodifiers = old_xmodifiers ? old_xmodifiers : "";
+    const bool had_xmodifiers = old_xmodifiers != nullptr;
 
     fs::path bus_sock = fs::path(home_dir()) / "bus";
     int sock_fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
@@ -74,8 +77,11 @@ void test_common_utils() {
         EXPECT(got_xdg != nullptr && std::string(got_xdg).find("GNOME") != std::string::npos);
         EXPECT(std::getenv("GTK_IM_MODULE") == nullptr);
         setenv("GTK_IM_MODULE", "fcitx", 1);
+        setenv("XMODIFIERS", "@im=fcitx", 1);
         ensure_display_env();
         EXPECT(std::getenv("GTK_IM_MODULE") == nullptr);
+        const char *got_xmod = std::getenv("XMODIFIERS");
+        EXPECT(got_xmod != nullptr && std::string(got_xmod) == "@im=spinel");
 
         ::close(sock_fd);
     }
@@ -85,6 +91,7 @@ void test_common_utils() {
     if (had_disp) setenv("DISPLAY", saved_disp.c_str(), 1); else unsetenv("DISPLAY");
     if (had_xdg) setenv("XDG_CURRENT_DESKTOP", saved_xdg.c_str(), 1); else unsetenv("XDG_CURRENT_DESKTOP");
     if (had_gtk_im) setenv("GTK_IM_MODULE", saved_gtk_im.c_str(), 1); else unsetenv("GTK_IM_MODULE");
+    if (had_xmodifiers) setenv("XMODIFIERS", saved_xmodifiers.c_str(), 1); else unsetenv("XMODIFIERS");
 }
 
 void test_wine_launch() {

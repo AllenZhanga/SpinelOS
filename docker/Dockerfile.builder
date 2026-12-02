@@ -31,7 +31,7 @@ WORKDIR /workspace
 # Exercise the real PAM/Secret Service login path and optional Electron probes.
 # These are build/test dependencies; ISO packages are selected independently.
 RUN pacman -Syu --noconfirm \
-    && pacman -S --noconfirm --needed gnome-keyring libsecret nss alsa-lib \
+    && pacman -S --noconfirm --needed gnome-keyring libsecret nss alsa-lib xorg-xwayland \
     && pacman -Scc --noconfirm
 
 # Headless compositor tests need no host scheduling capabilities. A file cap
