@@ -154,6 +154,11 @@ std::string collect_desktop_context_json() {
         }
     }
 
+    spinel::context::FilesContextSnapshot files_ctx;
+    bool has_files = spinel::context::read_files_context_snapshot(files_ctx);
+    spinel::context::TerminalContextSnapshot term_ctx;
+    bool has_term = spinel::context::read_terminal_context_snapshot(term_ctx);
+
     std::ostringstream oss;
     oss << "{"
         << "\"active_workspace\":" << active_ws << ","
@@ -179,7 +184,28 @@ std::string collect_desktop_context_json() {
             << "\",\"active\":" << (workspaces[i].active ? "true" : "false")
             << ",\"urgent\":" << (workspaces[i].urgent ? "true" : "false") << "}";
     }
-    oss << "],\"telemetry\":{"
+    oss << "],\"files\":";
+    if (has_files) {
+        oss << "{\"cwd\":\"" << json_escape(files_ctx.cwd) << "\",\"selected_count\":"
+            << files_ctx.selected_paths.size() << ",\"selected_paths\":[";
+        for (size_t i = 0; i < files_ctx.selected_paths.size(); ++i) {
+            if (i > 0) oss << ",";
+            oss << "\"" << json_escape(files_ctx.selected_paths[i]) << "\"";
+        }
+        oss << "],\"updated_at_ms\":" << files_ctx.updated_at_ms << "}";
+    } else {
+        oss << "null";
+    }
+    oss << ",\"terminal\":";
+    if (has_term) {
+        oss << "{\"cwd\":\"" << json_escape(term_ctx.cwd)
+            << "\",\"title\":\"" << json_escape(term_ctx.title)
+            << "\",\"tail\":\"" << json_escape(term_ctx.tail)
+            << "\",\"updated_at_ms\":" << term_ctx.updated_at_ms << "}";
+    } else {
+        oss << "null";
+    }
+    oss << ",\"telemetry\":{"
         << "\"gpu\":\"" << json_escape(tel.gpu) << "\","
         << "\"mem\":\"" << json_escape(tel.mem) << "\","
         << "\"net\":\"" << json_escape(tel.net) << "\","
@@ -370,6 +396,28 @@ std::string build_work_context_bundle(const std::string &task_id) {
         << "\n```\n\n## 近期剪贴板 (最多 2 条)\n```json\n"
         << collect_clipboard_recent_json(2)
         << "\n```\n";
+
+    spinel::context::FilesContextSnapshot fctx;
+    if (spinel::context::read_files_context_snapshot(fctx)) {
+        oss << "\n## 活跃文件管理器现场\n"
+            << "- 当前目录: " << fctx.cwd << "\n";
+        if (!fctx.selected_paths.empty()) {
+            oss << "- 已选项目 (" << fctx.selected_paths.size() << "):\n";
+            for (size_t i = 0; i < fctx.selected_paths.size() && i < 12; ++i) {
+                oss << "  - " << fctx.selected_paths[i] << "\n";
+            }
+        }
+    }
+
+    spinel::context::TerminalContextSnapshot tctx;
+    if (spinel::context::read_terminal_context_snapshot(tctx)) {
+        oss << "\n## 活跃终端最近输出（已脱敏）\n";
+        if (!tctx.cwd.empty()) oss << "- 工作目录: " << tctx.cwd << "\n";
+        if (!tctx.title.empty()) oss << "- 标题: " << tctx.title << "\n";
+        if (!tctx.tail.empty()) {
+            oss << "```text\n" << redact_sensitive_text_ex(tctx.tail, false) << "\n```\n";
+        }
+    }
     return oss.str();
 }
 
@@ -377,6 +425,7 @@ std::string build_ai_os_live_snapshot_json() {
     AgentPermConfig perms = load_agent_perms();
     auto sessions = reconcile_agent_sessions(0, 300, true, query_desktop_windows());
     auto approvals = list_pending_approvals();
+    auto pending_surfaces = list_pending_surfaces();
     auto tasks = list_tasks();
     auto audits = tail_agent_audit(30);
 
@@ -385,6 +434,7 @@ std::string build_ai_os_live_snapshot_json() {
         << "\"perms\":" << serialize_agent_perms_json(perms) << ","
         << "\"sessions\":" << serialize_agent_sessions_json(sessions) << ","
         << "\"approvals\":" << serialize_approvals_json(approvals) << ","
+        << "\"surfaces\":" << serialize_pending_surfaces_json(pending_surfaces) << ","
         << "\"tasks\":" << serialize_tasks_json(tasks) << ","
         << "\"audit\":" << serialize_audit_entries_json(audits) << ","
         << "\"mcp_clients\":" << serialize_mcp_clients_status_json()
@@ -406,6 +456,7 @@ bool evaluate_vram_yield_for_gamemode(bool gamemode_active,
 
 std::string format_agent_island_pill_summary(const std::vector<AgentSessionInfo> &sessions,
                                              const std::vector<ApprovalRequestInfo> &approvals,
+                                             const std::vector<PendingSurfaceInfo> &pending_surfaces,
                                              const std::string &toast_text,
                                              std::string &out_state_cls) {
     if (!toast_text.empty()) {
@@ -425,10 +476,18 @@ std::string format_agent_island_pill_summary(const std::vector<AgentSessionInfo>
             ++errored;
         }
     }
-    int total_wait = waiting + static_cast<int>(approvals.size());
+    int apr_wait = waiting + static_cast<int>(approvals.size());
+    int surf_wait = static_cast<int>(pending_surfaces.size());
+    int total_wait = apr_wait + surf_wait;
     if (total_wait > 0) {
         out_state_cls = "alert";
-        return std::to_string(total_wait) + " 待确认";
+        if (apr_wait > 0 && surf_wait == 0) {
+            return std::to_string(apr_wait) + " 待确认";
+        }
+        if (surf_wait > 0 && apr_wait == 0) {
+            return std::to_string(surf_wait) + " 待验收";
+        }
+        return std::to_string(total_wait) + " 待处理";
     }
     if (running > 0) {
         out_state_cls = "running";
@@ -445,14 +504,29 @@ std::string format_agent_island_pill_summary(const std::vector<AgentSessionInfo>
     return "AI";
 }
 
+std::string format_agent_island_pill_summary(const std::vector<AgentSessionInfo> &sessions,
+                                             const std::vector<ApprovalRequestInfo> &approvals,
+                                             const std::string &toast_text,
+                                             std::string &out_state_cls) {
+    return format_agent_island_pill_summary(sessions, approvals, {}, toast_text, out_state_cls);
+}
+
 bool should_show_agent_island_pill(const std::vector<AgentSessionInfo> &sessions,
                                    const std::vector<ApprovalRequestInfo> &approvals,
+                                   const std::vector<PendingSurfaceInfo> &pending_surfaces,
                                    const std::string &toast_text,
                                    bool popover_open) {
     if (popover_open) return true;
     std::string cls;
-    format_agent_island_pill_summary(sessions, approvals, toast_text, cls);
+    format_agent_island_pill_summary(sessions, approvals, pending_surfaces, toast_text, cls);
     return cls != "idle";
+}
+
+bool should_show_agent_island_pill(const std::vector<AgentSessionInfo> &sessions,
+                                   const std::vector<ApprovalRequestInfo> &approvals,
+                                   const std::string &toast_text,
+                                   bool popover_open) {
+    return should_show_agent_island_pill(sessions, approvals, {}, toast_text, popover_open);
 }
 
 void sync_vram_with_gamemode(bool gamemode_active) {
@@ -674,6 +748,7 @@ void cancel_all_pending_approvals() {
 namespace {
 
 struct PendingSurfaceSlot {
+    PendingSurfaceInfo info;
     SurfaceResolveResult res;
     std::condition_variable cv;
     bool resolved = false;
@@ -683,6 +758,31 @@ struct PendingSurfaceSlot {
 std::mutex g_surface_mu;
 std::map<std::string, std::shared_ptr<PendingSurfaceSlot>> g_surfaces;
 SurfacePresentHook g_surface_hook;
+std::function<void()> g_surfaces_changed_cb;
+
+PendingSurfaceInfo make_surface_info(const std::string &client_id, const SurfaceSpec &spec, bool is_async) {
+    PendingSurfaceInfo info;
+    info.id = spec.id;
+    info.client_id = !client_id.empty() ? client_id : (!spec.source.empty() ? spec.source : "SpinelOS");
+    info.title = spec.title.empty() ? "AI 瞬态界面" : spec.title;
+    info.subtitle = spec.subtitle;
+    info.badge = spec.badge;
+    info.tone = spec.tone;
+    info.is_async = is_async;
+    info.created_at_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::system_clock::now().time_since_epoch())
+                             .count();
+    return info;
+}
+
+void trigger_surfaces_changed() {
+    std::function<void()> cb;
+    {
+        std::lock_guard<std::mutex> lock(g_surface_mu);
+        cb = g_surfaces_changed_cb;
+    }
+    if (cb) cb();
+}
 
 void trigger_surface_hook(const std::string &surface_id,
                           const std::string &title,
@@ -702,17 +802,24 @@ void set_surface_present_hook(SurfacePresentHook hook) {
     g_surface_hook = std::move(hook);
 }
 
+void set_surfaces_changed_callback(std::function<void()> cb) {
+    std::lock_guard<std::mutex> lock(g_surface_mu);
+    g_surfaces_changed_cb = std::move(cb);
+}
+
 std::string create_pending_surface(const std::string &client_id, const SurfaceSpec &spec) {
     std::string path_unused;
     write_surface_file(spec, path_unused);
     {
         std::lock_guard<std::mutex> lock(g_surface_mu);
         auto slot = std::make_shared<PendingSurfaceSlot>();
+        slot->info = make_surface_info(client_id, spec, true);
         slot->res.id = spec.id;
         slot->res.state = "pending";
         g_surfaces[spec.id] = slot;
     }
     trigger_surface_hook(spec.id, spec.title, client_id);
+    trigger_surfaces_changed();
     return spec.id;
 }
 
@@ -725,12 +832,14 @@ SurfaceResolveResult request_surface_blocking(const std::string &client_id,
     {
         std::lock_guard<std::mutex> lock(g_surface_mu);
         slot = std::make_shared<PendingSurfaceSlot>();
+        slot->info = make_surface_info(client_id, spec, false);
         slot->res.id = spec.id;
         slot->res.state = "pending";
         slot->has_waiter = true;
         g_surfaces[spec.id] = slot;
     }
     trigger_surface_hook(spec.id, spec.title, client_id);
+    trigger_surfaces_changed();
 
     int clamped_ms = std::clamp(timeout_ms, 50, 300000);
     SurfaceResolveResult out;
@@ -747,6 +856,7 @@ SurfaceResolveResult request_surface_blocking(const std::string &client_id,
         g_surfaces.erase(spec.id);
     }
     remove_surface_file(spec.id);
+    trigger_surfaces_changed();
     return out;
 }
 
@@ -766,7 +876,7 @@ bool resolve_pending_surface(const std::string &surface_id,
         }
         slot = it->second;
         slot->res.state = cancelled ? "cancelled" : "submitted";
-        slot->res.action_id = cancelled ? "cancel" : trim_copy(action_id);
+        slot->res.action_id = cancelled ? (action_id.empty() ? "cancel" : trim_copy(action_id)) : trim_copy(action_id);
         slot->res.values_json = values_json.empty() ? "{}" : values_json;
         slot->resolved = true;
         slot->cv.notify_all();
@@ -775,20 +885,71 @@ bool resolve_pending_surface(const std::string &surface_id,
         }
     }
     remove_surface_file(sid);
+    trigger_surfaces_changed();
     return true;
 }
 
-void cancel_all_pending_surfaces() {
+std::vector<PendingSurfaceInfo> list_pending_surfaces() {
+    std::vector<PendingSurfaceInfo> out;
     std::lock_guard<std::mutex> lock(g_surface_mu);
-    for (auto &kv : g_surfaces) {
-        if (!kv.second->resolved) {
-            kv.second->res.state = "cancelled";
-            kv.second->res.action_id = "cancel";
-            kv.second->resolved = true;
-            kv.second->cv.notify_all();
+    for (const auto &kv : g_surfaces) {
+        if (kv.second && !kv.second->resolved) {
+            out.push_back(kv.second->info);
         }
-        remove_surface_file(kv.first);
     }
+    std::sort(out.begin(), out.end(), [](const PendingSurfaceInfo &a, const PendingSurfaceInfo &b) {
+        return a.created_at_ms > b.created_at_ms;
+    });
+    return out;
+}
+
+bool get_pending_surface_info(const std::string &surface_id, PendingSurfaceInfo &out) {
+    std::string sid = trim_copy(surface_id);
+    if (sid.empty()) return false;
+    std::lock_guard<std::mutex> lock(g_surface_mu);
+    auto it = g_surfaces.find(sid);
+    if (it == g_surfaces.end() || !it->second || it->second->resolved) return false;
+    out = it->second->info;
+    return true;
+}
+
+std::string serialize_pending_surfaces_json(const std::vector<PendingSurfaceInfo> &items) {
+    std::ostringstream oss;
+    oss << "[";
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (i > 0) oss << ",";
+        oss << "{\"id\":\"" << json_escape(items[i].id)
+            << "\",\"client_id\":\"" << json_escape(items[i].client_id)
+            << "\",\"title\":\"" << json_escape(items[i].title)
+            << "\",\"subtitle\":\"" << json_escape(items[i].subtitle)
+            << "\",\"badge\":\"" << json_escape(items[i].badge)
+            << "\",\"tone\":\"" << json_escape(items[i].tone)
+            << "\",\"async\":" << (items[i].is_async ? "true" : "false")
+            << ",\"created_at_ms\":" << items[i].created_at_ms << "}";
+    }
+    oss << "]";
+    return oss.str();
+}
+
+void cancel_all_pending_surfaces() {
+    {
+        std::lock_guard<std::mutex> lock(g_surface_mu);
+        for (auto it = g_surfaces.begin(); it != g_surfaces.end();) {
+            if (!it->second->resolved) {
+                it->second->res.state = "cancelled";
+                it->second->res.action_id = "cancel";
+                it->second->resolved = true;
+                it->second->cv.notify_all();
+            }
+            remove_surface_file(it->first);
+            if (!it->second->has_waiter) {
+                it = g_surfaces.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    trigger_surfaces_changed();
 }
 
 void reset_os_atomics_for_tests() {
@@ -816,6 +977,7 @@ void reset_os_atomics_for_tests() {
         }
         g_surfaces.clear();
         g_surface_hook = nullptr;
+        g_surfaces_changed_cb = nullptr;
     }
 }
 

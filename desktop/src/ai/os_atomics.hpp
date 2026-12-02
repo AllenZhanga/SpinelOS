@@ -80,15 +80,38 @@ bool evaluate_vram_yield_for_gamemode(bool gamemode_active,
                                       bool vllm_is_active,
                                       std::string &out_action);
 
+struct PendingSurfaceInfo {
+    std::string id;
+    std::string client_id;
+    std::string title;
+    std::string subtitle;
+    std::string badge;
+    std::string tone;
+    bool is_async = false;
+    int64_t created_at_ms = 0;
+};
+
 /// Compute Dynamic Island pill display label and visual state class ("idle"|"running"|"alert"|"toast").
 std::string format_agent_island_pill_summary(const std::vector<AgentSessionInfo> &sessions,
                                              const std::vector<ApprovalRequestInfo> &approvals,
                                              const std::string &toast_text,
                                              std::string &out_state_cls);
 
+std::string format_agent_island_pill_summary(const std::vector<AgentSessionInfo> &sessions,
+                                             const std::vector<ApprovalRequestInfo> &approvals,
+                                             const std::vector<PendingSurfaceInfo> &pending_surfaces,
+                                             const std::string &toast_text,
+                                             std::string &out_state_cls);
+
 /// Return true only when AI activity (running/waiting/errored/pending approval/toast) or open popover requires showing the island pill.
 bool should_show_agent_island_pill(const std::vector<AgentSessionInfo> &sessions,
                                    const std::vector<ApprovalRequestInfo> &approvals,
+                                   const std::string &toast_text,
+                                   bool popover_open = false);
+
+bool should_show_agent_island_pill(const std::vector<AgentSessionInfo> &sessions,
+                                   const std::vector<ApprovalRequestInfo> &approvals,
+                                   const std::vector<PendingSurfaceInfo> &pending_surfaces,
                                    const std::string &toast_text,
                                    bool popover_open = false);
 
@@ -143,6 +166,10 @@ bool resolve_pending_surface(const std::string &surface_id,
                              const std::string &action_id,
                              bool cancelled,
                              const std::string &values_json);
+std::vector<PendingSurfaceInfo> list_pending_surfaces();
+bool get_pending_surface_info(const std::string &surface_id, PendingSurfaceInfo &out);
+std::string serialize_pending_surfaces_json(const std::vector<PendingSurfaceInfo> &items);
+void set_surfaces_changed_callback(std::function<void()> cb);
 void cancel_all_pending_surfaces();
 void reset_os_atomics_for_tests();
 

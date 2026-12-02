@@ -1089,6 +1089,129 @@ void test_ai_os_ephemeral_surface_and_intent_engine() {
     reset_os_atomics_for_tests();
 }
 
+void test_phase2_context_and_island_inbox() {
+    using namespace spinel::ai;
+
+    reset_os_atomics_for_tests();
+    reset_agent_tracker_for_tests();
+
+    std::error_code ec;
+    fs::path base = fs::temp_directory_path() / ("spinel-phase2-test-" + std::to_string(::getpid()));
+    fs::remove_all(base, ec);
+    fs::create_directories(base, ec);
+
+    const char *prev_xdg_raw = std::getenv("XDG_RUNTIME_DIR");
+    std::string prev_xdg = prev_xdg_raw ? prev_xdg_raw : "";
+    setenv("XDG_RUNTIME_DIR", base.c_str(), 1);
+    setenv("SPINEL_SURFACE_DIR", (base / "surfaces").c_str(), 1);
+    setenv("SPINEL_AGENT_RUNTIME_DIR", (base / "rt").c_str(), 1);
+    setenv("SPINEL_TASK_INBOX_FILE", (base / "tasks.json").c_str(), 1);
+    setenv("SPINEL_AGENT_PERMS_FILE", (base / "agent_perms.conf").c_str(), 1);
+
+    // 1. Live Files Context Snapshot (0600, real paths, clamp to 24, skip spinel://computer)
+    EXPECT(!spinel::context::write_files_context_snapshot("spinel://computer", {"/tmp/x"}));
+    std::vector<std::string> many_paths;
+    for (int i = 0; i < 30; ++i) {
+        many_paths.push_back("/home/tester/Work/file_" + std::to_string(i) + ".cpp");
+    }
+    EXPECT(spinel::context::write_files_context_snapshot("/home/tester/Work", many_paths));
+
+    fs::path files_json_path = fs::path(spinel::context::runtime_context_dir()) / "files.json";
+    struct stat st_f {};
+    EXPECT(::stat(files_json_path.c_str(), &st_f) == 0 && (st_f.st_mode & 0777) == 0600);
+
+    spinel::context::FilesContextSnapshot fsnap;
+    EXPECT(spinel::context::read_files_context_snapshot(fsnap));
+    EXPECT(fsnap.cwd == "/home/tester/Work");
+    EXPECT(fsnap.selected_paths.size() == 24);
+    EXPECT(fsnap.selected_paths.front() == "/home/tester/Work/file_0.cpp");
+
+    // 2. Live Terminal Context Snapshot (0600, 80-line tail clamp, secret redaction preserving /home paths)
+    std::ostringstream term_raw;
+    for (int i = 0; i < 95; ++i) {
+        term_raw << "line " << i << "\n";
+    }
+    term_raw << "cd /home/tester/Code/SpinelOS\n";
+    term_raw << "export DEEPSEEK_KEY=sk-topsecret9988776655\n";
+    term_raw << "curl https://alice:hunter2@example.com/api password=mysecretpass\n";
+    EXPECT(spinel::context::write_terminal_context_snapshot(
+        "/home/tester/Code/SpinelOS", "bash · SpinelOS", term_raw.str()));
+
+    fs::path term_json_path = fs::path(spinel::context::runtime_context_dir()) / "terminal.json";
+    struct stat st_t {};
+    EXPECT(::stat(term_json_path.c_str(), &st_t) == 0 && (st_t.st_mode & 0777) == 0600);
+
+    spinel::context::TerminalContextSnapshot tsnap;
+    EXPECT(spinel::context::read_terminal_context_snapshot(tsnap));
+    EXPECT(tsnap.cwd == "/home/tester/Code/SpinelOS");
+    EXPECT(tsnap.title == "bash · SpinelOS");
+    EXPECT(tsnap.tail.find("line 0\n") == std::string::npos);
+    EXPECT(tsnap.tail.find("/home/tester/Code/SpinelOS") != std::string::npos);
+    EXPECT(tsnap.tail.find("sk-topsecret9988776655") == std::string::npos);
+    EXPECT(tsnap.tail.find("hunter2") == std::string::npos);
+    EXPECT(tsnap.tail.find("mysecretpass") == std::string::npos);
+
+    // 3. collect_desktop_context_json & build_work_context_bundle include files + redacted terminal
+    std::string desk_ctx = collect_desktop_context_json();
+    EXPECT(desk_ctx.find("\"files\":{\"cwd\":\"/home/tester/Work\"") != std::string::npos);
+    EXPECT(desk_ctx.find("\"selected_count\":24") != std::string::npos);
+    EXPECT(desk_ctx.find("\"terminal\":{\"cwd\":\"/home/tester/Code/SpinelOS\"") != std::string::npos);
+    EXPECT(desk_ctx.find("sk-topsecret9988776655") == std::string::npos);
+
+    std::string bundle = build_work_context_bundle("");
+    EXPECT(bundle.find("活跃文件管理器现场") != std::string::npos);
+    EXPECT(bundle.find("/home/tester/Work/file_0.cpp") != std::string::npos);
+    EXPECT(bundle.find("活跃终端最近输出（已脱敏）") != std::string::npos);
+    EXPECT(bundle.find("hunter2") == std::string::npos);
+
+    // 4. Async Ephemeral Surface Inbox + Dynamic Island summary & dismissal
+    std::atomic<int> surf_changes{0};
+    set_surfaces_changed_callback([&]() { ++surf_changes; });
+
+    SurfaceSpec async_spec;
+    async_spec.id = "sf-async-1";
+    async_spec.title = "代码变更验收报告";
+    async_spec.subtitle = "3 个文件待审阅";
+    async_spec.badge = "DIFF";
+    async_spec.async = true;
+    async_spec.blocks_json = R"([{"type":"summary","text":"Async surface test"}])";
+
+    std::string sid = create_pending_surface("codex", async_spec);
+    EXPECT(sid == "sf-async-1");
+    EXPECT(surf_changes.load() >= 1);
+
+    PendingSurfaceInfo info;
+    EXPECT(get_pending_surface_info("sf-async-1", info));
+    EXPECT(info.is_async && info.client_id == "codex" && info.title == "代码变更验收报告");
+
+    auto plist = list_pending_surfaces();
+    EXPECT(plist.size() == 1);
+    EXPECT(serialize_pending_surfaces_json(plist).find("\"async\":true") != std::string::npos);
+
+    std::string cls;
+    EXPECT(format_agent_island_pill_summary({}, {}, plist, "", cls) == "1 待验收" && cls == "alert");
+    EXPECT(should_show_agent_island_pill({}, {}, plist, "", false));
+
+    ApprovalRequestInfo apr;
+    apr.id = "apr-inbox";
+    apr.client_id = "codex";
+    EXPECT(format_agent_island_pill_summary({}, {apr}, plist, "", cls) == "2 待处理" && cls == "alert");
+
+    EXPECT(resolve_pending_surface("sf-async-1", "dismiss", true, "{}"));
+    EXPECT(list_pending_surfaces().empty());
+    EXPECT(!get_pending_surface_info("sf-async-1", info));
+
+    if (prev_xdg_raw) setenv("XDG_RUNTIME_DIR", prev_xdg.c_str(), 1);
+    else unsetenv("XDG_RUNTIME_DIR");
+    unsetenv("SPINEL_SURFACE_DIR");
+    unsetenv("SPINEL_AGENT_RUNTIME_DIR");
+    unsetenv("SPINEL_TASK_INBOX_FILE");
+    unsetenv("SPINEL_AGENT_PERMS_FILE");
+    reset_agent_tracker_for_tests();
+    reset_os_atomics_for_tests();
+    fs::remove_all(base, ec);
+}
+
 
 }  // namespace
 
@@ -1099,6 +1222,7 @@ void run_sandbox_ai_tests() {
     test_ai_os_stage2_mcp();
     test_ai_os_stage3_integration();
     test_ai_os_ephemeral_surface_and_intent_engine();
+    test_phase2_context_and_island_inbox();
 }
 
 }  // namespace spinel_test

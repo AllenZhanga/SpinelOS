@@ -914,10 +914,30 @@ SurfaceSpec build_handoff_surface_spec(const std::string &query, const std::stri
     spec.badge = "HANDOFF";
     spec.tone = "warn";
 
+    spinel::context::FilesContextSnapshot fctx;
+    bool has_files = spinel::context::read_files_context_snapshot(fctx);
+    spinel::context::TerminalContextSnapshot tctx;
+    bool has_term = spinel::context::read_terminal_context_snapshot(tctx);
+
+    std::string ctx_summary;
+    if (has_files) {
+        ctx_summary += "文件管理器: " + fctx.cwd;
+        if (!fctx.selected_paths.empty()) {
+            ctx_summary += "（已选 " + std::to_string(fctx.selected_paths.size()) + " 项）";
+        }
+    }
+    if (has_term) {
+        if (!ctx_summary.empty()) ctx_summary += " · ";
+        ctx_summary += "终端: " + (!tctx.cwd.empty() ? tctx.cwd : tctx.title);
+    }
+
     std::ostringstream b;
     b << "["
-      << "{\"type\":\"summary\",\"text\":\"" << json_escape(query) << "\"},"
-      << "{\"type\":\"note\",\"text\":\"SpinelOS 内建 Micro-Agent 专注于单次诊断、检索与安全批处理计划，保持零持久化状态与可回滚边界。点击“写入 Task Inbox”即可自动打包桌面上下文并交由外部 Agent 接管。\"}"
+      << "{\"type\":\"summary\",\"text\":\"" << json_escape(query) << "\"},";
+    if (!ctx_summary.empty()) {
+        b << "{\"type\":\"note\",\"text\":\"已自动捕获工作现场：" << json_escape(ctx_summary) << "\"},";
+    }
+    b << "{\"type\":\"note\",\"text\":\"SpinelOS 内建 Micro-Agent 专注于单次诊断、检索与安全批处理计划，保持零持久化状态与可回滚边界。点击“写入 Task Inbox”即可自动打包桌面上下文并交由外部 Agent 接管。\"}"
       << "]";
     spec.blocks_json = b.str();
     spec.actions = {
@@ -927,6 +947,9 @@ SurfaceSpec build_handoff_surface_spec(const std::string &query, const std::stri
     };
     spec.handoff_title = trim_copy(query).empty() ? "AI 助手待处理任务" : trim_copy(query).substr(0, 80);
     spec.handoff_notes = query;
+    if (!ctx_summary.empty()) {
+        spec.handoff_notes += "\n\n[自动附带现场] " + ctx_summary;
+    }
     return spec;
 }
 
@@ -973,8 +996,16 @@ bool dispatch_intent_to_surface_stream(const std::string &query,
         return true;
     }
 
+    std::vector<std::string> effective_paths = paths;
+    if (effective_paths.empty()) {
+        spinel::context::FilesContextSnapshot fctx;
+        if (spinel::context::read_files_context_snapshot(fctx) && !fctx.selected_paths.empty()) {
+            effective_paths = fctx.selected_paths;
+        }
+    }
+
     auto skills = load_intent_skills();
-    IntentSkillSpec skill = select_skill_for_intent(q, paths, skills);
+    IntentSkillSpec skill = select_skill_for_intent(q, effective_paths, skills);
 
     {
         IntentStreamEvent ev;
@@ -996,12 +1027,12 @@ bool dispatch_intent_to_surface_stream(const std::string &query,
             ctx << ",\n  \"doctor\": " << collect_doctor_context_json();
         } else if (c == "home_finder") {
             ctx << ",\n  \"home_files\": " << collect_home_finder_json(28);
-        } else if (c == "files_meta" && !paths.empty()) {
-            ctx << ",\n  \"selected_paths\": " << collect_paths_meta_json(paths);
+        } else if (c == "files_meta" && !effective_paths.empty()) {
+            ctx << ",\n  \"selected_paths\": " << collect_paths_meta_json(effective_paths);
         }
     }
-    if (!paths.empty()) {
-        ctx << ",\n  \"paths_count\": " << paths.size();
+    if (!effective_paths.empty()) {
+        ctx << ",\n  \"paths_count\": " << effective_paths.size();
     }
     ctx << "\n}";
 

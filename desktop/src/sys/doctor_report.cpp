@@ -20,23 +20,6 @@ namespace fs = std::filesystem;
 
 namespace {
 
-bool is_hex_pair(const std::string &s, size_t pos) {
-    return pos + 1 < s.size() &&
-           std::isxdigit(static_cast<unsigned char>(s[pos])) &&
-           std::isxdigit(static_cast<unsigned char>(s[pos + 1]));
-}
-
-bool is_mac_at(const std::string &s, size_t pos) {
-    if (pos + 17 > s.size()) return false;
-    if (pos > 0 && std::isxdigit(static_cast<unsigned char>(s[pos - 1]))) return false;
-    if (pos + 17 < s.size() && std::isxdigit(static_cast<unsigned char>(s[pos + 17]))) return false;
-    for (int g = 0; g < 6; ++g) {
-        if (!is_hex_pair(s, pos + g * 3)) return false;
-        if (g < 5 && s[pos + g * 3 + 2] != ':') return false;
-    }
-    return true;
-}
-
 bool proc_running_name(const char *exact_name) {
     std::string out;
     int rc = 1;
@@ -52,108 +35,7 @@ bool proc_running_pattern(const char *pat) {
 }  // namespace
 
 std::string redact_sensitive_text(const std::string &raw) {
-    std::string out;
-    out.reserve(raw.size());
-
-    auto is_delim = [](char ch) {
-        return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' ||
-               ch == '"' || ch == '\'' || ch == '&' || ch == ',' || ch == ')';
-    };
-
-    std::string lower;
-    lower.resize(raw.size());
-    for (size_t i = 0; i < raw.size(); ++i) {
-        lower[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(raw[i])));
-    }
-
-    static const char *kSecretKeys[] = {
-        "password=", "password:", "passwd=", "psk=", "wifi-sec.psk:",
-        "token=", "secret=", "api_key=", "api_key:", "bearer "
-    };
-
-    for (size_t i = 0; i < raw.size();) {
-        // 1. Mask /home/<user>
-        if (raw.compare(i, 6, "/home/") == 0 && (i == 0 || !std::isalnum(static_cast<unsigned char>(raw[i - 1])))) {
-            size_t end = i + 6;
-            while (end < raw.size() && raw[end] != '/' && !is_delim(raw[end]) && raw[end] != ':') {
-                ++end;
-            }
-            if (end > i + 6) {
-                out += "/home/<REDACTED>";
-                i = end;
-                continue;
-            }
-        }
-
-        // 2. Mask URL user[:pass]@host credentials
-        if (raw.compare(i, 3, "://") == 0) {
-            out += "://";
-            i += 3;
-            size_t scan = i;
-            size_t at_pos = std::string::npos;
-            while (scan < raw.size() && raw[scan] != '/' && !is_delim(raw[scan])) {
-                if (raw[scan] == '@') {
-                    at_pos = scan;
-                    break;
-                }
-                ++scan;
-            }
-            if (at_pos != std::string::npos && at_pos > i) {
-                out += "***@";
-                i = at_pos + 1;
-            }
-            continue;
-        }
-
-        // 3. Mask key=secret / key:secret tokens
-        bool matched_secret = false;
-        for (const char *k : kSecretKeys) {
-            size_t klen = std::strlen(k);
-            if (lower.compare(i, klen, k) == 0 &&
-                (i == 0 || !std::isalnum(static_cast<unsigned char>(lower[i - 1])))) {
-                out.append(raw, i, klen);
-                i += klen;
-                while (i < raw.size() && (raw[i] == ' ' || raw[i] == '\t')) {
-                    out += raw[i++];
-                }
-                while (i < raw.size() && !is_delim(raw[i])) {
-                    ++i;
-                }
-                out += "<REDACTED>";
-                matched_secret = true;
-                break;
-            }
-        }
-        if (matched_secret) continue;
-
-        // 3b. Mask OpenAI / DeepSeek style API keys (sk-...)
-        if (raw.compare(i, 3, "sk-") == 0 &&
-            (i == 0 || (!std::isalnum(static_cast<unsigned char>(raw[i - 1])) &&
-                        raw[i - 1] != '_' && raw[i - 1] != '-'))) {
-            size_t end = i + 3;
-            while (end < raw.size() &&
-                   (std::isalnum(static_cast<unsigned char>(raw[end])) ||
-                    raw[end] == '_' || raw[end] == '-')) {
-                ++end;
-            }
-            if (end - i >= 11) {
-                out += "sk-<REDACTED>";
-                i = end;
-                continue;
-            }
-        }
-
-        // 4. Mask MAC / BSSID addresses
-        if (is_mac_at(raw, i)) {
-            out.append(raw, i, 8);  // keep OUI XX:XX:XX
-            out += ":**:**:**";
-            i += 17;
-            continue;
-        }
-
-        out += raw[i++];
-    }
-    return out;
+    return redact_sensitive_text_ex(raw, true);
 }
 
 GpuDriverUpdateInfo collect_gpu_driver_update_info(GCancellable *cancel) {

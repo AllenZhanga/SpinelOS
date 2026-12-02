@@ -180,6 +180,8 @@ struct TermWin {
     bool search_visible = false;
     TermTheme theme;
     guint theme_timer = 0;
+    guint ctx_debounce_timer = 0;
+    std::string last_published_ctx_sig;
 };
 
 TermTab *find_tab(TermWin *w, uint64_t id) {
@@ -347,6 +349,55 @@ void update_window_title_and_tabs(TermWin *w) {
     }
 }
 
+void publish_terminal_context_now(TermWin *w) {
+    if (!w) return;
+    TermTab *tab = active_tab(w);
+    if (!tab || tab->closing || !tab->vte) return;
+
+    std::string cwd = get_tab_cwd(tab);
+    std::string title = tab->title;
+    glong cursor_col = 0;
+    glong cursor_row = 0;
+    vte_terminal_get_cursor_position(tab->vte, &cursor_col, &cursor_row);
+    glong cols = std::max<glong>(1, vte_terminal_get_column_count(tab->vte));
+    glong rows = std::max<glong>(1, vte_terminal_get_row_count(tab->vte));
+    glong start_row = std::max<glong>(0, cursor_row - 100);
+    glong end_row = cursor_row + rows;
+
+    std::string tail;
+    gsize len = 0;
+    char *raw = vte_terminal_get_text_range_format(
+        tab->vte, VTE_FORMAT_TEXT, start_row, 0, end_row, cols - 1, &len);
+    if (raw) {
+        tail.assign(raw, len > 0 ? len : std::strlen(raw));
+        g_free(raw);
+    }
+
+    size_t h = std::hash<std::string>{}(tail);
+    std::string sig = cwd + "|" + title + "|" + std::to_string(tail.size()) + "|" + std::to_string(h);
+    if (sig != w->last_published_ctx_sig) {
+        w->last_published_ctx_sig = sig;
+        spinel::context::write_terminal_context_snapshot(cwd, title, tail);
+    }
+}
+
+gboolean on_ctx_debounce_fire(gpointer user_data) {
+    auto *w = static_cast<TermWin *>(user_data);
+    if (!w) return G_SOURCE_REMOVE;
+    w->ctx_debounce_timer = 0;
+    publish_terminal_context_now(w);
+    return G_SOURCE_REMOVE;
+}
+
+void schedule_terminal_context_publish(TermWin *w, guint delay_ms = 350) {
+    if (!w) return;
+    if (w->ctx_debounce_timer) {
+        g_source_remove(w->ctx_debounce_timer);
+        w->ctx_debounce_timer = 0;
+    }
+    w->ctx_debounce_timer = g_timeout_add(delay_ms, on_ctx_debounce_fire, w);
+}
+
 void select_tab(TermWin *w, uint64_t tab_id) {
     TermTab *tab = find_tab(w, tab_id);
     if (!w || !tab || tab->closing) return;
@@ -355,6 +406,7 @@ void select_tab(TermWin *w, uint64_t tab_id) {
     gtk_stack_set_visible_child_name(GTK_STACK(w->stack), page_name.c_str());
     update_window_title_and_tabs(w);
     if (tab->vte) gtk_widget_grab_focus(GTK_WIDGET(tab->vte));
+    schedule_terminal_context_publish(w, 120);
 }
 
 void detach_tab_signals(TermTab *tab) {
@@ -499,6 +551,7 @@ void on_vte_spawned(VteTerminal *, GPid pid, GError *err, gpointer user_data) {
         return;
     }
     tab->child_pid = pid;
+    schedule_terminal_context_publish(ref->win, 250);
 }
 
 struct IdleCloseTab {
@@ -534,13 +587,21 @@ void on_vte_child_exited(VteTerminal *, gint, gpointer user_data) {
 void on_vte_termprop_changed(VteTerminal *vte, const char *prop_name, gpointer user_data) {
     auto *ref = static_cast<TabRef *>(user_data);
     if (!ref || !prop_name) return;
-    if (std::strcmp(prop_name, VTE_TERMPROP_XTERM_TITLE) != 0) return;
     TermTab *tab = find_tab(ref->win, ref->tab_id);
     if (!tab || tab->closing) return;
-    const char *t = vte_terminal_get_termprop_string_by_id(vte, VTE_PROPERTY_ID_XTERM_TITLE, nullptr);
-    tab->title = (t && *t) ? t : "终端";
-    if (tab->tab_title_lbl) gtk_label_set_text(GTK_LABEL(tab->tab_title_lbl), tab->title.c_str());
-    if (tab->id == ref->win->active_tab_id) update_window_title_and_tabs(ref->win);
+    if (std::strcmp(prop_name, VTE_TERMPROP_XTERM_TITLE) == 0) {
+        const char *t = vte_terminal_get_termprop_string_by_id(vte, VTE_PROPERTY_ID_XTERM_TITLE, nullptr);
+        tab->title = (t && *t) ? t : "终端";
+        if (tab->tab_title_lbl) gtk_label_set_text(GTK_LABEL(tab->tab_title_lbl), tab->title.c_str());
+        if (tab->id == ref->win->active_tab_id) {
+            update_window_title_and_tabs(ref->win);
+            schedule_terminal_context_publish(ref->win, 250);
+        }
+    } else if (std::strcmp(prop_name, VTE_TERMPROP_CURRENT_DIRECTORY_URI) == 0) {
+        if (tab->id == ref->win->active_tab_id) {
+            schedule_terminal_context_publish(ref->win, 200);
+        }
+    }
 }
 
 void on_vte_ctx_action(GtkButton *btn, gpointer user_data) {
@@ -854,6 +915,7 @@ gboolean on_theme_poll(gpointer user_data) {
         w->theme = latest;
         apply_css_theme(w);
     }
+    publish_terminal_context_now(w);
     return G_SOURCE_CONTINUE;
 }
 
@@ -989,6 +1051,10 @@ void build_terminal_window(GtkApplication *app, const LaunchOptions &opts) {
         if (tw->theme_timer) {
             g_source_remove(tw->theme_timer);
             tw->theme_timer = 0;
+        }
+        if (tw->ctx_debounce_timer) {
+            g_source_remove(tw->ctx_debounce_timer);
+            tw->ctx_debounce_timer = 0;
         }
         if (tw->css) {
             if (GdkDisplay *d = gdk_display_get_default()) {

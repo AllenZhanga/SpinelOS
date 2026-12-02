@@ -61,4 +61,4 @@ fi
 login_args=()
 if [[ $password_login == true ]]; then login_args+=(--password-login); fi
 sudo bash "$payload/usr/local/bin/spinel-ime-install" --source "$payload" "${login_args[@]}"
-echo 'SpinelOS components updated. Fcitx packages removed. Reboot to enter the new default input session.'
+echo 'SpinelOS components updated. Reboot if system login or core services changed.'
