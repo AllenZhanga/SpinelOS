@@ -360,6 +360,13 @@
       shiftSwitch.setAttribute("aria-checked", String(enabled));
       shiftSwitch.disabled = !data.installed || !data.running;
     }
+    const fuzzyPinyin = document.getElementById("ime-fuzzy-pinyin");
+    if (fuzzyPinyin) {
+      const enabled = Boolean(data.fuzzy_pinyin);
+      fuzzyPinyin.classList.toggle("is-on", enabled);
+      fuzzyPinyin.setAttribute("aria-checked", String(enabled));
+      fuzzyPinyin.disabled = !data.installed || !data.running;
+    }
   };
 
   document.getElementById("ime-page-size")?.addEventListener("change", (event) => {
@@ -368,6 +375,10 @@
   document.getElementById("ime-shift-switch")?.addEventListener("click", (event) => {
     const enabled = event.currentTarget.getAttribute("aria-checked") !== "true";
     sendCommand(buildKvCommand("ime:preferences-set", { shift_switch: String(enabled) }));
+  });
+  document.getElementById("ime-fuzzy-pinyin")?.addEventListener("click", (event) => {
+    const enabled = event.currentTarget.getAttribute("aria-checked") !== "true";
+    sendCommand(buildKvCommand("ime:preferences-set", { fuzzy_pinyin: String(enabled) }));
   });
 
   window.__spinelImeFeedback = (ok, msg) => showFeedback("ime-feedback", msg || "", !ok);

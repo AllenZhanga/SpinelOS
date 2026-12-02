@@ -13,16 +13,18 @@ int main(int argc, char **argv) {
     std::string query;
     std::string binary_path, output_path, english_path;
     std::size_t limit = 9;
+    bool fuzzy = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view option(argv[i]);
         if (option == "--help") {
             std::cout << "Usage: spinel-ime-query (--dictionary TSV | --binary SPINDICT) --query PINYIN [--limit 1..32]\n"
-                         "                       [--english-dictionary WORDS.tsv]\n"
+                         "                       [--english-dictionary WORDS.tsv] [--fuzzy]\n"
                          "       spinel-ime-query --dictionary TSV --compile SPINDICT\n"
                          "       spinel-ime-query --binary OLD_SPINDICT --compile NEW_SPINDICT\n"
                          "Dictionary rows contain word, spaced pinyin and optional integer frequency, separated by tabs.\n";
             return 0;
         }
+        if (option == "--fuzzy") { fuzzy = true; continue; }
         if (i + 1 == argc) {
             std::cerr << "Missing value for " << option << '\n';
             return 2;
@@ -76,7 +78,7 @@ int main(int argc, char **argv) {
             const auto loaded = english.load_file(english_path);
             if (!loaded.ok) { std::cerr << loaded.error << '\n'; return 1; }
         }
-        const spinel::ime::Decoder decoder(dictionary, nullptr, english_path.empty() ? nullptr : &english);
+        const spinel::ime::Decoder decoder(dictionary, nullptr, english_path.empty() ? nullptr : &english, fuzzy);
         const auto start = std::chrono::steady_clock::now();
         const auto candidates = english_path.empty() ? decoder.decode(query, limit) : decoder.candidates(query, limit);
         const auto duration = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start);

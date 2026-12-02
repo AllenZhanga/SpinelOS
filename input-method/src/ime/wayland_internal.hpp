@@ -294,7 +294,7 @@ struct Frontend {
 #if SPINEL_HAS_XIM
         if (!result.active && xim && xim->active()) { result.active = true; result.chinese = xim->chinese(); result.learning = false; }
 #endif
-        result.preferences = {options.page_size, options.shift_switch, options.light};
+        result.preferences = {options.page_size, options.shift_switch, options.light, options.fuzzy_pinyin};
         result.dictionary_entries = dictionary.size();
         return result;
     }

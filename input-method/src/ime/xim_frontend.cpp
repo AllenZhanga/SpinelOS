@@ -46,7 +46,8 @@ struct Context {
     std::size_t preedit_limit = max_text_bytes;
     std::uint64_t preedit_revision = 0, callback_epoch = 0;
     std::uint32_t debug_flags = 0;
-    Context(const Dictionary &dictionary, Preferences preferences, bool chinese) : decoder(dictionary), session(decoder, preferences.page_size) { session.set_chinese(chinese); }
+    Context(const Dictionary &dictionary, Preferences preferences, bool chinese)
+        : decoder(dictionary, nullptr, nullptr, preferences.fuzzy_pinyin), session(decoder, preferences.page_size) { session.set_chinese(chinese); }
 };
 struct Client {
     xcb_window_t window = 0, communication = 0;
@@ -752,7 +753,10 @@ void XimFrontend::set_chinese(bool enabled) {
 }
 void XimFrontend::set_preferences(Preferences preferences) {
     impl_->preferences = preferences;
-    for (const auto &[window, client] : impl_->clients) for (const auto &[id, context] : client->contexts) context->session.set_page_size(preferences.page_size);
+    for (const auto &[window, client] : impl_->clients) for (const auto &[id, context] : client->contexts) {
+        context->decoder.set_fuzzy_pinyin(preferences.fuzzy_pinyin);
+        context->session.set_page_size(preferences.page_size);
+    }
     impl_->draw_popup();
 }
 

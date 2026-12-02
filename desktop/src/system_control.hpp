@@ -129,6 +129,7 @@ struct ImeStatusSnapshot {
     bool active_zh = false;
     bool traditional = false;
     bool shift_switch = true;
+    bool fuzzy_pinyin = false;
     int page_size = 7;
     std::uint64_t dictionary_entries = 0;
 };

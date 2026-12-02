@@ -51,6 +51,8 @@ int main(int argc, char **argv) {
         cli({"status"}); cli({"english"}); require(!query_native_input().chinese, "CLI did not select English");
         cli({"toggle"}); require(query_native_input().chinese, "CLI did not switch back to Chinese");
         cli({"set", "page-size", "5"}); require(query_native_input().preferences.page_size == 5, "CLI did not set candidate count");
+        cli({"set", "fuzzy-pinyin", "on"}); require(query_native_input().preferences.fuzzy_pinyin, "CLI did not enable fuzzy pinyin");
+        cli({"set", "fuzzy-pinyin", "off"}); require(!query_native_input().preferences.fuzzy_pinyin, "CLI did not disable fuzzy pinyin");
         cli({"set", "page-size", "10"}, 2); require(query_native_input().preferences.page_size == 5, "invalid CLI arguments changed settings");
         const auto launch_probe = (std::filesystem::path(__FILE__).parent_path() / "ime_launch_probe.py").string();
         const auto launch_result = (std::filesystem::path(runtime) / "launch-result").string();
@@ -122,7 +124,7 @@ int main(int argc, char **argv) {
         require(read(path) == before && query_native_input().preferences == preferences, "invalid update partially changed preferences");
         std::cout << "PASS typed validation and atomic rejection of invalid updates\n";
 
-        patch = {}; patch.page_size = 5; patch.shift_switch = false; patch.light = false;
+        patch = {}; patch.page_size = 5; patch.shift_switch = false; patch.light = false; patch.fuzzy_pinyin = true;
         require(set_native_input_preferences(patch, error), "cannot save restart preferences");
         const auto expected = query_native_input().preferences;
         auto stopped = service.stop();
