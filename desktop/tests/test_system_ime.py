@@ -132,6 +132,7 @@ with tempfile.TemporaryDirectory(prefix='spinel-system-ime-') as tmp:
     assert (installed / 'etc/xdg/labwc/autostart').read_text().count('/usr/local/bin/spinel-ime-session') == 1
     assert (installed / 'etc/systemd/system-preset/00-spinel-network.preset').read_bytes() == (repo / 'archiso/airootfs/etc/systemd/system-preset/00-spinel-network.preset').read_bytes()
     dependencies = subprocess.check_output(['ldd', str(old)], text=True)
+    assert 'libxkbcommon-x11' in dependencies
     assert not any(name in dependencies for name in ['libfcitx', 'librime', 'libyaml-cpp', 'libwebkit', 'libgtk-', 'libQt'])
     # IME-only payloads must not remove an existing fallback desktop UI.
     saved_ui = root / 'saved-ui'
