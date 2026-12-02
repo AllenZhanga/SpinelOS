@@ -22,9 +22,10 @@ public:
     Snapshot snapshot() const;
     bool busy() const;
     bool cancelled() const { return cancel_requested_.load(); }
+    bool has_structured_progress() const { return structured_progress_.load(); }
     void request_cancel();
     void log(const std::string &line);
-    void progress(int percent, const std::string &label);
+    void progress(int percent, const std::string &label, bool structured = false);
     void result(int code, const std::string &action);
     process::Result command(process::Options options, process::Output output = {}, bool interruptible = false);
 private:
@@ -33,6 +34,7 @@ private:
     mutable std::mutex mutex_;
     Snapshot snapshot_;
     std::atomic<bool> cancel_requested_{false};
+    std::atomic<bool> structured_progress_{false};
     GCancellable *cancel_ = g_cancellable_new();
     GMainContext *context_ = g_main_context_ref_thread_default();
     GSource *notification_ = nullptr;

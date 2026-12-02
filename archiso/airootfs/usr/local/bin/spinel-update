@@ -243,10 +243,17 @@ resolve_relay_tls_pin() {
   return 0
 }
 
+emit_ota_prog() {
+  if [[ "${NO_KILL_WEBUI}" -eq 1 && "${JSON_OUT}" -eq 0 ]]; then
+    printf '__SPINEL_PROG__:%s:%s\n' "$1" "$2"
+  fi
+}
+
 curl_fetch() {
   local url="$1"
   local out="$2"
   local show_prog="${3:-0}"
+  local total_bytes="${4:-0}"
   local -a args=(-f --connect-timeout 12 --max-time 300)
   if [[ "${SAME_ORIGIN_RELAY}" -eq 1 ]]; then
     if [[ "${url}" == https://* ]]; then
@@ -262,7 +269,35 @@ curl_fetch() {
   else
     args+=(-L)
   fi
-  if [[ "${show_prog}" == "1" ]]; then
+  if [[ "${show_prog}" == "1" && "${NO_KILL_WEBUI}" -eq 1 && "${JSON_OUT}" -eq 0 ]]; then
+    args+=(-sS)
+    rm -f "${out}"
+    curl "${args[@]}" -o "${out}" "${url}" &
+    local dl_pid=$!
+    local last_sz=0 cur_sz=0 spd=0 pct=5 cur_mb="" tot_mb="" spd_str=""
+    while kill -0 "${dl_pid}" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' "/proc/${dl_pid}/status" 2>/dev/null; do
+      sleep 0.5
+      if [[ -f "${out}" ]]; then
+        cur_sz="$(wc -c < "${out}" 2>/dev/null || echo 0)"
+      else
+        cur_sz=0
+      fi
+      spd=$(( (cur_sz - last_sz) * 2 ))
+      [[ "${spd}" -lt 0 ]] && spd=0
+      last_sz="${cur_sz}"
+      cur_mb="$(awk -v b="${cur_sz}" 'BEGIN{printf "%.1f", b/1048576}')"
+      spd_str="$(awk -v s="${spd}" 'BEGIN{if(s>=1048576) printf "%.1f MB/s", s/1048576; else printf "%.0f KB/s", s/1024}')"
+      if [[ "${total_bytes}" =~ ^[0-9]+$ && "${total_bytes}" -gt 0 ]]; then
+        pct="$(awk -v c="${cur_sz}" -v t="${total_bytes}" 'BEGIN{p=int(c*57/t)+5; if(p<5)p=5; if(p>62)p=62; print p}')"
+        tot_mb="$(awk -v b="${total_bytes}" 'BEGIN{printf "%.1f", b/1048576}')"
+        emit_ota_prog "${pct}" "正在下载更新包 (${cur_mb} / ${tot_mb} MB · ${spd_str})"
+      else
+        emit_ota_prog "25" "正在下载更新包 (${cur_mb} MB · ${spd_str})"
+      fi
+    done
+    wait "${dl_pid}"
+    return $?
+  elif [[ "${show_prog}" == "1" ]]; then
     args+=(--progress-bar)
   elif [[ "${JSON_OUT}" -eq 1 ]]; then
     args+=(-s)
@@ -517,6 +552,7 @@ apply_stage_and_restart() {
 
   local pre_snap="" post_snap=""
   if is_btrfs_snapper_ready; then
+    emit_ota_prog 74 "正在创建升级前 Btrfs 系统快照..."
     pre_snap="$(snapper_create_checkpoint pre "spinel-update ${prev_ver} -> ${ver} (${MODE})")"
     if [[ -n "${pre_snap}" ]]; then
       echo "==> 已创建升级前 Btrfs 系统快照 #${pre_snap}"
@@ -545,6 +581,7 @@ apply_stage_and_restart() {
   trap 'on_apply_error' ERR
 
   if [[ "${MODE}" != "ui" ]]; then
+    emit_ota_prog 80 "正在安装系统组件、输入法与桌面界面..."
     for dependency in "${SPINEL_APP_RUNTIME_PKGS[@]}"; do
       if ! pacman -Qq "$dependency" >/dev/null 2>&1; then
         pacman -S --noconfirm --needed "$dependency"
@@ -607,6 +644,7 @@ apply_stage_and_restart() {
   fi
 
   if [[ "${MODE}" == "full" ]]; then
+    emit_ota_prog 86 "正在同步系统软件包、主题与底层服务 (--full)..."
     echo "==> Updating system packages, SpinelDark theme, Plymouth splash, labwc & system scripts (--full)..."
     local -a missing_pkgs=()
     local pkg_item
@@ -674,10 +712,12 @@ apply_stage_and_restart() {
     gtk-update-icon-cache -f /usr/share/icons/hicolor 2>/dev/null || true
 
     if [[ -f /etc/mkinitcpio.conf ]] && ! grep -q '\bplymouth\b' /etc/mkinitcpio.conf; then
+      emit_ota_prog 91 "正在重新生成 initramfs 与 GRUB 启动配置..."
       echo "==> Enabling Plymouth boot splash in /etc/mkinitcpio.conf..."
       sed -i 's/\budev\b/udev plymouth/' /etc/mkinitcpio.conf
       mkinitcpio -P
     elif [[ -f /etc/mkinitcpio.conf ]]; then
+      emit_ota_prog 91 "正在重新生成 initramfs 与 GRUB 启动配置..."
       mkinitcpio -P
     fi
     if [[ -f /etc/default/grub ]]; then
@@ -744,10 +784,13 @@ apply_stage_and_restart() {
   fi
 
   if [[ -n "${pre_snap}" ]]; then
+    emit_ota_prog 96 "正在创建升级后快照并热重启桌面..."
     post_snap="$(snapper_create_checkpoint post "spinel-update ${ver} complete" "${pre_snap}")"
     if [[ -n "${post_snap}" ]]; then
       echo "==> 已创建升级后 Btrfs 系统快照 #${post_snap}"
     fi
+  else
+    emit_ota_prog 96 "正在热重启桌面外壳与输入法服务..."
   fi
   write_upgrade_state "committed" "${prev_ver}" "${ver}" "${MODE}" "${pre_snap}" "${post_snap}"
   trap - ERR
@@ -875,6 +918,7 @@ RESTART_EOF
     fi
   fi
 
+  emit_ota_prog 99 "Spinel OS 升级即将完成..."
   echo "==> 升级完成！当前 SpinelOS 版本: ${ver}"
   if [[ "${MODE}" == "full" ]]; then
     echo "    提示：若本次包含 Plymouth/GRUB/内核更新，建议方便时重启一次系统使底层配置完全生效。"
@@ -961,6 +1005,7 @@ if [[ "${SUBCMD}" == "offline" ]]; then
   fi
   STAGE_DIR="${WORK_DIR}/stage"
   mkdir -p "${STAGE_DIR}"
+  emit_ota_prog 25 "正在解压离线更新包..."
   echo "==> 正在解压离线更新包 ${OFFLINE_BUNDLE} (模式: ${MODE})..."
   if [[ "${OFFLINE_BUNDLE}" == *.tar.zst ]]; then
     tar --zstd -xf "${OFFLINE_BUNDLE}" -C "${STAGE_DIR}"
@@ -1000,6 +1045,7 @@ if [[ ! -r ${OTA_PUBKEY} ]] || ! command -v openssl >/dev/null 2>&1; then
   exit 1
 fi
 
+emit_ota_prog 2 "正在获取并验证 OTA 版本清单..."
 if ! curl_fetch "${OTA_BASE_URL}/latest.json" "${MANIFEST}" 0; then
   if [[ "${JSON_OUT}" -eq 1 ]]; then
     printf '{"ok":false,"error":"fetch_manifest_failed","current_version":"%s"}\n' "$(json_escape "${CUR_VER}")"
@@ -1115,9 +1161,11 @@ if [[ "${YES}" -eq 0 ]]; then
 fi
 
 BUNDLE_FILE="${WORK_DIR}/${BUNDLE_NAME}"
+emit_ota_prog 5 "正在准备下载更新包 ${BUNDLE_NAME}..."
 echo "==> [1/4] 正在下载更新包 ${BUNDLE_NAME} (${LATEST_VER})..."
-curl_fetch "${OTA_BASE_URL}/${BUNDLE_NAME}" "${BUNDLE_FILE}" 1
+curl_fetch "${OTA_BASE_URL}/${BUNDLE_NAME}" "${BUNDLE_FILE}" 1 "${BUNDLE_SIZE:-0}"
 
+emit_ota_prog 64 "正在校验更新包 SHA256 完整性..."
 echo "==> [2/4] 正在校验 SHA256 完整性..."
 GOT_SHA="$(sha256sum "${BUNDLE_FILE}" | awk '{print $1}')"
 if [[ "${GOT_SHA}" != "${BUNDLE_SHA}" ]]; then
@@ -1128,6 +1176,7 @@ echo "    SHA256 验证通过 (${GOT_SHA})"
 
 STAGE_DIR="${WORK_DIR}/stage"
 mkdir -p "${STAGE_DIR}"
+emit_ota_prog 68 "正在解压更新包..."
 echo "==> [3/4] 正在解压并部署文件 (模式: ${MODE})..."
 if [[ "${BUNDLE_NAME}" == *.tar.zst ]]; then
   tar --zstd -xf "${BUNDLE_FILE}" -C "${STAGE_DIR}"
@@ -1135,5 +1184,6 @@ else
   tar -xf "${BUNDLE_FILE}" -C "${STAGE_DIR}"
 fi
 
+emit_ota_prog 72 "正在应用系统更新并重启桌面组件..."
 echo "==> [4/4] 正在应用系统组件与桌面重启..."
 handoff_or_apply "${STAGE_DIR}" "${LATEST_VER}" "${MANIFEST}"
