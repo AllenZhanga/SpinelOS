@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -1332,4 +1333,585 @@ int run_sandbox_clipboard_daemon() {
     if (h2s > 1) ::kill(h2s, SIGTERM);
     if (s2h > 1) ::kill(s2h, SIGTERM);
     return 0;
+}
+
+namespace {
+
+bool is_sandbox_diff_noise(const std::string &rel) {
+    static const char *kPrefixNoise[] = {
+        ".cache/",
+        ".dbus/",
+        ".local/share/Trash/",
+        ".local/share/gvfs-metadata/",
+        ".config/gtk-3.0/",
+        ".config/gtk-4.0/",
+        ".config/fontconfig/",
+        ".config/pulse/",
+        ".config/dconf/",
+        ".config/ibus/",
+    };
+    for (const char *pfx : kPrefixNoise) {
+        size_t len = std::strlen(pfx);
+        if (rel == std::string(pfx, len - 1) || rel.compare(0, len, pfx) == 0) {
+            return true;
+        }
+    }
+    if (rel == ".Xauthority" || rel == ".ICEauthority" ||
+        rel == ".local/share/recently-used.xbel" ||
+        rel == ".bash_history" || rel == ".zsh_history") {
+        return true;
+    }
+    if (rel.size() > 5 && rel.compare(rel.size() - 5, 5, ".lock") == 0) return true;
+    if (rel.find(".tmp.") != std::string::npos) return true;
+    return false;
+}
+
+bool read_bytes_for_diff(const fs::path &p, std::string &out, size_t max_bytes = 65536) {
+    out.clear();
+    std::ifstream ifs(p, std::ios::binary);
+    if (!ifs.is_open()) return false;
+    std::ostringstream oss;
+    char buf[4096];
+    size_t got_total = 0;
+    while (ifs.good() && got_total < max_bytes) {
+        ifs.read(buf, std::min(sizeof(buf), max_bytes - got_total));
+        std::streamsize n = ifs.gcount();
+        if (n <= 0) break;
+        oss.write(buf, n);
+        got_total += static_cast<size_t>(n);
+    }
+    out = oss.str();
+    return true;
+}
+
+bool files_identical_bytes(const fs::path &a, const fs::path &b, uint64_t known_size) {
+    std::error_code ec;
+    uint64_t sb = fs::file_size(b, ec);
+    if (ec || sb != known_size) return false;
+    if (known_size == 0) return true;
+
+    std::ifstream fa(a, std::ios::binary);
+    std::ifstream fb(b, std::ios::binary);
+    if (!fa.is_open() || !fb.is_open()) return false;
+    char ba[8192];
+    char bb[8192];
+    while (fa.good() && fb.good()) {
+        fa.read(ba, sizeof(ba));
+        fb.read(bb, sizeof(bb));
+        std::streamsize na = fa.gcount();
+        std::streamsize nb = fb.gcount();
+        if (na != nb) return false;
+        if (na <= 0) break;
+        if (std::memcmp(ba, bb, static_cast<size_t>(na)) != 0) return false;
+    }
+    return fa.eof() && fb.eof();
+}
+
+bool looks_like_text(const std::string &s) {
+    size_t non_print = 0;
+    size_t sample = std::min<size_t>(s.size(), 4096);
+    for (size_t i = 0; i < sample; ++i) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c == 0) return false;
+        if (c < 0x09 || (c > 0x0d && c < 0x20)) ++non_print;
+    }
+    return sample == 0 || (non_print * 20 <= sample);
+}
+
+std::string build_compact_diff_preview(const std::string &rel,
+                                       const std::string &host_txt,
+                                       const std::string &sb_txt,
+                                       bool is_added) {
+    std::vector<std::string> b_lines = split_lines(sb_txt);
+    std::ostringstream diff;
+    diff << "--- a/" << rel << "\n"
+         << "+++ b/" << rel << "\n";
+    if (is_added) {
+        size_t limit = std::min<size_t>(b_lines.size(), 18);
+        diff << "@@ -0,0 +1," << b_lines.size() << " @@\n";
+        for (size_t i = 0; i < limit; ++i) {
+            diff << "+" << b_lines[i] << "\n";
+        }
+        if (b_lines.size() > limit) {
+            diff << "... (+" << (b_lines.size() - limit) << " 行)\n";
+        }
+        return redact_sensitive_text_ex(diff.str(), false);
+    }
+
+    std::vector<std::string> a_lines = split_lines(host_txt);
+    size_t prefix = 0;
+    while (prefix < a_lines.size() && prefix < b_lines.size() && a_lines[prefix] == b_lines[prefix]) {
+        ++prefix;
+    }
+    size_t suffix = 0;
+    while (prefix + suffix < a_lines.size() &&
+           prefix + suffix < b_lines.size() &&
+           a_lines[a_lines.size() - 1 - suffix] == b_lines[b_lines.size() - 1 - suffix]) {
+        ++suffix;
+    }
+
+    size_t ctx_start = prefix > 2 ? prefix - 2 : 0;
+    size_t a_end = a_lines.size() - suffix;
+    size_t b_end = b_lines.size() - suffix;
+    diff << "@@ -" << (ctx_start + 1) << "," << (a_end - ctx_start)
+         << " +" << (ctx_start + 1) << "," << (b_end - ctx_start) << " @@\n";
+    for (size_t i = ctx_start; i < prefix; ++i) {
+        diff << " " << a_lines[i] << "\n";
+    }
+    size_t emitted = 0;
+    for (size_t i = prefix; i < a_end && emitted < 12; ++i, ++emitted) {
+        diff << "-" << a_lines[i] << "\n";
+    }
+    if (a_end - prefix > 12) {
+        diff << "... (-" << (a_end - prefix - 12) << " 行)\n";
+    }
+    emitted = 0;
+    for (size_t i = prefix; i < b_end && emitted < 16; ++i, ++emitted) {
+        diff << "+" << b_lines[i] << "\n";
+    }
+    if (b_end - prefix > 16) {
+        diff << "... (+" << (b_end - prefix - 16) << " 行)\n";
+    }
+    for (size_t i = 0; i < std::min<size_t>(suffix, 2); ++i) {
+        diff << " " << b_lines[b_end + i] << "\n";
+    }
+    return redact_sensitive_text_ex(diff.str(), false);
+}
+
+std::string sandbox_merge_store_dir() {
+    const char *env = std::getenv("SPINEL_SANDBOX_MERGE_DIR");
+    if (env && *env) return std::string(env);
+    const char *xdg = std::getenv("XDG_DATA_HOME");
+    std::string base = (xdg && *xdg) ? std::string(xdg) : (home_dir() + "/.local/share");
+    return base + "/spinelos/sandbox-merges";
+}
+
+bool is_safe_merge_id(const std::string &id) {
+    if (id.rfind("sbmerge-", 0) != 0 || id.size() > 72) return false;
+    for (unsigned char c : id) {
+        if (!std::isalnum(c) && c != '-' && c != '_') return false;
+    }
+    return true;
+}
+
+bool is_path_within(const fs::path &child, const fs::path &root) {
+    std::error_code ec;
+    fs::path cr = fs::weakly_canonical(root, ec);
+    if (ec) return false;
+    fs::path cc = fs::weakly_canonical(child, ec);
+    if (ec) return false;
+    auto it_r = cr.begin();
+    auto it_c = cc.begin();
+    for (; it_r != cr.end(); ++it_r, ++it_c) {
+        if (it_c == cc.end() || *it_r != *it_c) return false;
+    }
+    return true;
+}
+
+std::string generate_sandbox_merge_id() {
+    static std::atomic<unsigned long long> seq{0};
+    long long ts = std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::system_clock::now().time_since_epoch())
+                       .count();
+    return "sbmerge-" + std::to_string(ts) + "-" + std::to_string(seq.fetch_add(1) + 1);
+}
+
+}  // namespace
+
+bool is_valid_sandbox_rel_path(const std::string &rel, std::string &norm_out) {
+    norm_out.clear();
+    std::string t = trim_copy(rel);
+    if (t.empty() || t.front() == '/' || t.find('\0') != std::string::npos ||
+        t.find('\n') != std::string::npos || t.find('\r') != std::string::npos) {
+        return false;
+    }
+    fs::path p(t);
+    if (p.is_absolute()) return false;
+    std::vector<std::string> parts;
+    for (const auto &comp : p) {
+        std::string s = comp.string();
+        if (s.empty() || s == ".") continue;
+        if (s == "..") return false;
+        parts.push_back(std::move(s));
+    }
+    if (parts.empty()) return false;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (i > 0) norm_out += '/';
+        norm_out += parts[i];
+    }
+    return !is_sandbox_diff_noise(norm_out);
+}
+
+SandboxDiffReport collect_sandbox_diff(const std::string &sandbox_root,
+                                       const std::string &host_root,
+                                       size_t max_items) {
+    SandboxDiffReport rep;
+    rep.sandbox_root = sandbox_root.empty() ? sandbox_home_dir() : sandbox_root;
+    rep.host_root = host_root.empty() ? home_dir() : host_root;
+    size_t clamped_max = std::clamp<size_t>(max_items, 1, 256);
+
+    std::error_code ec;
+    if (!fs::is_directory(rep.sandbox_root, ec)) {
+        return rep;
+    }
+
+    fs::path sb_base(rep.sandbox_root);
+    fs::path host_base(rep.host_root);
+    auto opts = fs::directory_options::skip_permission_denied;
+    fs::recursive_directory_iterator it(sb_base, opts, ec);
+    fs::recursive_directory_iterator end;
+
+    for (; it != end && rep.total_scanned < 4000; it.increment(ec)) {
+        if (ec) {
+            ec.clear();
+            continue;
+        }
+        ++rep.total_scanned;
+        fs::path rel_p = fs::relative(it->path(), sb_base, ec);
+        if (ec) continue;
+        std::string rel = rel_p.generic_string();
+        if (rel.empty() || rel == ".") continue;
+
+        if (is_sandbox_diff_noise(rel)) {
+            if (it->is_directory(ec)) it.disable_recursion_pending();
+            continue;
+        }
+
+        fs::file_status sb_st = it->symlink_status(ec);
+        if (ec) continue;
+        if (fs::is_directory(sb_st)) {
+            continue;
+        }
+        if (!fs::is_regular_file(sb_st) && !fs::is_symlink(sb_st)) {
+            continue;
+        }
+
+        std::string norm_rel;
+        if (!is_valid_sandbox_rel_path(rel, norm_rel)) continue;
+
+        fs::path host_p = host_base / norm_rel;
+        fs::file_status host_st = fs::symlink_status(host_p, ec);
+        bool host_exists = (!ec && fs::exists(host_st));
+
+        bool changed = false;
+        bool is_sym = fs::is_symlink(sb_st);
+        uint64_t sb_size = 0;
+        uint64_t h_size = 0;
+
+        if (is_sym) {
+            sb_size = 0;
+            fs::path sb_tgt = fs::read_symlink(it->path(), ec);
+            if (!host_exists) {
+                changed = true;
+            } else if (!fs::is_symlink(host_st)) {
+                changed = true;
+            } else {
+                fs::path h_tgt = fs::read_symlink(host_p, ec);
+                changed = (sb_tgt != h_tgt);
+            }
+        } else {
+            sb_size = fs::file_size(it->path(), ec);
+            if (ec) sb_size = 0;
+            if (!host_exists) {
+                changed = true;
+            } else if (!fs::is_regular_file(host_st)) {
+                changed = true;
+            } else {
+                h_size = fs::file_size(host_p, ec);
+                if (ec) h_size = 0;
+                changed = !files_identical_bytes(it->path(), host_p, sb_size);
+            }
+        }
+
+        if (!changed) continue;
+
+        if (rep.items.size() >= clamped_max) {
+            rep.truncated = true;
+            continue;
+        }
+
+        SandboxDiffItem item;
+        item.rel_path = norm_rel;
+        item.sandbox_abs = it->path().string();
+        item.host_abs = host_p.string();
+        item.change_type = host_exists ? "modified" : "added";
+        item.is_symlink = is_sym;
+        item.sandbox_size = sb_size;
+        item.host_size = h_size;
+
+        if (!is_sym && sb_size <= 65536) {
+            std::string sb_txt;
+            if (read_bytes_for_diff(it->path(), sb_txt, 65536) && looks_like_text(sb_txt)) {
+                std::string host_txt;
+                bool host_text_ok = true;
+                if (host_exists && fs::is_regular_file(host_st) && h_size <= 65536) {
+                    if (!read_bytes_for_diff(host_p, host_txt, 65536) || !looks_like_text(host_txt)) {
+                        host_text_ok = false;
+                    }
+                } else if (host_exists) {
+                    host_text_ok = false;
+                }
+                if (host_text_ok) {
+                    item.is_text = true;
+                    item.unified_diff = build_compact_diff_preview(
+                        norm_rel, host_txt, sb_txt, !host_exists);
+                }
+            }
+        }
+
+        if (item.change_type == "added") ++rep.added_count;
+        else ++rep.modified_count;
+        rep.total_bytes += item.sandbox_size;
+        rep.items.push_back(std::move(item));
+    }
+
+    std::sort(rep.items.begin(), rep.items.end(), [](const SandboxDiffItem &a, const SandboxDiffItem &b) {
+        if (a.change_type != b.change_type) return a.change_type < b.change_type;
+        return a.rel_path < b.rel_path;
+    });
+    return rep;
+}
+
+SandboxMergeResult merge_sandbox_artifacts(const std::vector<std::string> &selected_rel_paths,
+                                           const std::string &sandbox_root,
+                                           const std::string &host_root,
+                                           bool create_backup,
+                                           bool prune_sandbox) {
+    SandboxMergeResult res;
+    if (selected_rel_paths.empty()) {
+        res.error = "未选中任何需要合入宿主机的文件";
+        return res;
+    }
+
+    std::string sb_root = sandbox_root.empty() ? sandbox_home_dir() : sandbox_root;
+    std::string dst_root = host_root.empty() ? home_dir() : host_root;
+    std::error_code ec;
+    if (!fs::is_directory(sb_root, ec) || !fs::is_directory(dst_root, ec)) {
+        res.error = "沙箱或宿主机目标根目录不存在";
+        return res;
+    }
+
+    std::vector<std::string> clean_paths;
+    clean_paths.reserve(selected_rel_paths.size());
+    for (const auto &raw_rel : selected_rel_paths) {
+        std::string norm;
+        if (!is_valid_sandbox_rel_path(raw_rel, norm)) {
+            res.error = "拒绝非法或系统受保护相对路径: " + raw_rel;
+            return res;
+        }
+        if (std::find(clean_paths.begin(), clean_paths.end(), norm) == clean_paths.end()) {
+            clean_paths.push_back(std::move(norm));
+        }
+    }
+
+    res.merge_id = generate_sandbox_merge_id();
+    fs::path tx_dir = fs::path(sandbox_merge_store_dir()) / res.merge_id;
+    fs::path backup_dir = tx_dir / "backups";
+    if (create_backup) {
+        fs::create_directories(backup_dir, ec);
+        if (ec) {
+            res.error = "无法创建可逆备份目录: " + ec.message();
+            return res;
+        }
+        ::chmod(tx_dir.c_str(), 0700);
+        ::chmod(backup_dir.c_str(), 0700);
+    }
+
+    std::ostringstream manifest;
+    manifest << "{\n"
+             << "  \"merge_id\": \"" << json_escape(res.merge_id) << "\",\n"
+             << "  \"sandbox_root\": \"" << json_escape(sb_root) << "\",\n"
+             << "  \"host_root\": \"" << json_escape(dst_root) << "\",\n"
+             << "  \"entries\": [\n";
+    size_t manifest_entries = 0;
+
+    for (const auto &norm : clean_paths) {
+        fs::path src = fs::path(sb_root) / norm;
+        fs::path dst = fs::path(dst_root) / norm;
+
+        fs::file_status src_st = fs::symlink_status(src, ec);
+        if (ec || (!fs::is_regular_file(src_st) && !fs::is_symlink(src_st))) {
+            res.error = "沙箱源文件不存在或不可合入: " + norm;
+            return res;
+        }
+        if (!is_path_within(src.parent_path(), sb_root)) {
+            res.error = "源路径越界沙箱根目录: " + norm;
+            return res;
+        }
+
+        fs::create_directories(dst.parent_path(), ec);
+        if (ec || !is_path_within(dst.parent_path(), dst_root)) {
+            res.error = "宿主机目标路径创建失败或越界: " + norm;
+            return res;
+        }
+
+        fs::file_status dst_st = fs::symlink_status(dst, ec);
+        bool existed = (!ec && fs::exists(dst_st));
+        if (existed && fs::is_directory(dst_st)) {
+            res.error = "宿主机同名路径为目录，拒绝覆盖: " + norm;
+            return res;
+        }
+
+        if (existed && create_backup) {
+            fs::path bak = backup_dir / norm;
+            fs::create_directories(bak.parent_path(), ec);
+            if (fs::is_symlink(dst_st)) {
+                fs::copy_symlink(dst, bak, ec);
+            } else {
+                fs::copy_file(dst, bak, fs::copy_options::overwrite_existing, ec);
+            }
+            if (ec) {
+                res.error = "备份宿主机原文件失败 (" + norm + "): " + ec.message();
+                return res;
+            }
+        }
+
+        fs::path tmp_dst = dst.parent_path() / (".spinel-merge-" + res.merge_id + ".tmp");
+        fs::remove(tmp_dst, ec);
+        if (fs::is_symlink(src_st)) {
+            fs::copy_symlink(src, tmp_dst, ec);
+        } else {
+            fs::copy_file(src, tmp_dst, fs::copy_options::overwrite_existing, ec);
+        }
+        if (ec) {
+            fs::remove(tmp_dst, ec);
+            res.error = "复制沙箱产物失败 (" + norm + "): " + ec.message();
+            return res;
+        }
+        fs::rename(tmp_dst, dst, ec);
+        if (ec) {
+            fs::remove(tmp_dst, ec);
+            res.error = "原子替换目标文件失败 (" + norm + "): " + ec.message();
+            return res;
+        }
+
+        if (prune_sandbox) {
+            fs::remove(src, ec);
+        }
+
+        if (existed) ++res.overwritten_count;
+        else ++res.added_count;
+        ++res.applied_count;
+
+        if (manifest_entries > 0) manifest << ",\n";
+        manifest << "    {\"rel\": \"" << json_escape(norm)
+                 << "\", \"dst\": \"" << json_escape(dst.string())
+                 << "\", \"op\": \"" << (existed ? "modified" : "added")
+                 << "\", \"backup\": \"" << json_escape(existed && create_backup ? (backup_dir / norm).string() : "")
+                 << "\"}";
+        ++manifest_entries;
+    }
+
+    manifest << "\n  ]\n}\n";
+    if (create_backup) {
+        write_text_file((tx_dir / "manifest.json").string(), manifest.str());
+        ::chmod((tx_dir / "manifest.json").c_str(), 0600);
+    }
+
+    res.ok = true;
+    std::ostringstream sum;
+    sum << "已从沙箱合入 " << res.applied_count << " 项产物到宿主机";
+    if (res.added_count > 0 || res.overwritten_count > 0) {
+        sum << "（新增 " << res.added_count << " · 覆盖 " << res.overwritten_count << "）";
+    }
+    res.summary = sum.str();
+    append_app_log("[SandboxMerge] " + res.merge_id + ": " + res.summary);
+    return res;
+}
+
+bool undo_sandbox_merge(const std::string &merge_id,
+                        std::string &summary_out,
+                        std::string &error_out) {
+    summary_out.clear();
+    error_out.clear();
+    std::string id = trim_copy(merge_id);
+    if (!is_safe_merge_id(id)) {
+        error_out = "无效的沙箱合入事务 ID: " + id;
+        return false;
+    }
+
+    fs::path tx_dir = fs::path(sandbox_merge_store_dir()) / id;
+    fs::path mf_path = tx_dir / "manifest.json";
+    std::ifstream ifs(mf_path);
+    if (!ifs.is_open()) {
+        error_out = "未找到可撤销的合入事务记录: " + id;
+        return false;
+    }
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    std::string text = oss.str();
+
+    struct UndoEntry {
+        std::string rel;
+        std::string dst;
+        std::string op;
+        std::string backup;
+    };
+    std::vector<UndoEntry> entries;
+
+    for (const auto &line : split_lines(text)) {
+        if (line.find("\"dst\":") == std::string::npos) continue;
+        auto extract = [&](const char *key) -> std::string {
+            std::string pat = std::string("\"") + key + "\": \"";
+            size_t pos = line.find(pat);
+            if (pos == std::string::npos) return "";
+            pos += pat.size();
+            std::string val;
+            while (pos < line.size()) {
+                char c = line[pos++];
+                if (c == '"') break;
+                if (c == '\\' && pos < line.size()) {
+                    char n = line[pos++];
+                    if (n == 'n') val += '\n';
+                    else if (n == 'r') val += '\r';
+                    else if (n == 't') val += '\t';
+                    else val += n;
+                } else {
+                    val += c;
+                }
+            }
+            return val;
+        };
+        UndoEntry e;
+        e.rel = extract("rel");
+        e.dst = extract("dst");
+        e.op = extract("op");
+        e.backup = extract("backup");
+        if (!e.dst.empty() && !e.rel.empty()) entries.push_back(std::move(e));
+    }
+
+    if (entries.empty()) {
+        error_out = "合入事务清单为空，无法回滚";
+        return false;
+    }
+
+    size_t restored = 0;
+    size_t removed = 0;
+    std::error_code ec;
+    for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
+        fs::path dst(it->dst);
+        if (it->op == "added") {
+            if (fs::remove(dst, ec)) ++removed;
+        } else if (it->op == "modified" && !it->backup.empty()) {
+            fs::path bak(it->backup);
+            fs::file_status bst = fs::symlink_status(bak, ec);
+            if (!ec && fs::exists(bst)) {
+                fs::create_directories(dst.parent_path(), ec);
+                if (fs::is_symlink(bst)) {
+                    fs::remove(dst, ec);
+                    fs::copy_symlink(bak, dst, ec);
+                } else {
+                    fs::copy_file(bak, dst, fs::copy_options::overwrite_existing, ec);
+                }
+                if (!ec) ++restored;
+            }
+        }
+    }
+
+    fs::remove_all(tx_dir, ec);
+    std::ostringstream sum;
+    sum << "已撤销沙箱合入（恢复 " << restored << " 项原文件 · 移除 " << removed << " 项新增文件）";
+    summary_out = sum.str();
+    append_app_log("[SandboxMerge] undo " + id + ": " + summary_out);
+    return true;
 }

@@ -952,6 +952,161 @@ void cancel_all_pending_surfaces() {
     trigger_surfaces_changed();
 }
 
+namespace {
+
+std::string format_diff_bytes(uint64_t bytes) {
+    std::ostringstream oss;
+    if (bytes < 1024) {
+        oss << bytes << " B";
+    } else if (bytes < 1024 * 1024) {
+        oss << (bytes / 1024) << "." << ((bytes % 1024) * 10 / 1024) << " KiB";
+    } else {
+        oss << (bytes / (1024 * 1024)) << "." << ((bytes % (1024 * 1024)) * 10 / (1024 * 1024)) << " MiB";
+    }
+    return oss.str();
+}
+
+}  // namespace
+
+SurfaceSpec build_sandbox_merge_surface_spec(const SandboxDiffReport &report, bool is_async) {
+    SurfaceSpec spec;
+    spec.id = generate_surface_id();
+    spec.source = "spinel-sandbox";
+    spec.badge = "MERGE-BACK";
+    spec.async = is_async;
+
+    if (report.items.empty()) {
+        spec.title = "平行沙箱目录干净 · 暂无待合入产物";
+        spec.subtitle = "未检测到新增或与宿主机不同的有效用户产物（已过滤 .cache 与运行噪声）";
+        spec.tone = "ok";
+        spec.blocks_json =
+            "[{\"type\":\"status_list\",\"title\":\"扫描摘要\",\"items\":["
+            "{\"title\":\"沙箱隔离目录\",\"detail\":\"" + json_escape(report.sandbox_root) +
+            "\",\"status\":\"ok\",\"badge\":\"扫描 " + std::to_string(report.total_scanned) + " 项\"}"
+            "]},"
+            "{\"type\":\"note\",\"text\":\"当你在平行沙箱内下载、编译或生成新配置文件后，可随时再次触发「产物 Diff / 合入」审查并安全合入宿主机。\"}]";
+        spec.actions = {
+            {"open_sandbox", "打开沙箱目录检查", "default", "files:open:" + report.sandbox_root},
+            {"cancel", "关闭", "primary", ""}
+        };
+        return spec;
+    }
+
+    spec.title = "平行沙箱产物合入验收";
+    {
+        std::ostringstream sub;
+        sub << "共检测到 " << report.items.size() << " 项变更（新增 "
+            << report.added_count << " · 覆盖 " << report.modified_count
+            << "），支持逐项勾选与事务撤销";
+        spec.subtitle = sub.str();
+    }
+    spec.tone = (report.modified_count > 0) ? "warn" : "info";
+
+    std::ostringstream blocks;
+    blocks << "["
+           << "{\"type\":\"kv_metrics\",\"items\":["
+           << "{\"label\":\"待合入文件\",\"value\":\"" << report.items.size()
+           << (report.truncated ? "+" : "") << "\",\"sub\":\"已跳过缓存与噪声\",\"tone\":\"info\"},"
+           << "{\"label\":\"新增文件\",\"value\":\"" << report.added_count
+           << "\",\"sub\":\"宿主机无冲突\",\"tone\":\"ok\"},"
+           << "{\"label\":\"覆盖已有文件\",\"value\":\"" << report.modified_count
+           << "\",\"sub\":\"合入前自动备份\",\"tone\":\"" << (report.modified_count > 0 ? "warn" : "ok") << "\"},"
+           << "{\"label\":\"产物总计\",\"value\":\"" << json_escape(format_diff_bytes(report.total_bytes))
+           << "\",\"sub\":\"可原子撤销\",\"tone\":\"info\"}"
+           << "]}";
+
+    // status_list of changes
+    blocks << ",{\"type\":\"status_list\",\"title\":\"变更清单\",\"items\":[";
+    size_t list_cap = std::min<size_t>(report.items.size(), 15);
+    for (size_t i = 0; i < list_cap; ++i) {
+        if (i > 0) blocks << ",";
+        const auto &it = report.items[i];
+        std::string badge = (it.change_type == "added") ? "新增" : "覆盖";
+        std::string st = (it.change_type == "added") ? "info" : "warn";
+        std::string detail = it.is_symlink
+            ? "符号链接"
+            : ((it.change_type == "added" ? "将新增至宿主机 · " : "将替换宿主机文件 · ") +
+               format_diff_bytes(it.sandbox_size));
+        blocks << "{\"title\":\"" << json_escape(it.rel_path)
+               << "\",\"detail\":\"" << json_escape(detail)
+               << "\",\"status\":\"" << st
+               << "\",\"badge\":\"" << badge << "\"}";
+    }
+    blocks << "]}";
+
+    // compact unified diff preview for first few text files
+    std::ostringstream diff_buf;
+    size_t diff_files = 0;
+    for (const auto &it : report.items) {
+        if (!it.is_text || it.unified_diff.empty()) continue;
+        if (diff_files > 0) diff_buf << "\n";
+        diff_buf << it.unified_diff;
+        ++diff_files;
+        if (diff_files >= 4 || diff_buf.str().size() > 6000) break;
+    }
+    if (diff_files > 0) {
+        blocks << ",{\"type\":\"diff\",\"title\":\"文本变更预览（已自动脱敏）\",\"diff\":\""
+               << json_escape(diff_buf.str()) << "\"}";
+    }
+
+    // controls for snapshot, pruning, and per-file pick switches
+    blocks << ",{\"type\":\"controls\",\"title\":\"合入选项与文件勾选\",\"items\":["
+           << "{\"id\":\"take_snapshot\",\"type\":\"switch\",\"label\":\"合入前先创建可逆备份 / Btrfs 检查点\",\"hint\":\"始终保存文件级撤销记录，Btrfs 环境下额外创建系统还原点\",\"value\":true},"
+           << "{\"id\":\"prune_sandbox\",\"type\":\"switch\",\"label\":\"合入后清理沙箱内的已合入副本\",\"hint\":\"仅删除沙箱侧文件，宿主机保留副本与可逆日志\",\"value\":false}";
+    std::ostringstream merge_arr;
+    merge_arr << "[";
+    for (size_t i = 0; i < list_cap; ++i) {
+        const auto &it = report.items[i];
+        if (i > 0) merge_arr << ",";
+        merge_arr << "\"" << json_escape(it.rel_path) << "\"";
+        std::string hint = (it.change_type == "added") ? "新增文件" : "注意：将覆盖宿主机已有文件";
+        blocks << ",{\"id\":\"pick_" << i << "\",\"type\":\"switch\",\"label\":\""
+               << json_escape(it.rel_path) << "\",\"hint\":\"" << hint << "\",\"value\":true}";
+    }
+    merge_arr << "]";
+    blocks << "]}";
+    if (report.items.size() > list_cap) {
+        blocks << ",{\"type\":\"note\",\"text\":\"当前展示前 " << list_cap
+               << " 项；若需单独审阅全部文件，可点击“打开沙箱目录检查”。\"}";
+    }
+    blocks << "]";
+
+    spec.blocks_json = blocks.str();
+    spec.sandbox_merge_json = merge_arr.str();
+    spec.actions = {
+        {"merge_apply", "确认合入宿主机（可撤销）", "primary", "sandbox:merge"},
+        {"open_sandbox", "打开沙箱目录", "default", "files:open:" + report.sandbox_root},
+        {"cancel", "暂不合入", "default", ""}
+    };
+    return spec;
+}
+
+bool present_sandbox_merge_surface(bool is_async,
+                                 std::string *surface_id_out,
+                                 std::string *err_out,
+                                 const std::string &sandbox_root,
+                                 const std::string &host_root,
+                                 SandboxDiffReport *report_out) {
+    if (err_out) err_out->clear();
+    SandboxDiffReport rep = collect_sandbox_diff(sandbox_root, host_root, 64);
+    if (report_out) *report_out = rep;
+
+    SurfaceSpec spec = build_sandbox_merge_surface_spec(rep, is_async);
+    if (surface_id_out) *surface_id_out = spec.id;
+
+    if (is_async) {
+        create_pending_surface("spinel-sandbox", spec);
+        return true;
+    }
+
+    std::string saved_path;
+    if (!write_surface_file(spec, saved_path)) {
+        if (err_out) *err_out = "写入沙箱 Diff 瞬态卡片失败";
+        return false;
+    }
+    return true;
+}
+
 void reset_os_atomics_for_tests() {
     {
         std::lock_guard<std::mutex> lock(g_hooks_mu);

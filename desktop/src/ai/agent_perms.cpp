@@ -52,6 +52,7 @@ constexpr CapabilityMeta kCapabilityTable[] = {
 
     // Tier 2: Guarded sandbox & CoW checkpoint protection
     {"action.sandbox_launch", AgentCapabilityTier::Tier2SandboxSafe, "tier2_sandbox", "在平行沙箱中运行应用或命令"},
+    {"action.sandbox_diff_surface", AgentCapabilityTier::Tier2SandboxSafe, "tier2_sandbox", "生成平行沙箱产物 Diff 并推送灵动岛合入验收卡"},
     {"action.snapshot", AgentCapabilityTier::Tier2SandboxSafe, "tier2_snapshot", "创建 Btrfs 系统还原点快照"},
 
     // Tier 3: Host-modifying or interactive approval actions

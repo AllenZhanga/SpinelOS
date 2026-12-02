@@ -25,6 +25,7 @@ struct SurfaceSpec {
     std::string handoff_title;
     std::string handoff_notes;
     std::string batch_plan_json;   // Optional structured batch file operations plan
+    std::string sandbox_merge_json;  // Optional JSON array of sandbox rel_paths for merge-back
     int timeout_ms = 120000;
     bool async = false;
 };

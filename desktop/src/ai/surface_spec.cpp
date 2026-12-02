@@ -143,6 +143,8 @@ bool is_safe_surface_ipc_cmd(const std::string &cmd) {
         c == "games:open" || c == "monitor:procs-get" ||
         c == "monitor:memory-clean" ||
         c == "batch:apply" || c == "batch:undo" ||
+        c == "sandbox:diff" || c == "sandbox:diff:async" ||
+        c == "sandbox:merge" || c == "sandbox:undo" ||
         c == "sys:free-memory" || c == "telemetry:refresh") {
         return true;
     }
@@ -195,6 +197,7 @@ bool parse_and_validate_surface_json(const std::string &raw_json,
         else if (k == "handoff_title") spec.handoff_title = trim_copy(v);
         else if (k == "handoff_notes") spec.handoff_notes = v;
         else if (k == "batch_plan" && !raw.empty() && raw.front() == '[') spec.batch_plan_json = raw;
+        else if (k == "sandbox_merge" && !raw.empty() && raw.front() == '[') spec.sandbox_merge_json = raw;
         else if (k == "timeout_ms") {
             long long t = json_scalar_i64(v, 120000);
             spec.timeout_ms = static_cast<int>(std::clamp(t, 500LL, 300000LL));
@@ -367,6 +370,9 @@ std::string serialize_surface_json(const SurfaceSpec &spec) {
     }
     if (!spec.batch_plan_json.empty()) {
         oss << ",\"batch_plan\":" << spec.batch_plan_json;
+    }
+    if (!spec.sandbox_merge_json.empty()) {
+        oss << ",\"sandbox_merge\":" << spec.sandbox_merge_json;
     }
     oss << "}";
     return oss.str();

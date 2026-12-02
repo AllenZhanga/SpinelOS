@@ -1212,6 +1212,130 @@ void test_phase2_context_and_island_inbox() {
     fs::remove_all(base, ec);
 }
 
+void test_phase3_sandbox_diff_and_merge_back() {
+    using namespace spinel::ai;
+
+    reset_os_atomics_for_tests();
+    reset_agent_tracker_for_tests();
+
+    std::error_code ec;
+    fs::path base = fs::temp_directory_path() / ("spinel-phase3-test-" + std::to_string(::getpid()));
+    fs::remove_all(base, ec);
+    fs::path sb_root = base / "sb_home";
+    fs::path host_root = base / "host_home";
+    fs::path surf_dir = base / "surfaces";
+    fs::path merge_dir = base / "merges";
+    fs::create_directories(sb_root / "Workspace", ec);
+    fs::create_directories(sb_root / ".cache", ec);
+    fs::create_directories(sb_root / ".config/gtk-4.0", ec);
+    fs::create_directories(host_root / "Workspace", ec);
+
+    setenv("SPINEL_SURFACE_DIR", surf_dir.c_str(), 1);
+    setenv("SPINEL_SANDBOX_MERGE_DIR", merge_dir.c_str(), 1);
+    setenv("SPINEL_AGENT_RUNTIME_DIR", (base / "rt").c_str(), 1);
+    setenv("SPINEL_TASK_INBOX_FILE", (base / "tasks.json").c_str(), 1);
+    setenv("SPINEL_AGENT_PERMS_FILE", (base / "agent_perms.conf").c_str(), 1);
+
+    // 1. Seed identical, noise, added, and modified files
+    EXPECT(write_text_file((sb_root / "Workspace/same.txt").string(), "unchanged\n"));
+    EXPECT(write_text_file((host_root / "Workspace/same.txt").string(), "unchanged\n"));
+    EXPECT(write_text_file((sb_root / ".cache/temp.bin").string(), "noise"));
+    EXPECT(write_text_file((sb_root / ".config/gtk-4.0/settings.ini").string(), "noise"));
+    EXPECT(write_text_file((sb_root / "Workspace/new_tool.sh").string(),
+                           "#!/bin/bash\nKEY=sk-sbsecret12345678\necho ok\n"));
+    EXPECT(write_text_file((host_root / "Workspace/config.cfg").string(), "mode=old\nport=8080\n"));
+    EXPECT(write_text_file((sb_root / "Workspace/config.cfg").string(), "mode=new\nport=8080\n"));
+
+    std::string norm;
+    EXPECT(!is_valid_sandbox_rel_path("../etc/passwd", norm));
+    EXPECT(!is_valid_sandbox_rel_path("/etc/passwd", norm));
+    EXPECT(!is_valid_sandbox_rel_path(".cache/temp.bin", norm));
+    EXPECT(is_valid_sandbox_rel_path("./Workspace/new_tool.sh", norm) && norm == "Workspace/new_tool.sh");
+
+    // 2. Collect diff & check redaction + noise filtering
+    SandboxDiffReport rep = collect_sandbox_diff(sb_root.string(), host_root.string(), 64);
+    EXPECT(rep.items.size() == 2);
+    EXPECT(rep.added_count == 1 && rep.modified_count == 1);
+
+    bool found_added = false;
+    bool found_mod = false;
+    for (const auto &it : rep.items) {
+        if (it.rel_path == "Workspace/new_tool.sh") {
+            found_added = true;
+            EXPECT(it.change_type == "added" && it.is_text);
+            EXPECT(it.unified_diff.find("sk-sbsecret12345678") == std::string::npos);
+            EXPECT(it.unified_diff.find("sk-<REDACTED>") != std::string::npos);
+        } else if (it.rel_path == "Workspace/config.cfg") {
+            found_mod = true;
+            EXPECT(it.change_type == "modified" && it.is_text);
+            EXPECT(it.unified_diff.find("-mode=old") != std::string::npos);
+            EXPECT(it.unified_diff.find("+mode=new") != std::string::npos);
+        }
+    }
+    EXPECT(found_added && found_mod);
+
+    // 3. Build Surface spec, persist, validate round-trip & queue into Dynamic Island inbox
+    std::string sid;
+    std::string s_err;
+    EXPECT(present_sandbox_merge_surface(true, &sid, &s_err, sb_root.string(), host_root.string()));
+    EXPECT(!sid.empty());
+
+    auto pend = list_pending_surfaces();
+    EXPECT(pend.size() == 1 && pend[0].id == sid && pend[0].is_async);
+
+    std::string raw_surf, val_err;
+    SurfaceSpec parsed_surf;
+    EXPECT(read_surface_file(sid, raw_surf));
+    EXPECT(parse_and_validate_surface_json(raw_surf, parsed_surf, val_err));
+    EXPECT(parsed_surf.sandbox_merge_json.find("Workspace/new_tool.sh") != std::string::npos);
+    EXPECT(parsed_surf.sandbox_merge_json.find("Workspace/config.cfg") != std::string::npos);
+    bool has_merge_cmd = false;
+    for (const auto &a : parsed_surf.actions) {
+        if (a.cmd == "sandbox:merge") has_merge_cmd = true;
+    }
+    EXPECT(has_merge_cmd);
+
+    // 4. Reject traversal merge & verify atomic merge + reversible undo
+    SandboxMergeResult bad_m = merge_sandbox_artifacts({"../etc/passwd"}, sb_root.string(), host_root.string());
+    EXPECT(!bad_m.ok);
+
+    SandboxMergeResult mres = merge_sandbox_artifacts(
+        {"Workspace/new_tool.sh", "Workspace/config.cfg"},
+        sb_root.string(), host_root.string(), true, false);
+    EXPECT(mres.ok && mres.applied_count == 2 && mres.added_count == 1 && mres.overwritten_count == 1);
+    EXPECT(mres.merge_id.rfind("sbmerge-", 0) == 0);
+    EXPECT(fs::exists(host_root / "Workspace/new_tool.sh"));
+    {
+        std::ifstream ifs(host_root / "Workspace/config.cfg");
+        std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        EXPECT(content.find("mode=new") != std::string::npos);
+    }
+
+    // Undo restores modified host file and removes newly added host file
+    std::string undo_sum, undo_err;
+    EXPECT(undo_sandbox_merge(mres.merge_id, undo_sum, undo_err));
+    EXPECT(!fs::exists(host_root / "Workspace/new_tool.sh"));
+    {
+        std::ifstream ifs(host_root / "Workspace/config.cfg");
+        std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        EXPECT(content == "mode=old\nport=8080\n");
+    }
+
+    // 5. MCP tools/list exposes sandbox_diff_surface
+    std::string list_r = dispatch_mcp_jsonrpc(R"({"jsonrpc":"2.0","id":70,"method":"tools/list","params":{}})");
+    EXPECT(list_r.find("\"sandbox_diff_surface\"") != std::string::npos);
+
+    EXPECT(resolve_pending_surface(sid, "merge_apply", false, "{}"));
+    unsetenv("SPINEL_SURFACE_DIR");
+    unsetenv("SPINEL_SANDBOX_MERGE_DIR");
+    unsetenv("SPINEL_AGENT_RUNTIME_DIR");
+    unsetenv("SPINEL_TASK_INBOX_FILE");
+    unsetenv("SPINEL_AGENT_PERMS_FILE");
+    reset_agent_tracker_for_tests();
+    reset_os_atomics_for_tests();
+    fs::remove_all(base, ec);
+}
+
 
 }  // namespace
 
@@ -1223,6 +1347,7 @@ void run_sandbox_ai_tests() {
     test_ai_os_stage3_integration();
     test_ai_os_ephemeral_surface_and_intent_engine();
     test_phase2_context_and_island_inbox();
+    test_phase3_sandbox_diff_and_merge_back();
 }
 
 }  // namespace spinel_test

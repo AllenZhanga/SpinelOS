@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -88,6 +89,55 @@ bool reset_sandbox_home(std::string &error_out);
 bool launch_in_sandbox(const std::vector<std::string> &cmd_args,
                        const std::string &workspace_dir,
                        std::string &error_out);
+
+struct SandboxDiffItem {
+    std::string rel_path;
+    std::string sandbox_abs;
+    std::string host_abs;
+    std::string change_type;  // "added" | "modified"
+    bool is_symlink = false;
+    uint64_t sandbox_size = 0;
+    uint64_t host_size = 0;
+    bool is_text = false;
+    std::string unified_diff;
+};
+
+struct SandboxDiffReport {
+    std::string sandbox_root;
+    std::string host_root;
+    std::vector<SandboxDiffItem> items;
+    size_t total_scanned = 0;
+    size_t added_count = 0;
+    size_t modified_count = 0;
+    uint64_t total_bytes = 0;
+    bool truncated = false;
+};
+
+struct SandboxMergeResult {
+    bool ok = false;
+    std::string merge_id;
+    size_t applied_count = 0;
+    size_t added_count = 0;
+    size_t overwritten_count = 0;
+    std::string summary;
+    std::string error;
+};
+
+bool is_valid_sandbox_rel_path(const std::string &rel, std::string &norm_out);
+
+SandboxDiffReport collect_sandbox_diff(const std::string &sandbox_root = "",
+                                       const std::string &host_root = "",
+                                       size_t max_items = 64);
+
+SandboxMergeResult merge_sandbox_artifacts(const std::vector<std::string> &selected_rel_paths,
+                                           const std::string &sandbox_root = "",
+                                           const std::string &host_root = "",
+                                           bool create_backup = true,
+                                           bool prune_sandbox = false);
+
+bool undo_sandbox_merge(const std::string &merge_id,
+                        std::string &summary_out,
+                        std::string &error_out);
 
 void ensure_sandbox_clipboard_sync(bool enabled);
 void stop_sandbox_clipboard_sync();

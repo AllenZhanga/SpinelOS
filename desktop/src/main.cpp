@@ -1,8 +1,10 @@
+#include "ai/os_atomics.hpp"
 #include "app_state.hpp"
 #include "common.hpp"
 #include "desktop_apps.hpp"
 #include "ipc_router.hpp"
 #include "native_shell.hpp"
+#include "sandbox_manager.hpp"
 #include "steam_library.hpp"
 #include "spinel_dialog.hpp"
 #include "system_control.hpp"
@@ -501,6 +503,14 @@ void run_intent_action(AppState *state, const std::string &query, const std::str
         }
         return;
     }
+    if (mode == "sandbox-diff") {
+        bool is_async = (query == "async");
+        std::string sid, err;
+        if (spinel::ai::present_sandbox_merge_surface(is_async, &sid, &err)) {
+            if (!is_async && !sid.empty()) open_surface_window(state, sid);
+        }
+        return;
+    }
 
     // "ask" mode: show loading strip immediately and stream DeepSeek SSE events off-thread.
     state->active_surface_id.clear();
@@ -671,6 +681,72 @@ void handle_surface_submit(AppState *state, const std::string &payload) {
         return;
     }
 
+    if (!cancelled && cmd == "sandbox:merge") {
+        if (!has_stored || stored_spec.sandbox_merge_json.empty()) {
+            if (state->surface_view) {
+                eval_js(state->surface_view,
+                        "window.__spinelSurfaceFeedback && window.__spinelSurfaceFeedback(false,\"当前卡片不包含沙箱产物合入清单\");");
+            }
+            return;
+        }
+        std::vector<std::string> candidate_paths;
+        spinel::ai::json_parse_array_str(stored_spec.sandbox_merge_json, [&](const std::string &elem) {
+            std::string p = trim_copy(elem);
+            if (p.size() >= 2 && p.front() == '"' && p.back() == '"') {
+                std::string unq;
+                size_t sp_pos = 0;
+                if (spinel::ai::json_parse_string(p, sp_pos, unq) && !unq.empty()) {
+                    candidate_paths.push_back(std::move(unq));
+                }
+            } else if (!p.empty()) {
+                candidate_paths.push_back(std::move(p));
+            }
+        });
+
+        std::map<std::string, std::string> vmap;
+        spinel::ai::json_parse_flat_object(values_json, vmap);
+        bool take_snap = spinel::ai::json_scalar_bool(vmap.count("take_snapshot") ? vmap["take_snapshot"] : "true", true);
+        bool prune_sb = spinel::ai::json_scalar_bool(vmap.count("prune_sandbox") ? vmap["prune_sandbox"] : "false", false);
+
+        std::vector<std::string> selected_paths;
+        for (size_t i = 0; i < candidate_paths.size(); ++i) {
+            std::string key = "pick_" + std::to_string(i);
+            bool picked = spinel::ai::json_scalar_bool(vmap.count(key) ? vmap[key] : "true", true);
+            if (picked) selected_paths.push_back(candidate_paths[i]);
+        }
+        if (selected_paths.empty()) {
+            if (state->surface_view) {
+                eval_js(state->surface_view,
+                        "window.__spinelSurfaceFeedback && window.__spinelSurfaceFeedback(false,\"请至少勾选 1 个需要合入宿主机的文件\");");
+            }
+            return;
+        }
+
+        if (take_snap) {
+            std::string snap_json, snap_err;
+            (void)spinel::ai::create_guarded_snapshot("合入平行沙箱产物前检查点", snap_json, snap_err);
+        }
+
+        SandboxMergeResult mres = merge_sandbox_artifacts(selected_paths, "", "", true, prune_sb);
+        if (!mres.ok) {
+            if (state->surface_view) {
+                eval_js(state->surface_view,
+                        "window.__spinelSurfaceFeedback && window.__spinelSurfaceFeedback(false,\"" +
+                            json_escape(mres.error) + "\");");
+            }
+            return;
+        }
+        state->surface_submitted = true;
+        resolve_surface_on_bus(sid, action_id, false, values_json);
+        state->active_surface_id.clear();
+        if (state->surface_view) {
+            eval_js(state->surface_view,
+                    "window.__spinelSurfaceBatchDone && window.__spinelSurfaceBatchDone(\"" +
+                        json_escape(mres.merge_id) + "\",\"" + json_escape(mres.summary) + "\");");
+        }
+        return;
+    }
+
     state->surface_submitted = true;
     resolve_surface_on_bus(sid, action_id, cancelled, values_json);
     state->active_surface_id.clear();
@@ -712,7 +788,9 @@ void handle_surface_submit(AppState *state, const std::string &payload) {
 
 void handle_batch_undo(AppState *state, const std::string &undo_id) {
     std::string summary, err;
-    bool ok = spinel::ai::undo_last_file_batch(undo_id, summary, err);
+    bool ok = (undo_id.rfind("sbmerge-", 0) == 0)
+        ? undo_sandbox_merge(undo_id, summary, err)
+        : spinel::ai::undo_last_file_batch(undo_id, summary, err);
     if (state && state->surface_view) {
         eval_js(state->surface_view,
                 "window.__spinelSurfaceFeedback && window.__spinelSurfaceFeedback(" +
@@ -903,6 +981,13 @@ void open_guide_window(AppState *) { launch_webui_cmd("guide:open"); }
 void run_intent_action(AppState *, const std::string &query, const std::string &mode) {
     if (mode == "demo") launch_webui_cmd("ai:surface-demo");
     else if (mode == "handoff") launch_webui_cmd("intent:handoff:" + query);
+    else if (mode == "sandbox-diff") {
+        bool is_async = (query == "async");
+        std::string sid, err;
+        if (spinel::ai::present_sandbox_merge_surface(is_async, &sid, &err)) {
+            if (!is_async && !sid.empty()) launch_webui_cmd("surface:open:" + sid);
+        }
+    }
     else launch_webui_cmd("intent:ask:" + query);
 }
 

@@ -2,6 +2,7 @@
 
 #include "ai/agent_tracker.hpp"
 #include "ai/surface_spec.hpp"
+#include "sandbox_manager.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -171,6 +172,18 @@ bool get_pending_surface_info(const std::string &surface_id, PendingSurfaceInfo 
 std::string serialize_pending_surfaces_json(const std::vector<PendingSurfaceInfo> &items);
 void set_surfaces_changed_callback(std::function<void()> cb);
 void cancel_all_pending_surfaces();
+
+/// Build a Declarative Ephemeral Surface card summarizing Spinel Sandbox filesystem diffs and merge-back toggles.
+SurfaceSpec build_sandbox_merge_surface_spec(const SandboxDiffReport &report, bool is_async = true);
+
+/// Scan sandbox vs host artifacts and either queue an async review Surface in Dynamic Island or save a sync Surface.
+bool present_sandbox_merge_surface(bool is_async = true,
+                                 std::string *surface_id_out = nullptr,
+                                 std::string *err_out = nullptr,
+                                 const std::string &sandbox_root = "",
+                                 const std::string &host_root = "",
+                                 SandboxDiffReport *report_out = nullptr);
+
 void reset_os_atomics_for_tests();
 
 }  // namespace spinel::ai

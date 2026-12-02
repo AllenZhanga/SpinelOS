@@ -142,6 +142,7 @@ struct SandboxPipState {
     GtkWidget *size_popover = nullptr;
     GtkWidget *size_popover_box = nullptr;
     GtkWidget *btn_reset = nullptr;
+    GtkWidget *btn_diff = nullptr;
     GtkWidget *btn_expand = nullptr;
     GtkWidget *expand_icon_da = nullptr;
     GtkWidget *expand_lbl = nullptr;
@@ -1035,6 +1036,7 @@ void apply_pip_window_geometry(SandboxPipState *pip) {
             gtk_menu_button_set_label(GTK_MENU_BUTTON(pip->btn_size), slbl.c_str());
         }
         gtk_widget_set_visible(pip->btn_reset, !pip->remote_mode);
+        if (pip->btn_diff) gtk_widget_set_visible(pip->btn_diff, !pip->remote_mode);
         gtk_widget_set_visible(pip->net_lbl, TRUE);
         gtk_label_set_text(GTK_LABEL(pip->title_lbl),
                            pip->remote_mode
@@ -1066,6 +1068,7 @@ void apply_pip_window_geometry(SandboxPipState *pip) {
         gtk_widget_set_tooltip_text(pip->btn_expand, "放大并接管键鼠操作（拖拽标题栏或预览区可移动位置）");
         gtk_widget_set_visible(pip->btn_size, FALSE);
         gtk_widget_set_visible(pip->btn_reset, FALSE);
+        if (pip->btn_diff) gtk_widget_set_visible(pip->btn_diff, FALSE);
         gtk_widget_set_visible(pip->net_lbl, pip->remote_mode);
         gtk_label_set_text(GTK_LABEL(pip->title_lbl),
                            pip->remote_mode ? (pip->remote_host_mode ? "远程主机桌面" : "远程沙箱")
@@ -1533,6 +1536,11 @@ void init_sandbox_pip(NativeShellState *ns) {
     gtk_widget_add_css_class(btn_reset, "spinel-sandbox-btn");
     gtk_widget_set_visible(btn_reset, FALSE);
 
+    GtkWidget *btn_diff = gtk_button_new_with_label("合入");
+    gtk_widget_add_css_class(btn_diff, "spinel-sandbox-btn");
+    gtk_widget_set_tooltip_text(btn_diff, "查看沙箱产物 Diff 并选择合入宿主机");
+    gtk_widget_set_visible(btn_diff, FALSE);
+
     GtkWidget *btn_expand = gtk_button_new();
     gtk_button_set_child(GTK_BUTTON(btn_expand),
                          make_pip_btn_content(ns, PipGlyph::Expand, "接管", false, &pip->expand_icon_da, &pip->expand_lbl));
@@ -1555,6 +1563,7 @@ void init_sandbox_pip(NativeShellState *ns) {
     gtk_box_append(GTK_BOX(header), btn_launch);
     gtk_box_append(GTK_BOX(header), btn_size);
     gtk_box_append(GTK_BOX(header), btn_reset);
+    gtk_box_append(GTK_BOX(header), btn_diff);
     gtk_box_append(GTK_BOX(header), btn_expand);
     gtk_box_append(GTK_BOX(header), btn_min);
     gtk_box_append(GTK_BOX(header), btn_stop);
@@ -1580,6 +1589,7 @@ void init_sandbox_pip(NativeShellState *ns) {
     pip->btn_launch = btn_launch;
     pip->btn_size = btn_size;
     pip->btn_reset = btn_reset;
+    pip->btn_diff = btn_diff;
     pip->btn_expand = btn_expand;
     pip->btn_min = btn_min;
     pip->btn_stop = btn_stop;
@@ -1668,6 +1678,12 @@ void init_sandbox_pip(NativeShellState *ns) {
                 return G_SOURCE_REMOVE;
             }, p);
         });
+    }), pip);
+    g_signal_connect(btn_diff, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
+        auto *p = static_cast<SandboxPipState *>(d);
+        if (p && p->ns && p->ns->app_state) {
+            shell_internal::trigger_cmd(p->ns->app_state, "sandbox:diff");
+        }
     }), pip);
 
     // Mouse & Keyboard forwarding (local Wayland or remote E2EE tunnel)
