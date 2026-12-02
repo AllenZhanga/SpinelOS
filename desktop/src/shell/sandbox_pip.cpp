@@ -457,8 +457,15 @@ void send_virtual_keymap(SandboxPipState *pip) {
     xkb_context_unref(ctx);
 }
 
-void copy_bgra_to_cairo_surface(SandboxPipState *pip, const uint8_t *src, int w, int h, int src_stride, bool y_invert, bool is_bgr) {
-    if (!pip || !src || w <= 0 || h <= 0) return;
+void copy_bgra_to_cairo_surface(SandboxPipState *pip,
+                                const uint8_t *src,
+                                size_t src_buf_size,
+                                uint32_t wl_fmt,
+                                int w,
+                                int h,
+                                int src_stride,
+                                bool y_invert) {
+    if (!pip || !src || w <= 0 || h <= 0 || src_stride <= 0) return;
     if (!pip->surface || pip->surface_w != w || pip->surface_h != h) {
         if (pip->surface) cairo_surface_destroy(pip->surface);
         pip->surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h);
@@ -470,18 +477,17 @@ void copy_bgra_to_cairo_surface(SandboxPipState *pip, const uint8_t *src, int w,
     cairo_surface_flush(pip->surface);
     unsigned char *dst = cairo_image_surface_get_data(pip->surface);
     int dst_stride = cairo_image_surface_get_stride(pip->surface);
-    for (int y = 0; y < h; ++y) {
-        int sy = y_invert ? (h - 1 - y) : y;
-        const uint32_t *srow = reinterpret_cast<const uint32_t *>(src + static_cast<size_t>(sy) * src_stride);
-        uint32_t *drow = reinterpret_cast<uint32_t *>(dst + static_cast<size_t>(y) * dst_stride);
-        if (!is_bgr) {
-            std::memcpy(drow, srow, static_cast<size_t>(w) * 4);
-        } else {
-            for (int x = 0; x < w; ++x) {
-                uint32_t p = srow[x];
-                drow[x] = 0xFF000000u | ((p & 0xFFu) << 16) | (p & 0xFF00u) | ((p & 0xFF0000u) >> 16);
-            }
-        }
+    if (dst && dst_stride > 0) {
+        sandbox_stream::convert_wl_shm_to_bgra(
+            src,
+            src_buf_size,
+            wl_fmt,
+            static_cast<uint32_t>(w),
+            static_cast<uint32_t>(h),
+            static_cast<uint32_t>(src_stride),
+            y_invert,
+            dst,
+            static_cast<uint32_t>(dst_stride));
     }
     cairo_surface_mark_dirty(pip->surface);
 }
@@ -511,10 +517,10 @@ void on_frame_ready(void *data, struct zwlr_screencopy_frame_v1 *frame, uint32_t
     if (!pip || frame != pip->cur_frame) return;
     if (!pip->remote_mode && pip->shm_map) {
         bool y_inv = (pip->frame_flags & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT) != 0;
-        bool is_bgr = (pip->frame_format == WL_SHM_FORMAT_XBGR8888 || pip->frame_format == WL_SHM_FORMAT_ABGR8888);
         copy_bgra_to_cairo_surface(pip, static_cast<const uint8_t *>(pip->shm_map),
+                                   pip->shm_size, pip->frame_format,
                                    static_cast<int>(pip->frame_w), static_cast<int>(pip->frame_h),
-                                   static_cast<int>(pip->frame_stride), y_inv, is_bgr);
+                                   static_cast<int>(pip->frame_stride), y_inv);
     }
     zwlr_screencopy_frame_v1_destroy(frame);
     pip->cur_frame = nullptr;
@@ -799,8 +805,9 @@ void connect_remote_tunnel(SandboxPipState *pip, const std::string &device_id, b
                                     std::lock_guard<std::mutex> lk(p->remote_mu);
                                     if (!p->remote_bgra.empty() && p->remote_w > 0 && p->remote_h > 0) {
                                         copy_bgra_to_cairo_surface(p, p->remote_bgra.data(),
+                                                                   p->remote_bgra.size(), 0,
                                                                    p->remote_w, p->remote_h,
-                                                                   p->remote_w * 4, false, false);
+                                                                   p->remote_w * 4, false);
                                     }
                                     if (p->video_da) gtk_widget_queue_draw(p->video_da);
                                 }

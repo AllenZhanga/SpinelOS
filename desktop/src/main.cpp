@@ -21,6 +21,7 @@
 #include <thread>
 #include <webkit/webkit.h>
 #else
+#include "relay_client.hpp"
 #include "window_tracker.hpp"
 #endif
 
@@ -48,6 +49,7 @@ bool is_ai_guide_dismissed() {
     return fs::exists(fs::path(home_dir()) / ".config/spinelos/ai_guide_dismissed", ec);
 }
 
+#if !SPINEL_HAS_WEBKIT
 bool has_configured_ai_api_key_fast() {
     if (const char *env_k = std::getenv("DEEPSEEK_API_KEY"); env_k && *env_k && !trim_copy(env_k).empty()) {
         return true;
@@ -63,6 +65,7 @@ bool has_configured_ai_api_key_fast() {
     }
     return false;
 }
+#endif
 
 struct SpawnEarlyExitMsg {
     std::string tag;
@@ -435,7 +438,7 @@ void open_surface_window(AppState *state, const std::string &surface_id) {
     bool existed = (state->surface_win != nullptr);
     ensure_app_window(state, &state->surface_win, &state->surface_view,
                       spec.title.empty() ? "Spinel AI 瞬态界面" : spec.title.c_str(),
-                      "?mode=surface&id=" + spec.id, 680, 560);
+                      "?mode=surface&id=" + spec.id, 760, 580);
     if (state->surface_win && !spec.title.empty()) {
         gtk_window_set_title(state->surface_win, spec.title.c_str());
     }
@@ -499,13 +502,13 @@ void run_intent_action(AppState *state, const std::string &query, const std::str
         return;
     }
 
-    // "ask" mode: show loading card immediately and dispatch DeepSeek API off-thread.
+    // "ask" mode: show loading strip immediately and stream DeepSeek SSE events off-thread.
     state->active_surface_id.clear();
     state->pending_intent_query = query;
     state->surface_submitted = false;
     bool existed = (state->surface_win != nullptr);
     ensure_app_window(state, &state->surface_win, &state->surface_view,
-                      "Spinel AI 瞬态助手", "?mode=surface&loading=1", 680, 560);
+                      "Spinel AI 瞬态助手", "?mode=surface&loading=1", 760, 580);
     if (state->surface_win) {
         gtk_window_set_title(state->surface_win, "Spinel AI 瞬态助手");
     }
@@ -515,6 +518,12 @@ void run_intent_action(AppState *state, const std::string &query, const std::str
                 "window.__spinelSurfaceLoading && window.__spinelSurfaceLoading(\"" +
                     json_escape(query) + "\");");
     }
+
+    struct IntentStreamMsg {
+        AppState *state = nullptr;
+        std::string query;
+        spinel::ai::IntentStreamEvent ev;
+    };
 
     struct IntentJobResult {
         AppState *state = nullptr;
@@ -526,7 +535,38 @@ void run_intent_action(AppState *state, const std::string &query, const std::str
 
     std::thread([state, query]() {
         auto *res = new IntentJobResult{state, query, {}, false, ""};
-        res->ok = spinel::ai::dispatch_intent_to_surface(query, {}, res->spec, res->err);
+        res->ok = spinel::ai::dispatch_intent_to_surface_stream(
+            query,
+            {},
+            [state, query](const spinel::ai::IntentStreamEvent &ev) {
+                auto *msg = new IntentStreamMsg{state, query, ev};
+                g_idle_add(+[](gpointer data) -> gboolean {
+                    std::unique_ptr<IntentStreamMsg> m(static_cast<IntentStreamMsg *>(data));
+                    if (!m || !m->state || m->state->shutting_down.load()) return G_SOURCE_REMOVE;
+                    if (!m->state->surface_win || m->state->pending_intent_query != m->query) {
+                        return G_SOURCE_REMOVE;
+                    }
+                    if (!m->state->surface_view) return G_SOURCE_REMOVE;
+
+                    std::ostringstream js;
+                    js << "window.__spinelSurfaceStream && window.__spinelSurfaceStream({"
+                       << "\"stage\":\"" << json_escape(m->ev.stage) << "\","
+                       << "\"status_text\":\"" << json_escape(m->ev.status_text) << "\","
+                       << "\"skill_id\":\"" << json_escape(m->ev.skill_id) << "\","
+                       << "\"model\":\"" << json_escape(m->ev.model) << "\","
+                       << "\"bytes_received\":" << m->ev.bytes_received << ","
+                       << "\"blocks_ready\":" << m->ev.blocks_ready << ","
+                       << "\"reasoning_tail\":\"" << json_escape(m->ev.reasoning_tail) << "\"";
+                    if (!m->ev.partial_surface_json.empty()) {
+                        js << ",\"partial\":" << m->ev.partial_surface_json;
+                    }
+                    js << "});";
+                    eval_js(m->state->surface_view, js.str());
+                    return G_SOURCE_REMOVE;
+                }, msg);
+            },
+            res->spec,
+            res->err);
         g_idle_add(+[](gpointer data) -> gboolean {
             std::unique_ptr<IntentJobResult> job(static_cast<IntentJobResult *>(data));
             if (!job || !job->state || job->state->shutting_down.load()) {
@@ -657,6 +697,8 @@ void handle_surface_submit(AppState *state, const std::string &payload) {
         } else if (spinel::ai::is_safe_surface_ipc_cmd(cmd)) {
             if (cmd.rfind("files:open:", 0) == 0) {
                 spawn_argv_detached({"spinel-files", cmd.substr(11)});
+            } else if (cmd == "sys:free-memory") {
+                handle_shell_command(state, "monitor:memory-clean");
             } else {
                 handle_shell_command(state, cmd);
             }
@@ -908,7 +950,24 @@ void confirm_power_action(AppState *state, bool is_shutdown) {
 }
 
 gboolean on_telemetry_tick(gpointer user_data) {
-    push_all_telemetry(static_cast<AppState *>(user_data));
+    auto *state = static_cast<AppState *>(user_data);
+    push_all_telemetry(state);
+#if !SPINEL_HAS_WEBKIT
+    static unsigned s_hostd_tick = 0;
+    if (state && !state->sandbox_shell_mode && !state->shutting_down.load()) {
+        // Supervise spinel-sandbox hostd at tick 1 (~3s) and every ~15s thereafter so a transient crash auto-recovers.
+        if ((s_hostd_tick % 5u) == 0u) {
+            RelayConfig rcfg = load_relay_config();
+            if ((rcfg.allow_remote || rcfg.allow_host_remote) &&
+                !rcfg.server_addr.empty() && !rcfg.account.empty() && !rcfg.token.empty() &&
+                !is_relay_hostd_running()) {
+                append_app_log("[RelayHostd] watchdog detected hostd inactive; respawning");
+                ensure_relay_hostd_running(true);
+            }
+        }
+        ++s_hostd_tick;
+    }
+#endif
     return G_SOURCE_CONTINUE;
 }
 

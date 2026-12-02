@@ -53,6 +53,12 @@ bool parse_and_validate_surface_json(const std::string &raw_json,
                                      SurfaceSpec &out_spec,
                                      std::string &err_out);
 
+/// Progressively parse a partial / still-streaming Ephemeral Surface JSON prefix.
+/// Extracts already-complete metadata and any complete `blocks` / `actions` items.
+bool parse_partial_surface_json(const std::string &partial_json,
+                                SurfaceSpec &out_partial,
+                                size_t &blocks_count_out);
+
 /// Serialize validated SurfaceSpec back into canonical JSON for UI rendering and persistence.
 std::string serialize_surface_json(const SurfaceSpec &spec);
 

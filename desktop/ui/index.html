@@ -2281,7 +2281,7 @@
 
   <!-- 11. Ephemeral AI Surface Host (?mode=surface) -->
   <section id="app-surface" class="app-window surface-window hidden">
-    <header class="win-toolbar surface-toolbar">
+    <header class="win-toolbar surface-toolbar" id="surface-toolbar">
       <div class="surface-head-main">
         <div class="surface-title-row">
           <span class="surface-tone-dot is-info" id="surface-tone-dot"></span>
@@ -2291,18 +2291,36 @@
         <p class="brand-sub" id="surface-subtitle">由外部 Agent / Intent Engine 按需编译生成，确认或关闭后即销毁</p>
       </div>
       <div class="footer-actions">
+        <span class="surface-stream-pill hidden" id="surface-stream-pill">SSE 推流中</span>
         <span class="surface-source-pill" id="surface-source">SpinelOS</span>
         <button type="button" class="btn small ghost" id="btn-surface-close" title="关闭并取消 (Esc)">关闭</button>
       </div>
     </header>
 
+    <div id="surface-stream-bar" class="surface-stream-bar hidden">
+      <div class="surface-stream-indeterminate"></div>
+      <div class="surface-stream-meta">
+        <span id="surface-stream-bar-text">SSE 实时编译交互积木...</span>
+        <span class="mono muted-hint" id="surface-stream-bar-stats">0 B</span>
+      </div>
+    </div>
+
     <div class="app-scroll surface-scroll">
       <div id="surface-loading-card" class="surface-loading-card glass hidden">
-        <div class="surface-spinner"></div>
-        <div>
-          <strong id="surface-loading-title">正在编译瞬态交互界面...</strong>
-          <p class="muted-hint" id="surface-loading-sub">正在匹配声明式技能并请求云端模型生成结构化方案</p>
+        <div class="surface-loading-top">
+          <div class="surface-spinner"></div>
+          <div style="flex:1;min-width:0;">
+            <strong id="surface-loading-title">正在编译瞬态交互界面...</strong>
+            <p class="muted-hint" id="surface-loading-sub">正在匹配声明式技能并采集中立系统上下文</p>
+          </div>
+          <span class="status-chip mono" id="surface-stream-metrics">SSE 准备中</span>
         </div>
+        <div class="surface-skeleton-grid" aria-hidden="true">
+          <div class="surface-skel-tile"></div>
+          <div class="surface-skel-tile"></div>
+          <div class="surface-skel-tile"></div>
+        </div>
+        <pre id="surface-reasoning-tail" class="surface-reasoning-tail mono hidden"></pre>
       </div>
 
       <div id="surface-feedback" class="feedback-banner hidden" role="status"></div>
@@ -2312,10 +2330,16 @@
       </div>
 
       <div id="surface-blocks" class="surface-blocks"></div>
+
+      <div id="surface-refine-wrap" class="surface-refine-wrap glass hidden">
+        <span class="surface-refine-badge" aria-hidden="true">✦</span>
+        <input type="text" id="inp-surface-refine" class="surface-refine-input" placeholder="继续指令微调或追问（例：切换均衡模式 / 列出可更新包详情）..." />
+        <button type="button" class="btn small" id="btn-surface-refine">微调 ↵</button>
+      </div>
     </div>
 
     <footer class="modal-footer surface-footer">
-      <span class="muted-hint" id="surface-footer-hint">所有敏感动作均受 SpinelOS 声明式白名单约束 · Esc 取消</span>
+      <span class="muted-hint" id="surface-footer-hint">白名单安全动作 · Esc 关闭销毁</span>
       <div class="footer-actions wrap" id="surface-actions-bar"></div>
     </footer>
   </section>

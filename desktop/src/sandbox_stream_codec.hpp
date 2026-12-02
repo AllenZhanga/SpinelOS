@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -63,5 +64,19 @@ bool encode_tile_frame(TileEncoderState &st,
 
 // Decodes MSG_FRAME_TILE packet into TileDecoderState::bgra.
 bool decode_tile_frame(TileDecoderState &st, const uint8_t *packet, size_t len);
+
+// Converts a Wayland wl_shm frame buffer (`wl_fmt` = WL_SHM_FORMAT_*) into 32-bit
+// little-endian BGRA/RGB24 (`0xAARRGGBB`, opaque alpha) with strict bounds checking.
+// Supports 32-bit (ARGB/XRGB/ABGR/XBGR/RGBA/RGBX/BGRA/BGRX8888), 24-bit (BGR888/RGB888),
+// and 30-bit (XRGB2101010/ARGB2101010/XBGR2101010/ABGR2101010).
+bool convert_wl_shm_to_bgra(const uint8_t *src,
+                            size_t src_buf_size,
+                            uint32_t wl_fmt,
+                            uint32_t w,
+                            uint32_t h,
+                            uint32_t src_stride,
+                            bool y_invert,
+                            uint8_t *dst_bgra,
+                            uint32_t dst_stride);
 
 }  // namespace sandbox_stream

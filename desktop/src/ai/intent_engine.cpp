@@ -152,17 +152,18 @@ std::vector<IntentSkillSpec> builtin_default_skills() {
         sk.id = "system-diagnose";
         sk.name = "系统与游戏诊断卡片";
         sk.description = "结合当前桌面上下文、CPU/内存负载与近期诊断信号，动态生成排障与安全调优瞬态卡片。";
-        sk.keywords = {"卡顿", "掉帧", "发热", "风扇", "慢", "报错", "诊断", "为什么", "fps", "lag", "slow", "error", "doctor", "memory", "内存", "磁盘", "cpu", "性能", "电源", "省电"};
+        sk.keywords = {"卡顿", "掉帧", "发热", "风扇", "慢", "报错", "诊断", "为什么", "fps", "lag", "slow", "error", "doctor", "memory", "内存", "磁盘", "cpu", "性能", "电源", "省电", "硬件", "显卡", "驱动", "gpu", "nvidia", "mesa", "概览", "温度"};
         sk.context_collectors = {"desktop", "doctor"};
         sk.allow_batch_plan = false;
         sk.handoff_recommended_for = "需要连续排查内核/服务日志、编辑系统配置或编写自动化修复脚本的深层问题。";
         sk.system_prompt =
-            "你是 SpinelOS 内置系统诊断技能。根据提供的桌面状态和系统摘要，输出唯一一个合法 Ephemeral Surface JSON"
-            "（禁止 Markdown 代码块或任何额外解释文字）。优先使用 summary、kv_metrics、controls 与最多 3 个动作按钮。"
-            "action.cmd 仅可使用白名单命令：doctor:open、monitor:open:logs、monitor:open:procs、"
-            "settings:open:perf、settings:open:storage、sys:free-memory、perf:toggle-gamemode、"
-            "system:power-profile:performance|balanced|power-saver、handoff。"
-            "若问题需要多轮调试或修改脚本，请附加 cmd=\"handoff\" 按钮并填写 handoff_title 与 handoff_notes。";
+            "你是 SpinelOS 系统诊断与硬件可视化面板生成器。严禁输出 Markdown 或解释废话，只能输出一个合法 Ephemeral Surface JSON。\n"
+            "【视觉排版铁律】绝对禁止只输出单个 summary 文本框！blocks 必须按“先可视化卡片、再结论与调优”组织 2~4 个模块：\n"
+            "1) 首块必须是 {\"type\":\"kv_metrics\",\"items\":[...]}（3~4个关键卡片：显卡/驱动、内存占用含pct、电源策略、内核/更新），字段支持 label、value、sub、pct(0-100)、tone(\"info\"|\"ok\"|\"warn\"|\"danger\")；\n"
+            "2) 次块用 {\"type\":\"status_list\",\"title\":\"检查与诊断项\",\"items\":[{\"title\":\"...\",\"detail\":\"...\",\"status\":\"ok\"|\"warn\"|\"danger\"|\"info\",\"badge\":\"...\"}]} 列出系统体检、驱动或异常亮点；\n"
+            "3) 再用简洁 {\"type\":\"summary\",\"text\":\"1-2句总结\"}（不要把上面指标再纯文字抄一遍），需要调优时可加 {\"type\":\"controls\",\"items\":[...]}；\n"
+            "4) actions 必须给出真正可点直达的 OS 白名单动作（不要只给无用确认），如 doctor:open、monitor:open:procs、monitor:open:logs、monitor:memory-clean、settings:open:perf、settings:open:system、perf:toggle-gamemode、system:power-profile:balanced|performance|power-saver、handoff。\n"
+            "示例结构：{\"title\":\"硬件与驱动概览\",\"subtitle\":\"GA106 RTX 3060 · 实时体检\",\"tone\":\"warn\",\"blocks\":[{\"type\":\"kv_metrics\",\"items\":[{\"label\":\"GPU 驱动\",\"value\":\"NVIDIA 620.73\",\"sub\":\"RTX 3060 LHR\",\"tone\":\"ok\"},{\"label\":\"内存占用\",\"value\":\"22%\",\"sub\":\"5.1 / 23.8 GiB\",\"pct\":22,\"tone\":\"info\"}]},{\"type\":\"status_list\",\"title\":\"运行与更新核查\",\"items\":[{\"title\":\"Wayland / Vulkan 32位\",\"detail\":\"硬件渲染已就绪\",\"status\":\"ok\",\"badge\":\"就绪\"},{\"title\":\"系统软件包更新\",\"detail\":\"15 个可升级（含内核与驱动）\",\"status\":\"warn\",\"badge\":\"15 项\"}]}],\"actions\":[{\"id\":\"doc\",\"label\":\"打开 Spinel Doctor\",\"tone\":\"primary\",\"cmd\":\"doctor:open\"},{\"id\":\"mon\",\"label\":\"系统监视器\",\"tone\":\"default\",\"cmd\":\"monitor:open:procs\"}]}";
         sk.source_path = "builtin";
         out.push_back(std::move(sk));
     }
@@ -177,10 +178,10 @@ std::vector<IntentSkillSpec> builtin_default_skills() {
         sk.allow_batch_plan = false;
         sk.handoff_recommended_for = "需要全盘正则检索、二进制/文档全文深度分析或复杂多步脚本归纳的任务。";
         sk.system_prompt =
-            "你是 SpinelOS 语义查找技能。基于提供的用户主目录文件索引（路径、大小、时间）和桌面上下文，"
-            "输出唯一一个合法 Ephemeral Surface JSON（禁止 Markdown 包裹）。使用 table_preview 展示最匹配的文件，"
-            "并提供直接打开对应路径/设置的白名单按钮：files:open:<绝对路径>、settings:open:storage、"
-            "monitor:open:procs、handoff。严禁编造上下文中不存在的路径。";
+            "你是 SpinelOS 语义查找与文件桌面定位面板生成器。只输出唯一合法 Ephemeral Surface JSON（禁止 Markdown 包裹）。\n"
+            "【排版要求】不要只给文字段落！请先给 {\"type\":\"kv_metrics\",\"items\":[...]} 统计命中数量、最新修改或总体积，"
+            "再用 {\"type\":\"table_preview\",\"caption\":\"匹配文件列表\",\"columns\":[\"文件名\",\"路径\",\"大小\"],\"rows\":[[...]]} 列出真实文件，"
+            "并在 actions 中提供直达白名单按钮：files:open:<真实绝对路径>、monitor:open:procs、handoff。严禁编造上下文中不存在的路径。";
         sk.source_path = "builtin";
         out.push_back(std::move(sk));
     }
@@ -195,9 +196,9 @@ std::vector<IntentSkillSpec> builtin_default_skills() {
         sk.allow_batch_plan = true;
         sk.handoff_recommended_for = "需要解析文件内容（OCR/EXIF/AST）后再重写跨仓库目录结构的复杂批处理任务。";
         sk.system_prompt =
-            "你是 SpinelOS 文件批量整理技能。禁止生成任何 shell 命令！仅输出唯一一个合法 Ephemeral Surface JSON"
+            "你是 SpinelOS 文件批量整理计划编译器。禁止生成任何 shell 命令！仅输出唯一合法 Ephemeral Surface JSON"
             "（禁止 Markdown 包裹），必须包含：\n"
-            "1) blocks: 使用 diff 或 table_preview 清楚展示旧路径 -> 新路径变更；\n"
+            "1) blocks: 先给 kv_metrics 统计待改数量/目标目录，再用 table_preview 或 diff 展示 旧路径 -> 新路径 变更对照；\n"
             "2) batch_plan: 数组，每项格式为 {\"op\":\"rename\"|\"move\"|\"mkdir\",\"src\":\"原绝对路径\",\"dst\":\"新绝对路径\"}"
             "（目标路径必须位于用户主目录或 /mnt 下且不得包含 ..）；\n"
             "3) actions: 包含 {\"id\":\"apply\",\"label\":\"执行计划（可撤销）\",\"tone\":\"primary\",\"cmd\":\"batch:apply\"} "
@@ -621,11 +622,109 @@ std::string extract_json_object_text(const std::string &raw_text) {
     return {};
 }
 
-bool call_ai_chat_completion(const AiEngineConfig &cfg,
-                             const std::string &system_prompt,
-                             const std::string &user_prompt,
-                             std::string &content_out,
-                             std::string &err_out) {
+std::string extract_partial_json_object_text(const std::string &raw_text) {
+    std::string t = trim_copy(raw_text);
+    if (t.empty()) return {};
+    size_t fence = t.find("```");
+    if (fence != std::string::npos) {
+        size_t nl = t.find('\n', fence);
+        if (nl != std::string::npos) {
+            t = trim_copy(t.substr(nl + 1));
+            size_t end_fence = t.find("```");
+            if (end_fence != std::string::npos) {
+                t = trim_copy(t.substr(0, end_fence));
+            }
+        }
+    }
+    size_t first = t.find('{');
+    if (first == std::string::npos) return {};
+    return t.substr(first);
+}
+
+bool parse_sse_data_line(const std::string &data_payload,
+                         std::string &reasoning_delta_out,
+                         std::string &content_delta_out,
+                         bool &is_done_out) {
+    reasoning_delta_out.clear();
+    content_delta_out.clear();
+    is_done_out = false;
+    std::string p = trim_copy(data_payload);
+    if (p.empty()) return false;
+    if (p == "[DONE]") {
+        is_done_out = true;
+        return true;
+    }
+    if (p.front() != '{') return false;
+
+    std::string choices_raw;
+    json_parse_object_str(p, [&](const std::string &k, const std::string &, const std::string &raw) {
+        if (k == "choices" && !raw.empty() && raw.front() == '[') choices_raw = raw;
+    });
+    if (choices_raw.empty()) return false;
+
+    bool handled = false;
+    json_parse_array_str(choices_raw, [&](const std::string &elem) {
+        if (handled) return;
+        std::string delta_raw;
+        json_parse_object_str(elem, [&](const std::string &k, const std::string &, const std::string &raw) {
+            if (k == "delta" && !raw.empty() && raw.front() == '{') delta_raw = raw;
+        });
+        if (!delta_raw.empty()) {
+            handled = true;
+            json_parse_object_str(delta_raw, [&](const std::string &dk, const std::string &dv, const std::string &) {
+                if (dk == "content") content_delta_out = dv;
+                else if (dk == "reasoning_content") reasoning_delta_out = dv;
+            });
+        }
+    });
+    return handled;
+}
+
+namespace {
+
+struct CurlStreamCtx {
+    std::string raw_response;
+    std::string line_buf;
+    std::string content_acc;
+    bool is_sse = false;
+    const ChatDeltaCallback *on_delta = nullptr;
+};
+
+size_t curl_stream_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
+    auto *ctx = static_cast<CurlStreamCtx *>(userdata);
+    size_t total = size * nmemb;
+    if (ctx->raw_response.size() + total <= 2 * 1024 * 1024) {
+        ctx->raw_response.append(ptr, total);
+    }
+    ctx->line_buf.append(ptr, total);
+
+    size_t nl = std::string::npos;
+    while ((nl = ctx->line_buf.find('\n')) != std::string::npos) {
+        std::string line = ctx->line_buf.substr(0, nl);
+        ctx->line_buf.erase(0, nl + 1);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("data:", 0) == 0) {
+            ctx->is_sse = true;
+            std::string r_delta, c_delta;
+            bool done = false;
+            if (parse_sse_data_line(line.substr(5), r_delta, c_delta, done) && !done) {
+                if (!c_delta.empty()) ctx->content_acc += c_delta;
+                if (ctx->on_delta && *ctx->on_delta && (!r_delta.empty() || !c_delta.empty())) {
+                    (*ctx->on_delta)(r_delta, c_delta);
+                }
+            }
+        }
+    }
+    return total;
+}
+
+bool perform_chat_curl(const AiEngineConfig &cfg,
+                       const std::string &system_prompt,
+                       const std::string &user_prompt,
+                       bool streaming,
+                       const ChatDeltaCallback &on_delta,
+                       std::string &content_out,
+                       std::string &err_out) {
     content_out.clear();
     err_out.clear();
     std::string key = trim_copy(cfg.api_key);
@@ -649,6 +748,7 @@ bool call_ai_chat_completion(const AiEngineConfig &cfg,
     std::ostringstream payload;
     payload << "{"
             << "\"model\":\"" << json_escape(cfg.model) << "\","
+            << "\"stream\":" << (streaming ? "true" : "false") << ","
             << "\"messages\":["
             << "{\"role\":\"system\",\"content\":\"" << json_escape(system_prompt) << "\"},"
             << "{\"role\":\"user\",\"content\":\"" << json_escape(user_prompt) << "\"}"
@@ -656,36 +756,37 @@ bool call_ai_chat_completion(const AiEngineConfig &cfg,
     if (cfg.model != "deepseek-reasoner") {
         payload << ",\"temperature\":0.2";
     }
-    payload << ",\"max_tokens\":1600}";
+    payload << ",\"max_tokens\":1800}";
     std::string body_str = payload.str();
 
     struct curl_slist *headers = nullptr;
     headers = curl_slist_append(headers, "Content-Type: application/json");
+    if (streaming) {
+        headers = curl_slist_append(headers, "Accept: text/event-stream");
+    }
     std::string auth_hdr = "Authorization: Bearer " + key;
     headers = curl_slist_append(headers, auth_hdr.c_str());
 
-    std::string response;
+    CurlStreamCtx ctx;
+    ctx.on_delta = streaming ? &on_delta : nullptr;
+
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body_str.c_str());
     curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(body_str.size()));
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_write_cb);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, streaming ? curl_stream_write_cb : curl_write_cb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, streaming ? static_cast<void *>(&ctx) : static_cast<void *>(&ctx.raw_response));
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, static_cast<long>(std::clamp(cfg.timeout_ms, 3000, 120000)));
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 8000L);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "SpinelOS-IntentEngine/1.0");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "SpinelOS-IntentEngine/1.1");
 
     // Respect SpinelOS / GSettings active proxy when configured.
     std::string http_p, socks_p, no_p;
     if (resolve_active_proxy_fields(http_p, socks_p, no_p)) {
         std::string proxy = !http_p.empty() ? http_p : socks_p;
-        if (!proxy.empty()) {
-            curl_easy_setopt(curl, CURLOPT_PROXY, proxy.c_str());
-        }
-        if (!no_p.empty()) {
-            curl_easy_setopt(curl, CURLOPT_NOPROXY, no_p.c_str());
-        }
+        if (!proxy.empty()) curl_easy_setopt(curl, CURLOPT_PROXY, proxy.c_str());
+        if (!no_p.empty()) curl_easy_setopt(curl, CURLOPT_NOPROXY, no_p.c_str());
     }
 
     CURLcode rc = curl_easy_perform(curl);
@@ -699,16 +800,48 @@ bool call_ai_chat_completion(const AiEngineConfig &cfg,
         return false;
     }
     if (http_code < 200 || http_code >= 300) {
-        err_out = build_openai_error_message(response, http_code);
+        err_out = build_openai_error_message(ctx.raw_response, http_code);
         return false;
     }
 
-    content_out = extract_completion_content(response);
+    if (streaming && ctx.is_sse) {
+        // Flush any trailing unterminated SSE line.
+        if (!ctx.line_buf.empty() && ctx.line_buf.rfind("data:", 0) == 0) {
+            std::string r_delta, c_delta;
+            bool done = false;
+            if (parse_sse_data_line(ctx.line_buf.substr(5), r_delta, c_delta, done) && !done) {
+                ctx.content_acc += c_delta;
+            }
+        }
+        content_out = std::move(ctx.content_acc);
+    } else {
+        content_out = extract_completion_content(ctx.raw_response);
+    }
+
     if (trim_copy(content_out).empty()) {
         err_out = "模型返回内容为空";
         return false;
     }
     return true;
+}
+
+}  // namespace
+
+bool call_ai_chat_completion(const AiEngineConfig &cfg,
+                             const std::string &system_prompt,
+                             const std::string &user_prompt,
+                             std::string &content_out,
+                             std::string &err_out) {
+    return perform_chat_curl(cfg, system_prompt, user_prompt, false, nullptr, content_out, err_out);
+}
+
+bool call_ai_chat_completion_stream(const AiEngineConfig &cfg,
+                                    const std::string &system_prompt,
+                                    const std::string &user_prompt,
+                                    const ChatDeltaCallback &on_delta,
+                                    std::string &content_out,
+                                    std::string &err_out) {
+    return perform_chat_curl(cfg, system_prompt, user_prompt, true, on_delta, content_out, err_out);
 }
 
 bool test_ai_engine_connection(const AiEngineConfig &cfg, std::string &detail_out) {
@@ -733,18 +866,22 @@ bool test_ai_engine_connection(const AiEngineConfig &cfg, std::string &detail_ou
 SurfaceSpec build_demo_surface_spec() {
     SurfaceSpec spec;
     spec.id = generate_surface_id();
-    spec.title = "系统性能与 GPU 状态瞬态卡片";
-    spec.subtitle = "Ephemeral Surface 示例 · 由 Intent Engine / MCP Agent 按需生成，关闭即销毁";
+    spec.title = "系统性能与硬件实时诊断卡片";
+    spec.subtitle = "Ephemeral Surface · Bento 可视化积木 + 实时控件，操作完成即销毁";
     spec.source = "SpinelOS Surface Host";
     spec.badge = "DEMO";
     spec.tone = "info";
     spec.blocks_json = R"SURF([
-      {"type":"summary","text":"这是一个由声明式 JSON 编译而成的 Ephemeral Surface。外部 Agent（Antigravity / DeepSeekHarness / Codex）可通过 MCP 工具 ui_present_surface 或内建 Intent Engine 按需唤起同类卡片。"},
       {"type":"kv_metrics","items":[
-        {"label":"渲染引擎","value":"WebKitGTK 6.0 (按需拉起)"},
-        {"label":"常驻 Shell 占用","value":"0 WebKit 进程"},
-        {"label":"动作白名单","value":"仅限安全系统 IPC"},
-        {"label":"批处理撤回","value":"支持原子 Undo 日志"}
+        {"label":"渲染引擎","value":"WebKitGTK 6.0","sub":"关闭即释放内存","tone":"info"},
+        {"label":"壳层常驻开销","value":"0 WebKit","sub":"spinel-shell 纯 GTK4","pct":12,"tone":"ok"},
+        {"label":"流式响应","value":"SSE 逐块渲染","sub":"DeepSeek 实时推流","pct":88,"tone":"info"},
+        {"label":"可逆事务","value":"Undo 就绪","sub":"$HOME 安全白名单","tone":"ok"}
+      ]},
+      {"type":"status_list","title":"核心引擎健康检查","items":[
+        {"title":"Wayland + GPU 加速合成","detail":"按需实例化独立窗口，不影响桌面 120Hz 流畅度","status":"ok","badge":"就绪"},
+        {"title":"动作白名单与 0600 密钥隔离","detail":"所有动作经 ipc_router 校验，API 密钥永不进遥测日志","status":"ok","badge":"受控"},
+        {"title":"开放 MCP 宿主网关","detail":"19 项系统能力已向外部 Agent 暴露 ui_present_surface","status":"info","badge":"MCP ×19"}
       ]},
       {"type":"controls","items":[
         {"id":"power_profile","type":"select","label":"目标电源策略","value":"balanced","options":[
@@ -752,15 +889,16 @@ SurfaceSpec build_demo_surface_spec() {
           {"value":"performance","label":"高性能模式 (Performance)"},
           {"value":"power-saver","label":"省电静音 (Power Saver)"}
         ]},
-        {"id":"notes","type":"text","label":"附加备注（可选）","value":"验证瞬态界面控件回传"}
+        {"id":"fps_cap","type":"slider","label":"临时帧率上限预览","min":30,"max":240,"step":15,"value":120,"unit":" FPS"},
+        {"id":"auto_snap","type":"switch","label":"改动前先建 Btrfs 快照（示例控件）","value":true}
       ]},
-      {"type":"note","text":"点击“切换均衡模式”或“提交结果”后会安全清理临时载荷并销毁当前窗口。"}
+      {"type":"summary","text":"不同于传统聊天对话框，SpinelOS 瞬态界面支持边流式生成、边渲染指标卡、状态列表、Diff 对比与微调控件，点击动作按钮即执行安全指令并销毁。"}
     ])SURF";
     spec.actions = {
         {"apply_balanced", "应用均衡模式", "primary", "system:power-profile:balanced"},
         {"open_monitor", "打开系统监视器", "default", "monitor:open:procs"},
-        {"handoff", "转交 Task Inbox", "default", "handoff"},
-        {"cancel", "关闭", "default", ""}
+        {"open_doctor", "系统健康体检", "default", "doctor:open"},
+        {"handoff", "转交 Task Inbox", "default", "handoff"}
     };
     spec.handoff_title = "来自瞬态卡片预览的跟进任务";
     spec.handoff_notes = "演示如何将简单瞬态卡片无法覆盖的复杂目标流转至外部 Coding Agent。";
@@ -792,16 +930,21 @@ SurfaceSpec build_handoff_surface_spec(const std::string &query, const std::stri
     return spec;
 }
 
-bool dispatch_intent_to_surface(const std::string &query,
-                                const std::vector<std::string> &paths,
-                                SurfaceSpec &out_spec,
-                                std::string &err_out) {
+bool dispatch_intent_to_surface_stream(const std::string &query,
+                                       const std::vector<std::string> &paths,
+                                       const IntentStreamCallback &on_event,
+                                       SurfaceSpec &out_spec,
+                                       std::string &err_out) {
     err_out.clear();
     std::string q = trim_copy(query);
     if (q.empty()) {
         err_out = "请输入意图描述";
         return false;
     }
+
+    auto emit = [&](const IntentStreamEvent &ev) {
+        if (on_event) on_event(ev);
+    };
 
     AiEngineConfig cfg = load_ai_engine_config();
     if (trim_copy(cfg.api_key).empty()) {
@@ -813,8 +956,11 @@ bool dispatch_intent_to_surface(const std::string &query,
         spec.badge = "SETUP";
         spec.tone = "warn";
         spec.blocks_json = "["
-                           "{\"type\":\"summary\",\"text\":\"意图内容：" + json_escape(q) + "\"},"
-                           "{\"type\":\"note\",\"text\":\"SpinelOS 采用轻量云端大模型路由架构，不强制下载本地大模型。请前往「系统设置 -> 权限与 AI -> 意图引擎」填入 DeepSeek API Key（保存在 0600 私有凭证中），或直接转交外部已连接 MCP 的 Agent 处理。\"}"
+                           "{\"type\":\"status_list\",\"title\":\"配置检查\",\"items\":["
+                           "{\"title\":\"DeepSeek API 密钥\",\"detail\":\"尚未在 ~/.config/spinelos/ai_secret.conf 保存密钥\",\"status\":\"warn\",\"badge\":\"未配置\"},"
+                           "{\"title\":\"待执行意图\",\"detail\":\"" + json_escape(q) + "\",\"status\":\"info\",\"badge\":\"待处理\"}"
+                           "]},"
+                           "{\"type\":\"note\",\"text\":\"SpinelOS 采用轻量云端大模型路由架构，不强制下载本地大模型。请前往「系统设置 -> 权限与 AI」填入 DeepSeek API Key，或直接转交外部已连接 MCP 的 Agent 处理。\"}"
                            "]";
         spec.actions = {
             {"open_ai_settings", "前往配置 API Key", "primary", "settings:open:perms"},
@@ -829,6 +975,15 @@ bool dispatch_intent_to_surface(const std::string &query,
 
     auto skills = load_intent_skills();
     IntentSkillSpec skill = select_skill_for_intent(q, paths, skills);
+
+    {
+        IntentStreamEvent ev;
+        ev.stage = "context";
+        ev.skill_id = skill.id;
+        ev.model = cfg.model;
+        ev.status_text = "匹配技能「" + skill.name + "」· 正在采集系统与桌面安全上下文...";
+        emit(ev);
+    }
 
     // Collect only the context explicitly declared by the matched skill.
     std::ostringstream ctx;
@@ -850,9 +1005,69 @@ bool dispatch_intent_to_surface(const std::string &query,
     }
     ctx << "\n}";
 
+    {
+        IntentStreamEvent ev;
+        ev.stage = "context";
+        ev.skill_id = skill.id;
+        ev.model = cfg.model;
+        ev.status_text = "上下文已就绪 · 正在建立 " + cfg.model + " SSE 实时流...";
+        emit(ev);
+    }
+
+    std::string acc_content;
+    std::string acc_reasoning;
+    size_t last_blocks = 0;
+    auto last_emit_tp = std::chrono::steady_clock::now() - std::chrono::milliseconds(100);
+
     std::string raw_reply;
     std::string api_err;
-    if (!call_ai_chat_completion(cfg, skill.system_prompt, ctx.str(), raw_reply, api_err)) {
+    bool api_ok = call_ai_chat_completion_stream(
+        cfg,
+        skill.system_prompt,
+        ctx.str(),
+        [&](const std::string &r_chunk, const std::string &c_chunk) {
+            if (!r_chunk.empty()) acc_reasoning += r_chunk;
+            if (!c_chunk.empty()) acc_content += c_chunk;
+
+            auto now = std::chrono::steady_clock::now();
+            std::string pjson = extract_partial_json_object_text(acc_content);
+            SurfaceSpec partial;
+            size_t blocks_now = 0;
+            bool has_partial = (!pjson.empty() && parse_partial_surface_json(pjson, partial, blocks_now));
+            if (has_partial) {
+                if (partial.source.empty() || partial.source == "SpinelOS") {
+                    partial.source = "Intent/" + skill.id + " · " + cfg.model;
+                }
+                if (partial.badge.empty()) partial.badge = skill.id;
+            }
+
+            if (blocks_now > last_blocks || (now - last_emit_tp) >= std::chrono::milliseconds(65)) {
+                last_blocks = std::max(last_blocks, blocks_now);
+                last_emit_tp = now;
+                IntentStreamEvent ev;
+                ev.stage = "delta";
+                ev.skill_id = skill.id;
+                ev.model = cfg.model;
+                ev.bytes_received = acc_content.size() + acc_reasoning.size();
+                ev.blocks_ready = blocks_now;
+                ev.status_text = blocks_now > 0
+                    ? ("SSE 流式编译中 · 已就绪 " + std::to_string(blocks_now) + " 个视觉积木")
+                    : (acc_reasoning.empty() ? "SSE 实时接收卡片结构..." : "模型深度思考推理中...");
+                if (acc_reasoning.size() > 180) {
+                    ev.reasoning_tail = "..." + acc_reasoning.substr(acc_reasoning.size() - 180);
+                } else {
+                    ev.reasoning_tail = acc_reasoning;
+                }
+                if (has_partial) {
+                    ev.partial_surface_json = serialize_surface_json(partial);
+                }
+                emit(ev);
+            }
+        },
+        raw_reply,
+        api_err);
+
+    if (!api_ok) {
         err_out = api_err;
         out_spec = build_handoff_surface_spec(q, "云端大模型调用失败（" + api_err + "），已切换为可转交卡片");
         return true;
@@ -884,6 +1099,13 @@ bool dispatch_intent_to_surface(const std::string &query,
     }
     out_spec = std::move(compiled);
     return true;
+}
+
+bool dispatch_intent_to_surface(const std::string &query,
+                                const std::vector<std::string> &paths,
+                                SurfaceSpec &out_spec,
+                                std::string &err_out) {
+    return dispatch_intent_to_surface_stream(query, paths, nullptr, out_spec, err_out);
 }
 
 bool parse_and_validate_batch_plan(const std::string &batch_plan_json,

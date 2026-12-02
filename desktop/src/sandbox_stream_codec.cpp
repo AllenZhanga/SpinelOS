@@ -197,4 +197,113 @@ bool decode_tile_frame(TileDecoderState &st, const uint8_t *packet, size_t len) 
     return true;
 }
 
+bool convert_wl_shm_to_bgra(const uint8_t *src,
+                            size_t src_buf_size,
+                            uint32_t wl_fmt,
+                            uint32_t w,
+                            uint32_t h,
+                            uint32_t src_stride,
+                            bool y_invert,
+                            uint8_t *dst_bgra,
+                            uint32_t dst_stride) {
+    if (!src || !dst_bgra || w == 0 || h == 0) return false;
+
+    // Standard WL_SHM_FORMAT_* values (DRM FourCC / legacy ARGB=0, XRGB=1).
+    constexpr uint32_t kFmtArgb8888 = 0u;
+    constexpr uint32_t kFmtXrgb8888 = 1u;
+    constexpr uint32_t kFmtAbgr8888 = 0x34324241u;
+    constexpr uint32_t kFmtXbgr8888 = 0x34324258u;
+    constexpr uint32_t kFmtRgba8888 = 0x34324152u;
+    constexpr uint32_t kFmtRgbx8888 = 0x34325852u;
+    constexpr uint32_t kFmtBgra8888 = 0x34324142u;
+    constexpr uint32_t kFmtBgrx8888 = 0x34325842u;
+    constexpr uint32_t kFmtRgb888 = 0x34324752u;    // [23:0] R:G:B LE => bytes [B, G, R]
+    constexpr uint32_t kFmtBgr888 = 0x34324742u;    // [23:0] B:G:R LE => bytes [R, G, B]
+    constexpr uint32_t kFmtXrgb2101010 = 0x30335258u;
+    constexpr uint32_t kFmtArgb2101010 = 0x30335241u;
+    constexpr uint32_t kFmtXbgr2101010 = 0x30334258u;
+    constexpr uint32_t kFmtAbgr2101010 = 0x30334241u;
+
+    size_t bpp = 0;
+    if (wl_fmt == kFmtRgb888 || wl_fmt == kFmtBgr888) {
+        bpp = 3;
+    } else if (wl_fmt == kFmtArgb8888 || wl_fmt == kFmtXrgb8888 ||
+               wl_fmt == kFmtAbgr8888 || wl_fmt == kFmtXbgr8888 ||
+               wl_fmt == kFmtRgba8888 || wl_fmt == kFmtRgbx8888 ||
+               wl_fmt == kFmtBgra8888 || wl_fmt == kFmtBgrx8888 ||
+               wl_fmt == kFmtXrgb2101010 || wl_fmt == kFmtArgb2101010 ||
+               wl_fmt == kFmtXbgr2101010 || wl_fmt == kFmtAbgr2101010) {
+        bpp = 4;
+    } else {
+        return false;
+    }
+
+    const size_t min_src_row = static_cast<size_t>(w) * bpp;
+    const size_t min_dst_row = static_cast<size_t>(w) * 4;
+    if (src_stride < min_src_row || dst_stride < min_dst_row) return false;
+    if (static_cast<size_t>(h - 1) > (SIZE_MAX - min_src_row) / std::max<uint32_t>(1, src_stride)) {
+        return false;
+    }
+    const size_t required_src = static_cast<size_t>(h - 1) * src_stride + min_src_row;
+    if (required_src > src_buf_size) return false;
+
+    for (uint32_t y = 0; y < h; ++y) {
+        const uint32_t sy = y_invert ? (h - 1 - y) : y;
+        const uint8_t *srow = src + static_cast<size_t>(sy) * src_stride;
+        uint32_t *drow = reinterpret_cast<uint32_t *>(dst_bgra + static_cast<size_t>(y) * dst_stride);
+
+        if (wl_fmt == kFmtArgb8888 || wl_fmt == kFmtXrgb8888) {
+            const uint32_t *s32 = reinterpret_cast<const uint32_t *>(srow);
+            for (uint32_t x = 0; x < w; ++x) {
+                drow[x] = 0xFF000000u | (s32[x] & 0x00FFFFFFu);
+            }
+        } else if (wl_fmt == kFmtAbgr8888 || wl_fmt == kFmtXbgr8888) {
+            const uint32_t *s32 = reinterpret_cast<const uint32_t *>(srow);
+            for (uint32_t x = 0; x < w; ++x) {
+                const uint32_t p = s32[x];
+                drow[x] = 0xFF000000u | ((p & 0xFFu) << 16) | (p & 0xFF00u) | ((p & 0xFF0000u) >> 16);
+            }
+        } else if (wl_fmt == kFmtBgr888) {
+            for (uint32_t x = 0; x < w; ++x) {
+                const uint8_t *px = srow + static_cast<size_t>(x) * 3;
+                drow[x] = 0xFF000000u | (static_cast<uint32_t>(px[0]) << 16) |
+                          (static_cast<uint32_t>(px[1]) << 8) | static_cast<uint32_t>(px[2]);
+            }
+        } else if (wl_fmt == kFmtRgb888) {
+            for (uint32_t x = 0; x < w; ++x) {
+                const uint8_t *px = srow + static_cast<size_t>(x) * 3;
+                drow[x] = 0xFF000000u | (static_cast<uint32_t>(px[2]) << 16) |
+                          (static_cast<uint32_t>(px[1]) << 8) | static_cast<uint32_t>(px[0]);
+            }
+        } else if (wl_fmt == kFmtRgba8888 || wl_fmt == kFmtRgbx8888) {
+            for (uint32_t x = 0; x < w; ++x) {
+                const uint8_t *px = srow + static_cast<size_t>(x) * 4;
+                drow[x] = 0xFF000000u | (static_cast<uint32_t>(px[3]) << 16) |
+                          (static_cast<uint32_t>(px[2]) << 8) | static_cast<uint32_t>(px[1]);
+            }
+        } else if (wl_fmt == kFmtBgra8888 || wl_fmt == kFmtBgrx8888) {
+            for (uint32_t x = 0; x < w; ++x) {
+                const uint8_t *px = srow + static_cast<size_t>(x) * 4;
+                drow[x] = 0xFF000000u | (static_cast<uint32_t>(px[1]) << 16) |
+                          (static_cast<uint32_t>(px[2]) << 8) | static_cast<uint32_t>(px[3]);
+            }
+        } else if (wl_fmt == kFmtXrgb2101010 || wl_fmt == kFmtArgb2101010) {
+            const uint32_t *s32 = reinterpret_cast<const uint32_t *>(srow);
+            for (uint32_t x = 0; x < w; ++x) {
+                const uint32_t p = s32[x];
+                drow[x] = 0xFF000000u | (((p >> 22) & 0xFFu) << 16) |
+                          (((p >> 12) & 0xFFu) << 8) | ((p >> 2) & 0xFFu);
+            }
+        } else {
+            const uint32_t *s32 = reinterpret_cast<const uint32_t *>(srow);
+            for (uint32_t x = 0; x < w; ++x) {
+                const uint32_t p = s32[x];
+                drow[x] = 0xFF000000u | (((p >> 2) & 0xFFu) << 16) |
+                          (((p >> 12) & 0xFFu) << 8) | ((p >> 22) & 0xFFu);
+            }
+        }
+    }
+    return true;
+}
+
 }  // namespace sandbox_stream

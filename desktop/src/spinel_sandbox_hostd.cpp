@@ -142,6 +142,9 @@ struct HostWayland {
 
     bool ensure_shm(uint32_t nw, uint32_t nh, uint32_t nstride, uint32_t nfmt) {
         if (!shm || nw == 0 || nh == 0 || nstride == 0) return false;
+        if (static_cast<size_t>(nh) > (128u * 1024u * 1024u) / std::max<uint32_t>(1, nstride)) {
+            return false;
+        }
         if (buf && sw == nw && sh == nh && sstride == nstride && sfmt == nfmt) return true;
         release_shm();
         size_t sz = static_cast<size_t>(nstride) * nh;
@@ -209,24 +212,35 @@ void on_host_frame_flags(void *d, struct zwlr_screencopy_frame_v1 *f, uint32_t f
 void on_host_frame_ready(void *d, struct zwlr_screencopy_frame_v1 *f, uint32_t, uint32_t, uint32_t) {
     auto *hw = static_cast<HostWayland *>(d);
     if (!hw || f != hw->cur_frame) return;
+    if (!hw->shm_map || hw->w == 0 || hw->h == 0) {
+        hw->frame_ok = false;
+        hw->frame_done = true;
+        return;
+    }
     hw->bgra.resize(static_cast<size_t>(hw->w) * hw->h * 4);
-    const unsigned char *src = static_cast<const unsigned char *>(hw->shm_map);
-    bool y_inv = (hw->flags & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT) != 0;
-    bool is_bgr = (hw->fmt == WL_SHM_FORMAT_XBGR8888 || hw->fmt == WL_SHM_FORMAT_ABGR8888);
-    for (uint32_t y = 0; y < hw->h; ++y) {
-        uint32_t sy = y_inv ? (hw->h - 1 - y) : y;
-        const uint32_t *srow = reinterpret_cast<const uint32_t *>(src + static_cast<size_t>(sy) * hw->stride);
-        uint32_t *drow = reinterpret_cast<uint32_t *>(hw->bgra.data() + static_cast<size_t>(y) * hw->w * 4);
-        if (!is_bgr) {
-            for (uint32_t x = 0; x < hw->w; ++x) {
-                drow[x] = 0xFF000000u | (srow[x] & 0x00FFFFFFu);
-            }
-        } else {
-            for (uint32_t x = 0; x < hw->w; ++x) {
-                uint32_t p = srow[x];
-                drow[x] = 0xFF000000u | ((p & 0xFFu) << 16) | (p & 0xFF00u) | ((p & 0xFF0000u) >> 16);
-            }
+    const bool y_inv = (hw->flags & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT) != 0;
+    const uint32_t dst_stride = hw->w * 4;
+    if (!sandbox_stream::convert_wl_shm_to_bgra(
+            static_cast<const uint8_t *>(hw->shm_map),
+            hw->shm_sz,
+            hw->fmt,
+            hw->w,
+            hw->h,
+            hw->stride,
+            y_inv,
+            hw->bgra.data(),
+            dst_stride)) {
+        static uint32_t last_bad_fmt = 0;
+        if (last_bad_fmt != hw->fmt) {
+            last_bad_fmt = hw->fmt;
+            append_app_log("[RelayHostd] unsupported or truncated screencopy SHM frame fmt=" +
+                           std::to_string(hw->fmt) + " " + std::to_string(hw->w) + "x" +
+                           std::to_string(hw->h) + " stride=" + std::to_string(hw->stride) +
+                           " shm_sz=" + std::to_string(hw->shm_sz));
         }
+        hw->frame_ok = false;
+        hw->frame_done = true;
+        return;
     }
     hw->frame_ok = true;
     hw->frame_done = true;

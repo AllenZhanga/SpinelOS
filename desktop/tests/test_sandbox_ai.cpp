@@ -3,6 +3,7 @@
 #include "ai/surface_spec.hpp"
 
 #include <sys/stat.h>
+#include <cstring>
 #include <thread>
 
 namespace spinel_test {
@@ -187,6 +188,42 @@ void test_relay_crypto_and_stream() {
     EXPECT(sandbox_stream::encode_tile_frame(enc, fb.data(), w, h, w * 4, false, 0, pkt));
     EXPECT(sandbox_stream::decode_tile_frame(dec_st, pkt.data(), pkt.size()));
     EXPECT(dec_st.bgra == fb);
+
+    // 3b. Wayland screencopy SHM conversion (24-bit BGR888 / RGB888, 30-bit XRGB2101010 & bounds checks)
+    {
+        // WL_SHM_FORMAT_BGR888 (0x34324742): LE [23:0] B:G:R => memory [R, G, B], 3 bpp!
+        const uint32_t kSw = 4, kSh = 2;
+        std::vector<uint8_t> bgr24 = {
+            10, 20, 30,  40, 50, 60,  70, 80, 90,  100, 110, 120,
+            200, 210, 220,  11, 22, 33,  44, 55, 66,  77, 88, 99
+        };
+        std::vector<uint8_t> out32(kSw * kSh * 4, 0);
+        EXPECT(sandbox_stream::convert_wl_shm_to_bgra(
+            bgr24.data(), bgr24.size(), 0x34324742u, kSw, kSh, kSw * 3, true, out32.data(), kSw * 4));
+        // Row 0 of out32 came from Row 1 of bgr24 (y_invert=true); pixel 0 is R=200, G=210, B=220 -> BGRA [220,210,200,255]
+        EXPECT(out32[0] == 220 && out32[1] == 210 && out32[2] == 200 && out32[3] == 255);
+        EXPECT(out32[kSw * 4 + 0] == 30 && out32[kSw * 4 + 1] == 20 && out32[kSw * 4 + 2] == 10 && out32[kSw * 4 + 3] == 255);
+
+        // WL_SHM_FORMAT_RGB888 (0x34324752): LE [23:0] R:G:B => memory [B, G, R], 3 bpp
+        EXPECT(sandbox_stream::convert_wl_shm_to_bgra(
+            bgr24.data(), bgr24.size(), 0x34324752u, kSw, kSh, kSw * 3, false, out32.data(), kSw * 4));
+        EXPECT(out32[0] == 10 && out32[1] == 20 && out32[2] == 30 && out32[3] == 255);
+
+        // WL_SHM_FORMAT_XRGB2101010 (0x30335258)
+        uint32_t p10 = (0x3FFu << 20) | (0x200u << 10) | 0x040u;
+        std::vector<uint8_t> row10(4);
+        std::memcpy(row10.data(), &p10, 4);
+        std::vector<uint8_t> out10(4, 0);
+        EXPECT(sandbox_stream::convert_wl_shm_to_bgra(
+            row10.data(), row10.size(), 0x30335258u, 1, 1, 4, false, out10.data(), 4));
+        EXPECT(out10[0] == 0x10 && out10[1] == 0x80 && out10[2] == 0xFF && out10[3] == 255);
+
+        // Reject truncated buffer & unsupported format cleanly without OOB read
+        EXPECT(!sandbox_stream::convert_wl_shm_to_bgra(
+            bgr24.data(), bgr24.size() - 1, 0x34324742u, kSw, kSh, kSw * 3, false, out32.data(), kSw * 4));
+        EXPECT(!sandbox_stream::convert_wl_shm_to_bgra(
+            bgr24.data(), bgr24.size(), 0xDEADBEEFu, kSw, kSh, kSw * 4, false, out32.data(), kSw * 4));
+    }
 
     // 4. Relay Config, unique device naming & IPC routing
     RelayConfig rc = load_relay_config();
@@ -989,6 +1026,28 @@ void test_ai_os_ephemeral_surface_and_intent_engine() {
     EXPECT(select_skill_for_intent("把选中的截图批量重命名整理", {"/tmp/a.png"}, skills).id == "files-batch-plan");
     std::string extracted = extract_json_object_text("Thinking...\n```json\n{\"title\":\"OK\",\"blocks\":[]}\n```\ndone");
     EXPECT(extracted == "{\"title\":\"OK\",\"blocks\":[]}");
+
+    // 4b. SSE delta parser & progressive partial Surface JSON extraction (Bento + status_list)
+    std::string r_delta, c_delta;
+    bool sse_done = false;
+    EXPECT(parse_sse_data_line(R"({"choices":[{"delta":{"reasoning_content":"think ","content":""}}]})",
+                               r_delta, c_delta, sse_done));
+    EXPECT(!sse_done && r_delta == "think " && c_delta.empty());
+    EXPECT(parse_sse_data_line(R"({"choices":[{"delta":{"content":"{\"title\":\"GPU\""}}]})",
+                               r_delta, c_delta, sse_done));
+    EXPECT(!sse_done && c_delta == "{\"title\":\"GPU\"");
+    EXPECT(parse_sse_data_line(" [DONE] ", r_delta, c_delta, sse_done) && sse_done);
+
+    std::string half_stream = R"SURF(```json
+{"title":"硬件与驱动概览","tone":"warn","blocks":[{"type":"kv_metrics","items":[{"label":"内存","value":"22%","pct":22}]},{"type":"status_list","items":[{"title":"更新","status":"warn"}]},{"type":"summary","text":"half-cut)SURF";
+    std::string pjson = extract_partial_json_object_text(half_stream);
+    SurfaceSpec partial_spec;
+    size_t blocks_ready = 0;
+    EXPECT(parse_partial_surface_json(pjson, partial_spec, blocks_ready));
+    EXPECT(partial_spec.title == "硬件与驱动概览");
+    EXPECT(partial_spec.tone == "warn");
+    EXPECT(blocks_ready == 2);
+    EXPECT(partial_spec.blocks_json.find("status_list") != std::string::npos);
 
     // 5. Batch plan path safety + atomic execution + undo rollback
     std::vector<BatchFileOp> bad_ops;
