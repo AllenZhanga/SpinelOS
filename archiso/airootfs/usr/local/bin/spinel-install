@@ -304,62 +304,55 @@ if [[ -f "$SFS_PATH" ]]; then
   echo "==> Extracting $SFS_PATH to /mnt..."
   unsquashfs -f -d /mnt "$SFS_PATH"
   # Carry over any hot-updated desktop shell / launcher / UI from Live session overlay
-  [[ -x /usr/local/bin/spinel-shell ]] && cp -f /usr/local/bin/spinel-shell /mnt/usr/local/bin/spinel-shell
-  [[ -x /usr/local/bin/spinel-webui ]] && cp -f /usr/local/bin/spinel-webui /mnt/usr/local/bin/spinel-webui
-  [[ -x /usr/local/bin/spinel-terminal ]] && cp -f /usr/local/bin/spinel-terminal /mnt/usr/local/bin/spinel-terminal
-  [[ -x /usr/local/bin/spinel-files ]] && cp -f /usr/local/bin/spinel-files /mnt/usr/local/bin/spinel-files
+  if [[ -f /etc/spinelos/manifest.env ]]; then
+    # shellcheck disable=SC1091
+    source /etc/spinelos/manifest.env
+  fi
+  SPINEL_NATIVE_BINS=(${SPINEL_NATIVE_BINS[@]:-spinel-proxy-route spinel-shell spinel-greeter spinel-webui spinel-terminal spinel-files spinel-screenshot-editor spinel-sandbox spinel-agent-ctl spinel-os-mcp})
+  SPINEL_HELPER_BINS=(${SPINEL_HELPER_BINS[@]:-spinel-login-setup spinel-screenshot spinel-windows spinel-proton spinel-wine spinel-pkg spinel-update})
+  SPINEL_SESSION_SCRIPTS=(${SPINEL_SESSION_SCRIPTS[@]:-start-spinel-desktop spinel-greeter-session spinel-install spinel-screenshot spinel-lock})
+  SPINEL_DESKTOP_FILES=(${SPINEL_DESKTOP_FILES[@]:-org.spinelos.files.desktop org.spinelos.Store.desktop org.spinelos.Games.desktop org.spinelos.WindowsApps.desktop org.spinelos.WineOpen.desktop org.spinelos.PkgInstall.desktop})
+  SPINEL_ICON_SVGS=(${SPINEL_ICON_SVGS[@]:-spinel-files.svg org.spinelos.Store.svg org.spinelos.Games.svg org.spinelos.WindowsApps.svg})
+  SPINEL_IME_NATIVE_BINS=(${SPINEL_IME_NATIVE_BINS[@]:-spinel-ime spinel-ime-query spinel-ime-ctl})
+
+  for bin in "${SPINEL_NATIVE_BINS[@]}" "${SPINEL_HELPER_BINS[@]}" "${SPINEL_SESSION_SCRIPTS[@]}" \
+             "${SPINEL_IME_NATIVE_BINS[@]}" spinel-ime-try spinel-ime-session spinel-ime-install; do
+    [[ ! -x "/usr/local/bin/${bin}" ]] || install -Dm755 "/usr/local/bin/${bin}" "/mnt/usr/local/bin/${bin}"
+  done
   if [[ -x /usr/local/bin/spinel-app-launch ]]; then
     install -Dm755 /usr/local/bin/spinel-app-launch /mnt/usr/local/bin/spinel-app-launch
     for adapter_data in /usr/local/share/spinel-app-launch /usr/local/share/doc/spinel-app-launch /usr/local/share/licenses/spinel-app-launch; do
       if [[ -d $adapter_data ]]; then mkdir -p "/mnt$adapter_data"; cp -a "$adapter_data/." "/mnt$adapter_data/"; fi
     done
   fi
-  for ime_bin in spinel-ime spinel-ime-query spinel-ime-ctl spinel-ime-try spinel-ime-session spinel-ime-install spinel-login-setup; do
-    [[ ! -x /usr/local/bin/$ime_bin ]] || install -Dm755 "/usr/local/bin/$ime_bin" "/mnt/usr/local/bin/$ime_bin"
-  done
   for ime_data in /usr/local/share/spinel-ime /usr/local/share/licenses/spinel-ime /usr/local/share/doc/spinel-ime; do
     if [[ -d $ime_data ]]; then mkdir -p "/mnt$ime_data"; cp -a "$ime_data/." "/mnt$ime_data/"; fi
   done
-
-  [[ -x /usr/local/bin/spinel-sandbox ]] && cp -f /usr/local/bin/spinel-sandbox /mnt/usr/local/bin/spinel-sandbox
-  [[ -x /usr/local/bin/spinel-agent-ctl ]] && cp -f /usr/local/bin/spinel-agent-ctl /mnt/usr/local/bin/spinel-agent-ctl
-  [[ -x /usr/local/bin/spinel-os-mcp ]] && cp -f /usr/local/bin/spinel-os-mcp /mnt/usr/local/bin/spinel-os-mcp
-  [[ -x /usr/local/bin/spinel-proxy-route ]] && cp -f /usr/local/bin/spinel-proxy-route /mnt/usr/local/bin/spinel-proxy-route
   if [[ -f /usr/local/lib/systemd/system/spinel-proxy-route.service ]]; then
     install -Dm644 /usr/local/lib/systemd/system/spinel-proxy-route.service /mnt/usr/local/lib/systemd/system/spinel-proxy-route.service
   fi
-  [[ -x /usr/local/bin/spinel-wine ]] && cp -f /usr/local/bin/spinel-wine /mnt/usr/local/bin/spinel-wine
-  [[ -x /usr/local/bin/spinel-windows ]] && cp -f /usr/local/bin/spinel-windows /mnt/usr/local/bin/spinel-windows
-  [[ -x /usr/local/bin/spinel-proton ]] && cp -f /usr/local/bin/spinel-proton /mnt/usr/local/bin/spinel-proton
-  [[ -x /usr/local/bin/spinel-pkg ]] && cp -f /usr/local/bin/spinel-pkg /mnt/usr/local/bin/spinel-pkg
-  [[ -x /usr/local/bin/spinel-update ]] && cp -f /usr/local/bin/spinel-update /mnt/usr/local/bin/spinel-update
   if [[ -d /etc/spinelos ]]; then
     mkdir -p /mnt/etc/spinelos
     cp -a /etc/spinelos/. /mnt/etc/spinelos/
   fi
+  for df in "${SPINEL_DESKTOP_FILES[@]}"; do
+    [[ -f "/usr/share/applications/${df}" ]] && install -Dm644 "/usr/share/applications/${df}" "/mnt/usr/share/applications/${df}"
+  done
+  for svg in "${SPINEL_ICON_SVGS[@]}"; do
+    [[ -f "/usr/share/icons/hicolor/scalable/apps/${svg}" ]] && install -Dm644 "/usr/share/icons/hicolor/scalable/apps/${svg}" "/mnt/usr/share/icons/hicolor/scalable/apps/${svg}"
+  done
   for asset in /etc/xdg/labwc/autostart /etc/xdg/mimeapps.list \
     /etc/systemd/user/spinel-session.target \
     /usr/share/applications/mimeapps.list \
     /etc/systemd/system-preset/00-spinel-network.preset \
     /etc/containers/registries.conf.d/10-spinel-mirrors.conf \
-    /usr/share/applications/org.spinelos.files.desktop \
-    /usr/share/applications/org.spinelos.Store.desktop \
-    /usr/share/applications/org.spinelos.Games.desktop \
-    /usr/share/applications/org.spinelos.WindowsApps.desktop \
-    /usr/share/applications/org.spinelos.WineOpen.desktop \
-    /usr/share/applications/org.spinelos.PkgInstall.desktop \
-    /usr/share/icons/hicolor/scalable/apps/spinel-files.svg \
-    /usr/share/icons/hicolor/scalable/apps/org.spinelos.Store.svg \
-    /usr/share/icons/hicolor/scalable/apps/org.spinelos.Games.svg \
-    /usr/share/icons/hicolor/scalable/apps/org.spinelos.WindowsApps.svg; do
+    /etc/greetd/config.toml \
+    /etc/pam.d/greetd \
+    /etc/spinelos/greeter-labwc/rc.xml; do
     if [[ -f "$asset" ]]; then
       install -Dm644 "$asset" "/mnt$asset"
     fi
   done
-  [[ -x /usr/local/bin/start-spinel-desktop ]] && cp -f /usr/local/bin/start-spinel-desktop /mnt/usr/local/bin/start-spinel-desktop
-  [[ -x /usr/local/bin/spinel-screenshot ]] && cp -f /usr/local/bin/spinel-screenshot /mnt/usr/local/bin/spinel-screenshot
-  [[ -x /usr/local/bin/spinel-screenshot-editor ]] && cp -f /usr/local/bin/spinel-screenshot-editor /mnt/usr/local/bin/spinel-screenshot-editor
-  [[ -x /usr/local/bin/spinel-lock ]] && cp -f /usr/local/bin/spinel-lock /mnt/usr/local/bin/spinel-lock
   if [[ -d /usr/share/spinel-shell/ui ]]; then
     mkdir -p /mnt/usr/share/spinel-shell/ui
     cp -a /usr/share/spinel-shell/ui/. /mnt/usr/share/spinel-shell/ui/
@@ -486,11 +479,10 @@ if [ -z "\${DISPLAY:-}" ] && [ -z "\${WAYLAND_DISPLAY:-}" ] && [ "\$(tty 2>/dev/
 fi
 EOF
 
-# Apply the same optional PAM additions as local upgrades, preserving custom rules.
-arch-chroot /mnt /usr/local/bin/spinel-login-setup --integrate
-
 mkdir -p /mnt/etc/systemd/system/getty@tty1.service.d
 if [[ "$AUTOLOGIN" == "true" ]]; then
+  arch-chroot /mnt /usr/local/bin/spinel-login-setup --integrate
+  arch-chroot /mnt systemctl disable greetd.service >/dev/null 2>&1 || true
   cat > /mnt/etc/systemd/system/getty@tty1.service.d/autologin.conf <<EOF
 [Service]
 Environment=XDG_SESSION_CLASS=user
@@ -498,10 +490,7 @@ ExecStart=
 ExecStart=-/sbin/agetty -o '-p -f -- ${USERNAME}' --noclear --autologin ${USERNAME} %I \$TERM
 EOF
 else
-  cat > /mnt/etc/systemd/system/getty@tty1.service.d/session-class.conf <<EOF
-[Service]
-Environment=XDG_SESSION_CLASS=user
-EOF
+  arch-chroot /mnt /usr/local/bin/spinel-login-setup --password-login
 fi
 mkdir -p /mnt/var/lib/systemd/linger
 touch "/mnt/var/lib/systemd/linger/${USERNAME}"

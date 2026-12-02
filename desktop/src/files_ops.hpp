@@ -62,4 +62,11 @@ struct DiskVolumeInfo {
 std::vector<DiskVolumeInfo> parse_mounts_text(const std::string &mounts_text);
 std::vector<DiskVolumeInfo> list_disk_volumes();
 
+struct FileBadge {
+    const char *icon_name;
+    const char *css_class;
+};
+
+FileBadge classify_path_badge(const std::filesystem::path &path, bool is_dir, bool is_exec);
+
 }  // namespace spinel::files

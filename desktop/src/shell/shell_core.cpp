@@ -997,14 +997,14 @@ void draw_monochrome_glyph(cairo_t *cr, int w, int h, BarGlyph kind, const GdkRG
             cairo_stroke(cr);
             break;
         case BarGlyph::Clipboard:
-            cairo_rounded_rect(cr, 5.0, 5.2, 14.0, 15.4, 2.6);
+            cairo_rounded_rect(cr, 4.2, 5.2, 15.6, 15.2, 2.6);
             cairo_stroke(cr);
-            cairo_rounded_rect(cr, 8.4, 2.8, 7.2, 3.8, 1.4);
+            cairo_rounded_rect(cr, 7.8, 2.8, 8.4, 3.8, 1.4);
             cairo_stroke(cr);
-            cairo_move_to(cr, 8.4, 11.0);
-            cairo_line_to(cr, 15.6, 11.0);
-            cairo_move_to(cr, 8.4, 15.0);
-            cairo_line_to(cr, 13.8, 15.0);
+            cairo_move_to(cr, 7.6, 11.0);
+            cairo_line_to(cr, 16.4, 11.0);
+            cairo_move_to(cr, 7.6, 15.0);
+            cairo_line_to(cr, 14.4, 15.0);
             cairo_stroke(cr);
             break;
         case BarGlyph::Volume:
@@ -1062,12 +1062,12 @@ void draw_monochrome_glyph(cairo_t *cr, int w, int h, BarGlyph kind, const GdkRG
             cairo_stroke(cr);
             break;
         case BarGlyph::Bell:
-            cairo_move_to(cr, 5.0, 16.8);
-            cairo_line_to(cr, 19.0, 16.8);
-            cairo_move_to(cr, 6.6, 16.8);
-            cairo_line_to(cr, 6.6, 10.6);
-            cairo_arc(cr, 12.0, 10.6, 5.4, M_PI, 2.0 * M_PI);
-            cairo_line_to(cr, 17.4, 16.8);
+            cairo_move_to(cr, 4.2, 16.8);
+            cairo_line_to(cr, 19.8, 16.8);
+            cairo_move_to(cr, 6.0, 16.8);
+            cairo_line_to(cr, 6.0, 10.6);
+            cairo_arc(cr, 12.0, 10.6, 6.0, M_PI, 2.0 * M_PI);
+            cairo_line_to(cr, 18.0, 16.8);
             cairo_stroke(cr);
             cairo_arc(cr, 12.0, 19.4, 1.5, 0, 2 * M_PI);
             cairo_fill(cr);

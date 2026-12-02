@@ -1,4 +1,9 @@
 #include "test_harness.hpp"
+#include "ai/intent_engine.hpp"
+#include "ai/surface_spec.hpp"
+
+#include <sys/stat.h>
+#include <thread>
 
 namespace spinel_test {
 
@@ -642,7 +647,8 @@ void test_ai_os_stage2_mcp() {
              "agent_report", "agent_list", "todo_list", "todo_create", "todo_claim", "todo_complete",
              "desktop_get_context", "clipboard_recent", "screenshot_capture", "doctor_diagnose",
              "logs_tail", "snapshot_checkpoint", "sandbox_launch", "sandbox_status",
-             "workspace_focus", "service_control", "proxy_status", "request_user_approval"}) {
+             "workspace_focus", "service_control", "proxy_status", "request_user_approval",
+             "ui_present_surface"}) {
         EXPECT(list_r.find(std::string("\"") + tool + "\"") != std::string::npos);
     }
 
@@ -815,6 +821,13 @@ void test_ai_os_stage3_integration() {
     EXPECT(dispatch_ipc_command(&dummy_state, R"({"id":702,"method":"ai:state-get","params":{}})", acts, &reply));
     EXPECT(reply.find("\"ok\":true") != std::string::npos);
 
+    reply.clear();
+    EXPECT(dispatch_ipc_command(&dummy_state, R"({"id":703,"method":"guide:open","params":{}})", acts, &reply));
+    EXPECT(reply.find("\"ok\":true") != std::string::npos);
+    reply.clear();
+    EXPECT(dispatch_ipc_command(&dummy_state, R"({"id":704,"method":"guide:dismiss","params":{}})", acts, &reply));
+    EXPECT(reply.find("\"ok\":true") != std::string::npos);
+
     // 5. Spinel Doctor includes AI OS Bus & MCP Gateway health item & Proxy env propagation
     auto doc_checks = run_system_health_checks();
     bool has_ai_doc = std::any_of(doc_checks.begin(), doc_checks.end(), [](const DoctorCheckItem &c) {
@@ -839,6 +852,184 @@ void test_ai_os_stage3_integration() {
     reset_os_atomics_for_tests();
 }
 
+void test_ai_os_ephemeral_surface_and_intent_engine() {
+    using namespace spinel::ai;
+    reset_agent_tracker_for_tests();
+    reset_os_atomics_for_tests();
+
+    fs::path base = fs::path(home_dir()) / ".spinel_ai_surface_test";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    fs::create_directories(base, ec);
+
+    setenv("SPINEL_SURFACE_DIR", (base / "surfaces").c_str(), 1);
+    setenv("SPINEL_AI_CONF_PATH", (base / "ai_engine.conf").c_str(), 1);
+    setenv("SPINEL_AI_SECRET_PATH", (base / "ai_secret.conf").c_str(), 1);
+    setenv("SPINEL_UNDO_DIR", (base / "undo").c_str(), 1);
+    setenv("SPINEL_AGENT_RUNTIME_DIR", (base / "rt/agents").c_str(), 1);
+    setenv("SPINEL_TASK_INBOX_FILE", (base / "tasks.json").c_str(), 1);
+    setenv("SPINEL_AGENT_PERMS_FILE", (base / "agent_perms.conf").c_str(), 1);
+    setenv("SPINEL_AGENT_BUS_SOCK", (base / "rt/agent.sock").c_str(), 1);
+
+    // 1. Declarative Surface schema validation, block whitelist & safe cmd filter
+    SurfaceSpec spec;
+    std::string verr;
+    EXPECT(!parse_and_validate_surface_json(R"({"blocks":[]})", spec, verr));
+
+    std::string mixed_surface = R"SURF({
+      "title":"诊断与批处理卡片",
+      "tone":"warn",
+      "blocks":[
+        {"type":"summary","text":"检测到高内存占用"},
+        {"type":"script_eval","code":"evil()"},
+        {"type":"kv_metrics","items":[{"label":"Mem","value":"92%"}]}
+      ],
+      "actions":[
+        {"id":"tune","label":"前往设置","tone":"primary","cmd":"settings:open:perf"},
+        {"id":"bad","label":"危险命令","tone":"danger","cmd":"sh -c rm"}
+      ]
+    })SURF";
+    EXPECT(parse_and_validate_surface_json(mixed_surface, spec, verr));
+    EXPECT(spec.blocks_json.find("script_eval") == std::string::npos);
+    EXPECT(spec.blocks_json.find("kv_metrics") != std::string::npos);
+    EXPECT(spec.actions.size() == 2);
+    EXPECT(spec.actions[0].cmd == "settings:open:perf");
+    EXPECT(spec.actions[1].cmd.empty());
+
+    std::string saved_path;
+    EXPECT(write_surface_file(spec, saved_path));
+    struct stat st_sf {};
+    EXPECT(::stat(saved_path.c_str(), &st_sf) == 0 && (st_sf.st_mode & 0777) == 0600);
+    std::string read_back;
+    EXPECT(read_surface_file(spec.id, read_back) && read_back.find("诊断与批处理卡片") != std::string::npos);
+    remove_surface_file(spec.id);
+    EXPECT(!read_surface_file(spec.id, read_back));
+
+    // 2. Live AF_UNIX agent_bus + mcp_server ui_present_surface + surface.resolve admin_token guard
+    std::string bound_sock;
+    EXPECT(start_agent_bus_server(&bound_sock));
+
+    std::atomic<bool> hook_fired{false};
+    std::string hook_sid;
+    std::mutex hook_mu;
+    set_surface_present_hook([&](const std::string &surface_id,
+                                   const std::string &,
+                                   const std::string &) {
+        std::lock_guard<std::mutex> lk(hook_mu);
+        hook_sid = surface_id;
+        hook_fired.store(true);
+    });
+
+    // Forge surface.resolve without admin_token must be denied
+    std::string forged_resp;
+    EXPECT(call_agent_bus_socket(
+        bound_sock,
+        R"({"id":"f1","client":"evil-mcp","method":"surface.resolve","params":{"id":"sf-none","action_id":"ok","cancelled":false,"admin_token":"wrong"}})",
+        forged_resp, 1000));
+    EXPECT(forged_resp.find("\"decision\":\"deny\"") != std::string::npos);
+
+    std::string mcp_reply;
+    std::thread mcp_thr([&]() {
+        mcp_reply = dispatch_mcp_jsonrpc(
+            R"({"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"ui_present_surface","arguments":{"title":"验收 Diff 卡","blocks":[{"type":"summary","text":"确认提交修改"}],"actions":[{"id":"approve","label":"确认应用","tone":"primary"}],"timeout_ms":5000}}})");
+    });
+
+    for (int i = 0; i < 60 && !hook_fired.load(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    EXPECT(hook_fired.load());
+    std::string active_sid;
+    {
+        std::lock_guard<std::mutex> lk(hook_mu);
+        active_sid = hook_sid;
+    }
+    std::string tok = read_agent_bus_admin_token();
+    EXPECT(!tok.empty());
+    std::string resolve_req = "{\"id\":\"ok1\",\"client\":\"webui\",\"method\":\"surface.resolve\","
+                              "\"params\":{\"id\":\"" + active_sid + "\","
+                              "\"action_id\":\"approve\",\"cancelled\":false,\"values\":{\"gamma\":80},"
+                              "\"admin_token\":\"" + json_escape(tok) + "\"}}";
+    std::string resolve_resp;
+    EXPECT(call_agent_bus_socket(bound_sock, resolve_req, resolve_resp, 1500));
+    EXPECT(resolve_resp.find("\"ok\":true") != std::string::npos);
+
+    mcp_thr.join();
+    EXPECT(mcp_reply.find("\"isError\":false") != std::string::npos);
+    EXPECT(mcp_reply.find("\\\"state\\\":\\\"submitted\\\"") != std::string::npos);
+    EXPECT(mcp_reply.find("\\\"gamma\\\":80") != std::string::npos);
+    stop_agent_bus_server();
+
+    // 3. DeepSeek API config + 0600 secret storage + key masking & redaction
+    AiEngineConfig eng_cfg;
+    eng_cfg.enabled = true;
+    eng_cfg.preset = "deepseek";
+    eng_cfg.api_base = "https://api.deepseek.com";
+    eng_cfg.model = "deepseek-chat";
+    eng_cfg.api_key = "sk-testsecret987654321";
+    std::string eng_err;
+    EXPECT(save_ai_engine_config(eng_cfg, true, eng_err));
+
+    struct stat st_sec {};
+    EXPECT(::stat(ai_secret_conf_path().c_str(), &st_sec) == 0 && (st_sec.st_mode & 0777) == 0600);
+    AiEngineConfig reloaded = load_ai_engine_config();
+    EXPECT(reloaded.enabled && reloaded.model == "deepseek-chat" && reloaded.api_key == "sk-testsecret987654321");
+
+    auto skills = load_intent_skills();
+    EXPECT(skills.size() >= 3);
+    std::string state_json = serialize_ai_engine_state_json(reloaded, skills);
+    EXPECT(state_json.find("sk-testsecret987654321") == std::string::npos);
+    EXPECT(state_json.find("sk-t...4321") != std::string::npos);
+
+    std::string redacted = redact_sensitive_text("Authorization: Bearer sk-abc1234567890xyz and key sk-zz9988776655");
+    EXPECT(redacted.find("sk-abc1234567890xyz") == std::string::npos);
+    EXPECT(redacted.find("sk-zz9988776655") == std::string::npos);
+
+    // 4. Declarative skill matching & fenced JSON extraction
+    EXPECT(select_skill_for_intent("为什么我的游戏突然掉帧卡顿", {}, skills).id == "system-diagnose");
+    EXPECT(select_skill_for_intent("把选中的截图批量重命名整理", {"/tmp/a.png"}, skills).id == "files-batch-plan");
+    std::string extracted = extract_json_object_text("Thinking...\n```json\n{\"title\":\"OK\",\"blocks\":[]}\n```\ndone");
+    EXPECT(extracted == "{\"title\":\"OK\",\"blocks\":[]}");
+
+    // 5. Batch plan path safety + atomic execution + undo rollback
+    std::vector<BatchFileOp> bad_ops;
+    std::string b_err;
+    EXPECT(!parse_and_validate_batch_plan(R"([{"op":"rename","src":"/etc/passwd","dst":"/etc/p2"}])", bad_ops, b_err));
+    EXPECT(!parse_and_validate_batch_plan("[{\"op\":\"move\",\"src\":\"" + base.string() + "/../escape\",\"dst\":\"" + base.string() + "/x\"}]", bad_ops, b_err));
+
+    fs::path bdir = base / "docs";
+    fs::create_directories(bdir, ec);
+    EXPECT(write_text_file((bdir / "a.txt").string(), "alpha"));
+    EXPECT(write_text_file((bdir / "b.txt").string(), "beta"));
+
+    std::string plan_json = "["
+                            "{\"op\":\"mkdir\",\"src\":\"\",\"dst\":\"" + (bdir / "sorted").string() + "\"},"
+                            "{\"op\":\"rename\",\"src\":\"" + (bdir / "a.txt").string() + "\",\"dst\":\"" + (bdir / "sorted/01_a.txt").string() + "\"},"
+                            "{\"op\":\"move\",\"src\":\"" + (bdir / "b.txt").string() + "\",\"dst\":\"" + (bdir / "sorted/02_b.txt").string() + "\"}"
+                            "]";
+    std::string undo_id, batch_sum;
+    EXPECT(execute_file_batch_plan(plan_json, undo_id, batch_sum, b_err));
+    EXPECT(!undo_id.empty());
+    EXPECT(!fs::exists(bdir / "a.txt") && fs::exists(bdir / "sorted/01_a.txt"));
+    EXPECT(!fs::exists(bdir / "b.txt") && fs::exists(bdir / "sorted/02_b.txt"));
+
+    std::string undo_sum;
+    EXPECT(undo_last_file_batch(undo_id, undo_sum, b_err));
+    EXPECT(fs::exists(bdir / "a.txt") && fs::exists(bdir / "b.txt"));
+    EXPECT(!fs::exists(bdir / "sorted"));
+
+    fs::remove_all(base, ec);
+    unsetenv("SPINEL_SURFACE_DIR");
+    unsetenv("SPINEL_AI_CONF_PATH");
+    unsetenv("SPINEL_AI_SECRET_PATH");
+    unsetenv("SPINEL_UNDO_DIR");
+    unsetenv("SPINEL_AGENT_RUNTIME_DIR");
+    unsetenv("SPINEL_TASK_INBOX_FILE");
+    unsetenv("SPINEL_AGENT_PERMS_FILE");
+    unsetenv("SPINEL_AGENT_BUS_SOCK");
+    reset_agent_tracker_for_tests();
+    reset_os_atomics_for_tests();
+}
+
 
 }  // namespace
 
@@ -848,6 +1039,7 @@ void run_sandbox_ai_tests() {
     test_ai_os_stage1_atomics();
     test_ai_os_stage2_mcp();
     test_ai_os_stage3_integration();
+    test_ai_os_ephemeral_surface_and_intent_engine();
 }
 
 }  // namespace spinel_test

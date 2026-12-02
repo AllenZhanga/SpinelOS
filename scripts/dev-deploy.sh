@@ -74,39 +74,24 @@ fi
 sudo -v
 
 if [ "$MODE" != "ui" ]; then
-  for dependency in vte4 iproute2 umu-launcher gnome-keyring libsecret; do
+  # shellcheck disable=SC1091
+  source /tmp/spinel-dev/manifest.env
+  for dependency in "${SPINEL_APP_RUNTIME_PKGS[@]}"; do
     if ! pacman -Qq "$dependency" >/dev/null 2>&1; then
       sudo pacman -S --noconfirm --needed "$dependency"
     fi
   done
-  sudo install -Dm755 /tmp/spinel-dev/spinel-proxy-route /usr/local/bin/spinel-proxy-route
+  sudo install -Dm644 /tmp/spinel-dev/manifest.env /etc/spinelos/manifest.env
   sudo install -Dm644 /tmp/spinel-dev/spinel-proxy-route.service /usr/local/lib/systemd/system/spinel-proxy-route.service
+  sudo bash /tmp/spinel-dev/ime/usr/local/bin/spinel-ime-install --source /tmp/spinel-dev/ime
+  for bin in "${SPINEL_NATIVE_BINS[@]}" "${SPINEL_HELPER_BINS[@]}"; do
+    if [ -f "/tmp/spinel-dev/${bin}" ]; then
+      sudo install -Dm755 "/tmp/spinel-dev/${bin}" "/usr/local/bin/${bin}"
+    fi
+  done
   sudo systemctl daemon-reload
   sudo systemctl enable spinel-proxy-route.service
   sudo systemctl restart spinel-proxy-route.service
-  sudo install -Dm755 /tmp/spinel-dev/spinel-wine /usr/local/bin/spinel-wine
-  sudo install -Dm755 /tmp/spinel-dev/spinel-proton /usr/local/bin/spinel-proton
-  sudo install -Dm755 /tmp/spinel-dev/spinel-windows /usr/local/bin/spinel-windows
-  if [ -f /tmp/spinel-dev/spinel-pkg ]; then
-    sudo install -Dm755 /tmp/spinel-dev/spinel-pkg /usr/local/bin/spinel-pkg
-  fi
-  sudo bash /tmp/spinel-dev/ime/usr/local/bin/spinel-ime-install --source /tmp/spinel-dev/ime
-  sudo install -Dm755 /tmp/spinel-dev/spinel-shell /usr/local/bin/spinel-shell
-  sudo install -Dm755 /tmp/spinel-dev/spinel-webui /usr/local/bin/spinel-webui
-  sudo install -Dm755 /tmp/spinel-dev/spinel-terminal /usr/local/bin/spinel-terminal
-  sudo install -Dm755 /tmp/spinel-dev/spinel-files /usr/local/bin/spinel-files
-  sudo install -Dm755 /tmp/spinel-dev/spinel-screenshot-editor /usr/local/bin/spinel-screenshot-editor
-  sudo install -Dm755 /tmp/spinel-dev/spinel-screenshot /usr/local/bin/spinel-screenshot
-  sudo install -Dm755 /tmp/spinel-dev/spinel-sandbox /usr/local/bin/spinel-sandbox
-  if [ -f /tmp/spinel-dev/spinel-agent-ctl ]; then
-    sudo install -Dm755 /tmp/spinel-dev/spinel-agent-ctl /usr/local/bin/spinel-agent-ctl
-  fi
-  if [ -f /tmp/spinel-dev/spinel-os-mcp ]; then
-    sudo install -Dm755 /tmp/spinel-dev/spinel-os-mcp /usr/local/bin/spinel-os-mcp
-  fi
-  if [ -f /tmp/spinel-dev/spinel-update ]; then
-    sudo install -Dm755 /tmp/spinel-dev/spinel-update /usr/local/bin/spinel-update
-  fi
   sudo mkdir -p /etc/spinelos
   if [ -f /tmp/spinel-dev/ota.conf ]; then
     sudo install -Dm644 /tmp/spinel-dev/ota.conf /etc/spinelos/ota.conf
@@ -114,13 +99,13 @@ if [ "$MODE" != "ui" ]; then
   if [ -f /tmp/spinel-dev/ota-pubkey.pem ]; then
     sudo install -Dm644 /tmp/spinel-dev/ota-pubkey.pem /etc/spinelos/ota-pubkey.pem
   fi
-  for icon_svg in spinel-files.svg org.spinelos.Store.svg org.spinelos.Games.svg org.spinelos.WindowsApps.svg; do
+  for icon_svg in "${SPINEL_ICON_SVGS[@]}"; do
     if [ -f "/tmp/spinel-dev/${icon_svg}" ]; then
       sudo install -Dm644 "/tmp/spinel-dev/${icon_svg}" "/usr/share/icons/hicolor/scalable/apps/${icon_svg}"
     fi
   done
   sudo gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
-  for dfile in org.spinelos.files.desktop org.spinelos.Store.desktop org.spinelos.Games.desktop org.spinelos.WindowsApps.desktop org.spinelos.WineOpen.desktop org.spinelos.PkgInstall.desktop; do
+  for dfile in "${SPINEL_DESKTOP_FILES[@]}"; do
     if [ -f "/tmp/spinel-dev/${dfile}" ]; then
       sudo install -Dm644 "/tmp/spinel-dev/${dfile}" "/usr/share/applications/${dfile}"
     fi
@@ -150,13 +135,7 @@ sudo rm -rf -- /usr/local/share/spinel-shell/ui
 
 if [ "$MODE" = "full" ]; then
   echo "==> Updating SpinelDark theme, Plymouth splash, labwc/terminal config & desktop packages..."
-  sudo pacman -Syu --noconfirm --needed \
-    flatpak bubblewrap podman distrobox ffmpeg vte4 plymouth mako libnotify swaylock swayidle grim slurp brightnessctl power-profiles-daemon \
-    zram-generator btrfs-progs ntfs-3g exfatprogs snapper reflector \
-    spice-vdagent file-roller 7zip gvfs mousepad ristretto papers cups cups-pdf system-config-printer \
-    wlr-randr wl-clipboard wl-clip-persist os-prober \
-    polkit-gnome xdg-desktop-portal-gtk noto-fonts-cjk noto-fonts-emoji \
-    wayland libxkbcommon glib2 pango cairo fontconfig util-linux procps-ng
+  sudo pacman -Syu --noconfirm --needed "${SPINEL_FULL_SYSTEM_PKGS[@]}"
   for subf in /etc/subuid /etc/subgid; do
     sudo touch "${subf}"
     if ! grep -q "^${USER}:" "${subf}" 2>/dev/null; then
@@ -172,18 +151,35 @@ if [ "$MODE" = "full" ]; then
   sudo systemctl enable --now cups.service 2>/dev/null || true
 
   sudo mkdir -p /etc/xdg/labwc /etc/xdg/xdg-desktop-portal /etc/udev/rules.d /etc/polkit-1/rules.d /etc/plymouth /usr/share/themes/SpinelDark /usr/share/themes/SpinelLight /usr/share/plymouth/themes/spinelos /usr/share/grub/themes/spinelos /boot/grub/themes/spinelos /usr/share/pixmaps /usr/share/icons/hicolor/256x256/apps /usr/share/icons/hicolor/scalable/apps
-  sudo cp -a /tmp/spinel-dev/labwc/. /etc/xdg/labwc/
-  sudo cp -a /tmp/spinel-dev/portals/. /etc/xdg/xdg-desktop-portal/
-  sudo cp -a /tmp/spinel-dev/SpinelDark/. /usr/share/themes/SpinelDark/
-  sudo cp -a /tmp/spinel-dev/SpinelLight/. /usr/share/themes/SpinelLight/
-  sudo cp -a /tmp/spinel-dev/plymouth-theme/. /usr/share/plymouth/themes/spinelos/
-  sudo cp -a /tmp/spinel-dev/grub-theme/. /usr/share/grub/themes/spinelos/
-  sudo cp -a /tmp/spinel-dev/grub-theme/. /boot/grub/themes/spinelos/
-  sudo install -Dm644 /tmp/spinel-dev/plymouthd.conf /etc/plymouth/plymouthd.conf
-  sudo install -Dm644 /tmp/spinel-dev/faillock.conf /etc/security/faillock.conf
-  sudo install -Dm644 /tmp/spinel-dev/spinelos.png /usr/share/pixmaps/spinelos.png
-  sudo install -Dm644 /tmp/spinel-dev/spinelos.png /usr/share/icons/hicolor/256x256/apps/spinelos.png
-  sudo install -Dm644 /tmp/spinel-dev/spinelos.svg /usr/share/icons/hicolor/scalable/apps/spinelos.svg
+  for dir_spec in "${SPINEL_FULL_DIR_SPECS[@]}"; do
+    IFS='|' read -r _ stage_sub dest_dir <<< "${dir_spec}"
+    sudo mkdir -p "${dest_dir}"
+    sudo cp -a "/tmp/spinel-dev/${stage_sub}/." "${dest_dir}/"
+  done
+  if [ -d /tmp/spinel-dev/grub-theme ]; then
+    sudo cp -a /tmp/spinel-dev/grub-theme/. /boot/grub/themes/spinelos/
+  fi
+  for file_spec in "${SPINEL_FULL_FILE_SPECS[@]}"; do
+    IFS='|' read -r _ stage_rel dest_file fmode <<< "${file_spec}"
+    if [ "${dest_file}" = "/etc/pam.d/greetd" ] && sudo test -e "${dest_file}"; then
+      if ! (sudo grep -q 'pam_securetty\.so' "${dest_file}" 2>/dev/null && ! sudo grep -qE 'BEGIN SpinelOS keyring|pam_gnome_keyring\.so' "${dest_file}" 2>/dev/null); then
+        continue
+      fi
+    fi
+    if [ -f "/tmp/spinel-dev/${stage_rel}" ]; then
+      sudo install "-Dm${fmode}" "/tmp/spinel-dev/${stage_rel}" "${dest_file}"
+    fi
+  done
+  if sudo test -x /usr/local/bin/spinel-login-setup; then
+    if [ ! -f /etc/systemd/system/getty@tty1.service.d/autologin.conf ] && (sudo test -f /usr/lib/systemd/system/greetd.service || sudo test -f /etc/systemd/system/greetd.service); then
+      sudo /usr/local/bin/spinel-login-setup --password-login >/dev/null 2>&1 || true
+    else
+      sudo /usr/local/bin/spinel-login-setup --integrate >/dev/null 2>&1 || true
+    fi
+  fi
+  if [ -f /tmp/spinel-dev/spinelos.png ]; then
+    sudo install -Dm644 /tmp/spinel-dev/spinelos.png /usr/share/icons/hicolor/256x256/apps/spinelos.png
+  fi
   sudo gtk-update-icon-cache -f /usr/share/icons/hicolor 2>/dev/null || true
   if [ -f /etc/mkinitcpio.conf ] && ! grep -q '\bplymouth\b' /etc/mkinitcpio.conf; then
     echo "==> Enabling Plymouth boot splash in /etc/mkinitcpio.conf..."
@@ -237,10 +233,11 @@ if [ "$MODE" = "full" ]; then
   fi
   sudo systemctl daemon-reload 2>/dev/null || true
   sudo systemctl start systemd-zram-setup@zram0.service 2>/dev/null || true
-  sudo install -Dm755 /tmp/spinel-dev/start-spinel-desktop /usr/local/bin/start-spinel-desktop
-  sudo install -Dm755 /tmp/spinel-dev/spinel-install /usr/local/bin/spinel-install
-  sudo install -Dm755 /tmp/spinel-dev/spinel-screenshot /usr/local/bin/spinel-screenshot
-  sudo install -Dm755 /tmp/spinel-dev/spinel-lock /usr/local/bin/spinel-lock
+  for sbin in "${SPINEL_SESSION_SCRIPTS[@]}"; do
+    if [ -f "/tmp/spinel-dev/${sbin}" ]; then
+      sudo install -Dm755 "/tmp/spinel-dev/${sbin}" "/usr/local/bin/${sbin}"
+    fi
+  done
 fi
 
 UID_NUM="$(id -u)"
@@ -250,9 +247,8 @@ unset XDG_SESSION_ID || true
 export XDG_SESSION_TYPE=wayland
 export GDK_BACKEND=wayland
 export GTK_THEME=Adwaita
-export GTK_IM_MODULE=wayland
 export XMODIFIERS='' QT_IM_MODULE='' SDL_IM_MODULE=''
-unset GTK_IM_MODULE_FILE SPINEL_IME_GTK3_DIRECT_KEYS
+unset GTK_IM_MODULE GTK_IM_MODULE_FILE SPINEL_IME_GTK3_DIRECT_KEYS
 
 launch_bg() {
   if command -v systemd-run >/dev/null 2>&1 && systemctl --user is-active default.target >/dev/null 2>&1; then
@@ -300,7 +296,7 @@ if [ -n "${LABWC_PID}" ] && [ -r "/proc/${LABWC_PID}/environ" ]; then
 fi
 
 if command -v systemctl >/dev/null 2>&1; then
-  systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GTK_THEME GTK_IM_MODULE XMODIFIERS QT_IM_MODULE SDL_IM_MODULE WLR_RENDERER GSK_RENDERER WEBKIT_DISABLE_DMABUF_RENDERER WEBKIT_DISABLE_COMPOSITING_MODE LIBGL_ALWAYS_SOFTWARE 2>/dev/null || true
+  systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GTK_THEME XMODIFIERS QT_IM_MODULE SDL_IM_MODULE WLR_RENDERER GSK_RENDERER WEBKIT_DISABLE_DMABUF_RENDERER WEBKIT_DISABLE_COMPOSITING_MODE LIBGL_ALWAYS_SOFTWARE 2>/dev/null || true
 fi
 
 if [ "$MODE" = "full" ]; then
@@ -332,7 +328,7 @@ if [ "$MODE" = "full" ]; then
     fi
   fi
   if command -v systemctl >/dev/null 2>&1; then
-    dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP GTK_THEME GTK_IM_MODULE XMODIFIERS QT_IM_MODULE SDL_IM_MODULE 2>/dev/null || true
+    dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP GTK_THEME GTK_IM_MODULE= GTK_IM_MODULE_FILE= XMODIFIERS= QT_IM_MODULE= SDL_IM_MODULE= 2>/dev/null || true
     systemctl --user restart xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr >/dev/null 2>&1 || true
   fi
 fi
@@ -343,7 +339,7 @@ pkill -x spinel-shell 2>/dev/null || true
 pkill -f 'spinel-sandbox hostd' 2>/dev/null || true
 sleep 0.3
 launch_bg sh -c 'exec /usr/local/bin/spinel-shell >/tmp/spinel-shell.log 2>&1'
-if grep -qx 'allow_remote=true' "$HOME/.config/spinelos/relay.conf" 2>/dev/null; then
+if grep -Eq '^(allow_remote|allow_host_remote)=true$' "$HOME/.config/spinelos/relay.conf" 2>/dev/null; then
   launch_bg sh -c 'exec /usr/local/bin/spinel-sandbox hostd >/tmp/spinel-sandbox-hostd.log 2>&1'
 fi
 
@@ -383,6 +379,7 @@ if [[ "${MODE}" != "ui" ]]; then
     RSYNC_ITEMS+=("${ROOT_DIR}/archiso/airootfs/usr/local/bin/${helper}")
   done
   RSYNC_ITEMS+=(
+    "${ROOT_DIR}/scripts/manifest.env"
     "${ROOT_DIR}/archiso/airootfs/etc/spinelos/ota.conf"
     "${ROOT_DIR}/archiso/airootfs/etc/containers/registries.conf.d/10-spinel-mirrors.conf"
     "${ROOT_DIR}/archiso/airootfs/usr/share/dbus-1/services/org.spinelos.FileManager1.service"
@@ -398,32 +395,16 @@ rsync -avz --delete -e "${SSH_CMD}" "${ROOT_DIR}/desktop/ui/" "${DEV_HOST}:/tmp/
 rsync -avz -e "${SSH_CMD}" "${APPLY_SCRIPT}" "${DEV_HOST}:/tmp/spinel-dev/apply.sh"
 
 if [[ "${MODE}" == "full" ]]; then
-  rsync -avz -e "${SSH_CMD}" \
-    "${ROOT_DIR}/archiso/airootfs/etc/xdg/labwc/" "${DEV_HOST}:/tmp/spinel-dev/labwc/"
-  rsync -avz -e "${SSH_CMD}" \
-    "${ROOT_DIR}/archiso/airootfs/etc/xdg/xdg-desktop-portal/" "${DEV_HOST}:/tmp/spinel-dev/portals/"
-  rsync -avz -e "${SSH_CMD}" \
-    "${ROOT_DIR}/archiso/airootfs/usr/share/themes/SpinelDark/" "${DEV_HOST}:/tmp/spinel-dev/SpinelDark/"
-  rsync -avz -e "${SSH_CMD}" \
-    "${ROOT_DIR}/archiso/airootfs/usr/share/themes/SpinelLight/" "${DEV_HOST}:/tmp/spinel-dev/SpinelLight/"
-  rsync -avz -e "${SSH_CMD}" \
-    "${ROOT_DIR}/archiso/airootfs/usr/share/plymouth/themes/spinelos/" "${DEV_HOST}:/tmp/spinel-dev/plymouth-theme/"
-  rsync -avz -e "${SSH_CMD}" \
-    "${ROOT_DIR}/archiso/airootfs/usr/share/grub/themes/spinelos/" "${DEV_HOST}:/tmp/spinel-dev/grub-theme/"
-  rsync -avz -e "${SSH_CMD}" \
-    "${ROOT_DIR}/archiso/airootfs/etc/plymouth/plymouthd.conf" \
-    "${ROOT_DIR}/archiso/airootfs/etc/security/faillock.conf" \
-    "${ROOT_DIR}/archiso/airootfs/usr/share/pixmaps/spinelos.png" \
-    "${ROOT_DIR}/archiso/airootfs/usr/share/icons/hicolor/scalable/apps/spinelos.svg" \
-    "${ROOT_DIR}/archiso/airootfs/etc/systemd/zram-generator.conf" \
-    "${ROOT_DIR}/archiso/airootfs/etc/udev/rules.d/90-spinel-backlight.rules" \
-    "${ROOT_DIR}/archiso/airootfs/etc/polkit-1/rules.d/49-spinelos-udisks.rules" \
-    "${ROOT_DIR}/archiso/airootfs/etc/fonts/conf.d/75-spinel-fonts.conf" \
-    "${ROOT_DIR}/archiso/airootfs/usr/local/bin/start-spinel-desktop" \
-    "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-install" \
-    "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-screenshot" \
-    "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-lock" \
-    "${DEV_HOST}:/tmp/spinel-dev/"
+  for dir_spec in "${SPINEL_FULL_DIR_SPECS[@]}"; do
+    IFS='|' read -r src_rel stage_sub _ <<< "${dir_spec}"
+    rsync -avz -e "${SSH_CMD}" "${ROOT_DIR}/${src_rel}/" "${DEV_HOST}:/tmp/spinel-dev/${stage_sub}/"
+  done
+  FULL_RSYNC_FILES=()
+  for file_spec in "${SPINEL_FULL_FILE_SPECS[@]}"; do
+    IFS='|' read -r src_rel _ _ _ <<< "${file_spec}"
+    FULL_RSYNC_FILES+=("${ROOT_DIR}/${src_rel}")
+  done
+  rsync -avz -e "${SSH_CMD}" "${FULL_RSYNC_FILES[@]}" "${DEV_HOST}:/tmp/spinel-dev/"
 fi
 
 echo "==> [3/3] Installing & restarting spinel-shell on live Wayland session..."

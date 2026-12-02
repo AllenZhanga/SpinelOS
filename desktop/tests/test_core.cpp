@@ -1,4 +1,5 @@
 #include "test_harness.hpp"
+#include "greeter_ipc.hpp"
 #include "steam_runtime.hpp"
 #include "windows_runtime.hpp"
 #include "proxy_routes.hpp"
@@ -1123,6 +1124,94 @@ void test_async_tasks_and_files_ops() {
     EXPECT(live_vols[0].total_bytes > 0);
 }
 
+void test_greeter_ipc() {
+    auto users = spinel::greeter::list_login_users();
+    // Should never include the dedicated greeter service user
+    for (const auto &u : users) {
+        EXPECT(u.username != "greeter");
+    }
+
+    auto read_pkt = [](int fd, std::string &out) -> bool {
+        uint32_t len = 0;
+        size_t got = 0;
+        auto *lp = reinterpret_cast<uint8_t *>(&len);
+        while (got < sizeof(len)) {
+            ssize_t n = ::recv(fd, lp + got, sizeof(len) - got, 0);
+            if (n <= 0) return false;
+            got += static_cast<size_t>(n);
+        }
+        if (len == 0 || len > 65536) return false;
+        out.assign(len, '\0');
+        got = 0;
+        while (got < len) {
+            ssize_t n = ::recv(fd, out.data() + got, len - got, 0);
+            if (n <= 0) return false;
+            got += static_cast<size_t>(n);
+        }
+        return true;
+    };
+    auto send_pkt = [](int fd, const std::string &json) -> bool {
+        uint32_t len = static_cast<uint32_t>(json.size());
+        return ::send(fd, &len, sizeof(len), MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof(len)) &&
+               ::send(fd, json.data(), json.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(json.size());
+    };
+
+    fs::path sock_path = fs::path(home_dir()) / "greetd-mock.sock";
+    ::unlink(sock_path.c_str());
+    int srv = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    EXPECT(srv >= 0);
+    if (srv < 0) return;
+
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sock_path.c_str());
+    EXPECT(::bind(srv, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0);
+    EXPECT(::listen(srv, 4) == 0);
+
+    std::atomic<bool> saw_cancel{false};
+    std::thread mock_greetd([&]() {
+        for (int conn_idx = 0; conn_idx < 2; ++conn_idx) {
+            int cfd = ::accept(srv, nullptr, nullptr);
+            if (cfd < 0) break;
+            std::string msg;
+            if (read_pkt(cfd, msg) && msg.find("\"create_session\"") != std::string::npos) {
+                send_pkt(cfd, "{\"type\":\"auth_message\",\"auth_message_type\":\"secret\",\"auth_message\":\"Password: \"}");
+                std::string auth_reply;
+                if (read_pkt(cfd, auth_reply)) {
+                    if (auth_reply.find("\"correct-secret\"") != std::string::npos) {
+                        send_pkt(cfd, "{\"type\":\"success\"}");
+                        std::string start_req;
+                        if (read_pkt(cfd, start_req) && start_req.find("/usr/local/bin/start-spinel-desktop") != std::string::npos) {
+                            send_pkt(cfd, "{\"type\":\"success\"}");
+                        }
+                    } else {
+                        send_pkt(cfd, "{\"type\":\"error\",\"error_type\":\"auth_error\",\"description\":\"Authentication failure\"}");
+                        std::string cancel_req;
+                        if (read_pkt(cfd, cancel_req) && cancel_req.find("\"cancel_session\"") != std::string::npos) {
+                            saw_cancel.store(true);
+                            send_pkt(cfd, "{\"type\":\"success\"}");
+                        }
+                    }
+                }
+            }
+            ::close(cfd);
+        }
+    });
+
+    auto ok_res = spinel::greeter::authenticate_and_start_session(
+        sock_path.string(), "alice", "correct-secret", {"/usr/local/bin/start-spinel-desktop"});
+    EXPECT(ok_res.outcome == spinel::greeter::AuthOutcome::Success);
+
+    auto bad_res = spinel::greeter::authenticate_and_start_session(
+        sock_path.string(), "alice", "wrong-secret", {"/usr/local/bin/start-spinel-desktop"});
+    EXPECT(bad_res.outcome == spinel::greeter::AuthOutcome::AuthFailed);
+
+    mock_greetd.join();
+    EXPECT(saw_cancel.load());
+    ::close(srv);
+    ::unlink(sock_path.c_str());
+}
+
 
 }  // namespace
 
@@ -1144,6 +1233,7 @@ void run_core_tests() {
     test_wine_app_catalog();
     test_steam_library();
     test_async_tasks_and_files_ops();
+    test_greeter_ipc();
     run_store_tests();
     run_app_management_tests();
 }

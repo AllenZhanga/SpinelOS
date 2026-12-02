@@ -17,13 +17,13 @@ using WebKitWebView = struct _WebKitWebView;
 #include <atomic>
 #include <cstdio>
 #include <string>
-#include <thread>
 #include <memory>
 
 struct NativeShellState;
 struct StoreSession;
 
 struct AppState {
+    GtkApplication *app = nullptr;
     // Pure Native GTK4/Cairo Resident Shell (zero WebKit processes at idle)
     NativeShellState *native = nullptr;
 
@@ -58,10 +58,17 @@ struct AppState {
     WebKitWebView *monitor_view = nullptr;
     bool memory_cleanup_running = false;
 
+    GtkWindow *surface_win = nullptr;
+    WebKitWebView *surface_view = nullptr;
+    std::string active_surface_id;
+    std::string pending_intent_query;
+    bool surface_submitted = false;
+
+    GtkWindow *guide_win = nullptr;
+    WebKitWebView *guide_view = nullptr;
+
     std::atomic<bool> install_running{false};
     std::atomic<bool> shutting_down{false};
-    std::atomic<pid_t> install_pid{-1};
-    std::thread install_thread;
     std::shared_ptr<StoreSession> store;
 
     std::atomic<bool> bt_busy{false};

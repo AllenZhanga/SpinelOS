@@ -9,9 +9,16 @@
 #include "theme_manager.hpp"
 
 #if SPINEL_HAS_WEBKIT
+#include "ai/agent_bus.hpp"
+#include "ai/agent_perms.hpp"
+#include "ai/intent_engine.hpp"
+#include "ai/json_util.hpp"
+#include "ai/surface_spec.hpp"
+#include "ai/task_inbox.hpp"
 #include "app_store.hpp"
 #include "installer.hpp"
 #include <malloc.h>
+#include <thread>
 #include <webkit/webkit.h>
 #else
 #include "window_tracker.hpp"
@@ -25,6 +32,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 
@@ -34,6 +42,27 @@ namespace {
 
 GtkApplication *g_app = nullptr;
 AppState *g_active_app_state = nullptr;
+
+bool is_ai_guide_dismissed() {
+    std::error_code ec;
+    return fs::exists(fs::path(home_dir()) / ".config/spinelos/ai_guide_dismissed", ec);
+}
+
+bool has_configured_ai_api_key_fast() {
+    if (const char *env_k = std::getenv("DEEPSEEK_API_KEY"); env_k && *env_k && !trim_copy(env_k).empty()) {
+        return true;
+    }
+    std::ifstream sin(home_dir() + "/.config/spinelos/ai_secret.conf");
+    std::string line;
+    while (std::getline(sin, line)) {
+        size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        if (trim_copy(line.substr(0, eq)) == "api_key" && !trim_copy(line.substr(eq + 1)).empty()) {
+            return true;
+        }
+    }
+    return false;
+}
 
 struct SpawnEarlyExitMsg {
     std::string tag;
@@ -222,6 +251,22 @@ void on_app_window_destroy(GtkWidget *, gpointer user_data) {
         if (ctx->state && ctx->view_slot == &ctx->state->settings_view) {
             stop_audio_tests(ctx->state);
         }
+        if (ctx->state && ctx->view_slot == &ctx->state->surface_view) {
+            if (!ctx->state->surface_submitted && !ctx->state->active_surface_id.empty()) {
+                std::string sid = ctx->state->active_surface_id;
+                std::string tok = spinel::ai::read_agent_bus_admin_token();
+                std::string req = "{\"id\":\"surf-close\",\"client\":\"webui\",\"method\":\"surface.resolve\","
+                                  "\"params\":{\"id\":\"" + json_escape(sid) + "\","
+                                  "\"action_id\":\"cancel\",\"cancelled\":true,\"values\":{},"
+                                  "\"admin_token\":\"" + json_escape(tok) + "\"}}";
+                std::string resp;
+                spinel::ai::call_agent_bus_socket(spinel::ai::agent_bus_socket_path(), req, resp, 800);
+                spinel::ai::remove_surface_file(sid);
+            }
+            ctx->state->active_surface_id.clear();
+            ctx->state->pending_intent_query.clear();
+            ctx->state->surface_submitted = false;
+        }
         if (ctx->win_slot) *ctx->win_slot = nullptr;
         if (ctx->view_slot) *ctx->view_slot = nullptr;
         store_views_changed(ctx->state);
@@ -343,6 +388,428 @@ void open_monitor_window(AppState *state, const std::string &tab) {
     push_telemetry_to_view(state->monitor_view);
 }
 
+void resolve_surface_on_bus(const std::string &sid,
+                            const std::string &action_id,
+                            bool cancelled,
+                            const std::string &values_json) {
+    if (sid.empty()) return;
+    std::string tok = spinel::ai::read_agent_bus_admin_token();
+    std::string req = "{\"id\":\"surf-res\",\"client\":\"webui\",\"method\":\"surface.resolve\","
+                      "\"params\":{\"id\":\"" + json_escape(sid) + "\","
+                      "\"action_id\":\"" + json_escape(action_id) + "\","
+                      "\"cancelled\":" + std::string(cancelled ? "true" : "false") + ","
+                      "\"values\":" + (values_json.empty() ? "{}" : values_json) + ","
+                      "\"admin_token\":\"" + json_escape(tok) + "\"}}";
+    std::string resp;
+    spinel::ai::call_agent_bus_socket(spinel::ai::agent_bus_socket_path(), req, resp, 1200);
+    spinel::ai::remove_surface_file(sid);
+}
+
+void push_ai_engine_state(AppState *s) {
+    if (!s || !s->settings_view) return;
+    auto cfg = spinel::ai::load_ai_engine_config();
+    auto skills = spinel::ai::load_intent_skills();
+    std::string js_payload = spinel::ai::serialize_ai_engine_state_json(cfg, skills);
+    eval_js(s->settings_view, "window.__spinelAiEngineState && window.__spinelAiEngineState(" + js_payload + ");");
+}
+
+void open_surface_window(AppState *state, const std::string &surface_id) {
+    if (!state) return;
+    std::string sid = trim_copy(surface_id);
+    if (!spinel::ai::is_valid_surface_id(sid)) {
+        append_app_log("[Surface] 忽略无效 surface_id: " + sid);
+        return;
+    }
+    std::string raw_json;
+    spinel::ai::SurfaceSpec spec;
+    std::string err;
+    if (!spinel::ai::read_surface_file(sid, raw_json) ||
+        !spinel::ai::parse_and_validate_surface_json(raw_json, spec, err)) {
+        append_app_log("[Surface] 无法读取瞬态界面载荷: " + sid + " (" + err + ")");
+        return;
+    }
+
+    state->active_surface_id = spec.id;
+    state->pending_intent_query.clear();
+    state->surface_submitted = false;
+    bool existed = (state->surface_win != nullptr);
+    ensure_app_window(state, &state->surface_win, &state->surface_view,
+                      spec.title.empty() ? "Spinel AI 瞬态界面" : spec.title.c_str(),
+                      "?mode=surface&id=" + spec.id, 680, 560);
+    if (state->surface_win && !spec.title.empty()) {
+        gtk_window_set_title(state->surface_win, spec.title.c_str());
+    }
+    push_theme_state(state);
+    if (existed && state->surface_view) {
+        std::string canonical = spinel::ai::serialize_surface_json(spec);
+        eval_js(state->surface_view, "window.__spinelSurfaceLoad && window.__spinelSurfaceLoad(" + canonical + ");");
+    }
+}
+
+void handle_surface_get(AppState *state, const std::string &surface_id) {
+    if (!state || !state->surface_view) return;
+    push_theme_state(state);
+    std::string sid = trim_copy(surface_id);
+    if (sid.empty() || sid == "active") {
+        sid = state->active_surface_id;
+    }
+    if (sid.empty()) {
+        if (!state->pending_intent_query.empty()) {
+            eval_js(state->surface_view,
+                    "window.__spinelSurfaceLoading && window.__spinelSurfaceLoading(\"" +
+                        json_escape(state->pending_intent_query) + "\");");
+        }
+        return;
+    }
+    std::string raw_json;
+    spinel::ai::SurfaceSpec spec;
+    std::string err;
+    if (spinel::ai::read_surface_file(sid, raw_json) &&
+        spinel::ai::parse_and_validate_surface_json(raw_json, spec, err)) {
+        state->active_surface_id = spec.id;
+        if (state->surface_win && !spec.title.empty()) {
+            gtk_window_set_title(state->surface_win, spec.title.c_str());
+        }
+        eval_js(state->surface_view,
+                "window.__spinelSurfaceLoad && window.__spinelSurfaceLoad(" +
+                    spinel::ai::serialize_surface_json(spec) + ");");
+    } else {
+        eval_js(state->surface_view,
+                "window.__spinelSurfaceFeedback && window.__spinelSurfaceFeedback(false,\"瞬态界面载荷已过期或不存在\");");
+    }
+}
+
+void run_intent_action(AppState *state, const std::string &query, const std::string &mode) {
+    if (!state) return;
+    if (mode == "demo") {
+        spinel::ai::SurfaceSpec demo = spinel::ai::build_demo_surface_spec();
+        std::string saved_path;
+        if (spinel::ai::write_surface_file(demo, saved_path)) {
+            open_surface_window(state, demo.id);
+        }
+        return;
+    }
+    if (mode == "handoff") {
+        spinel::ai::SurfaceSpec spec = spinel::ai::build_handoff_surface_spec(
+            query, "已从 Alt+Space 快速转交 · 准备写入 Task Inbox");
+        std::string saved_path;
+        if (spinel::ai::write_surface_file(spec, saved_path)) {
+            open_surface_window(state, spec.id);
+        }
+        return;
+    }
+
+    // "ask" mode: show loading card immediately and dispatch DeepSeek API off-thread.
+    state->active_surface_id.clear();
+    state->pending_intent_query = query;
+    state->surface_submitted = false;
+    bool existed = (state->surface_win != nullptr);
+    ensure_app_window(state, &state->surface_win, &state->surface_view,
+                      "Spinel AI 瞬态助手", "?mode=surface&loading=1", 680, 560);
+    if (state->surface_win) {
+        gtk_window_set_title(state->surface_win, "Spinel AI 瞬态助手");
+    }
+    push_theme_state(state);
+    if (existed && state->surface_view) {
+        eval_js(state->surface_view,
+                "window.__spinelSurfaceLoading && window.__spinelSurfaceLoading(\"" +
+                    json_escape(query) + "\");");
+    }
+
+    struct IntentJobResult {
+        AppState *state = nullptr;
+        std::string query;
+        spinel::ai::SurfaceSpec spec;
+        bool ok = false;
+        std::string err;
+    };
+
+    std::thread([state, query]() {
+        auto *res = new IntentJobResult{state, query, {}, false, ""};
+        res->ok = spinel::ai::dispatch_intent_to_surface(query, {}, res->spec, res->err);
+        g_idle_add(+[](gpointer data) -> gboolean {
+            std::unique_ptr<IntentJobResult> job(static_cast<IntentJobResult *>(data));
+            if (!job || !job->state || job->state->shutting_down.load()) {
+                return G_SOURCE_REMOVE;
+            }
+            if (!job->state->surface_win || job->state->pending_intent_query != job->query) {
+                return G_SOURCE_REMOVE;
+            }
+            if (!job->ok) {
+                job->state->pending_intent_query.clear();
+                if (job->state->surface_view) {
+                    eval_js(job->state->surface_view,
+                            "window.__spinelSurfaceFeedback && window.__spinelSurfaceFeedback(false,\"" +
+                                json_escape(job->err) + "\");");
+                }
+                return G_SOURCE_REMOVE;
+            }
+            std::string saved_path;
+            spinel::ai::write_surface_file(job->spec, saved_path);
+            job->state->active_surface_id = job->spec.id;
+            job->state->pending_intent_query.clear();
+            job->state->surface_submitted = false;
+            if (!job->spec.title.empty()) {
+                gtk_window_set_title(job->state->surface_win, job->spec.title.c_str());
+            }
+            if (job->state->surface_view) {
+                eval_js(job->state->surface_view,
+                        "window.__spinelSurfaceLoad && window.__spinelSurfaceLoad(" +
+                            spinel::ai::serialize_surface_json(job->spec) + ");");
+            }
+            return G_SOURCE_REMOVE;
+        }, res);
+    }).detach();
+}
+
+void handle_surface_submit(AppState *state, const std::string &payload) {
+    if (!state) return;
+    std::string sid = state->active_surface_id;
+    std::string action_id;
+    std::string cmd;
+    bool cancelled = false;
+    std::string values_json = "{}";
+
+    std::string trimmed = trim_copy(payload);
+    if (!trimmed.empty() && trimmed.front() == '{') {
+        spinel::ai::json_parse_object_str(trimmed, [&](const std::string &k, const std::string &v, const std::string &raw) {
+            if (k == "id" && !trim_copy(v).empty()) sid = trim_copy(v);
+            else if (k == "action_id") action_id = trim_copy(v);
+            else if (k == "cmd") cmd = trim_copy(v);
+            else if (k == "cancelled") cancelled = spinel::ai::json_scalar_bool(v, false);
+            else if (k == "values" && !raw.empty() && raw.front() == '{') values_json = raw;
+        });
+    } else {
+        std::istringstream iss(payload);
+        std::string line;
+        while (std::getline(iss, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            size_t eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            std::string k = trim_copy(line.substr(0, eq));
+            std::string v = trim_copy(line.substr(eq + 1));
+            if (k == "id" && !v.empty()) sid = v;
+            else if (k == "action_id") action_id = v;
+            else if (k == "cmd") cmd = v;
+            else if (k == "cancelled") cancelled = (v == "true" || v == "1");
+            else if (k == "values" && !v.empty() && v.front() == '{') values_json = v;
+        }
+    }
+
+    spinel::ai::SurfaceSpec stored_spec;
+    std::string stored_raw;
+    std::string parse_err;
+    bool has_stored = (!sid.empty() &&
+                       spinel::ai::read_surface_file(sid, stored_raw) &&
+                       spinel::ai::parse_and_validate_surface_json(stored_raw, stored_spec, parse_err));
+
+    if (!cancelled && cmd == "batch:apply") {
+        if (!has_stored || stored_spec.batch_plan_json.empty()) {
+            if (state->surface_view) {
+                eval_js(state->surface_view,
+                        "window.__spinelSurfaceFeedback && window.__spinelSurfaceFeedback(false,\"当前瞬态卡片不包含批处理计划\");");
+            }
+            return;
+        }
+        std::string undo_id, summary, b_err;
+        if (!spinel::ai::execute_file_batch_plan(stored_spec.batch_plan_json, undo_id, summary, b_err)) {
+            if (state->surface_view) {
+                eval_js(state->surface_view,
+                        "window.__spinelSurfaceFeedback && window.__spinelSurfaceFeedback(false,\"" +
+                            json_escape(b_err) + "\");");
+            }
+            return;
+        }
+        state->surface_submitted = true;
+        resolve_surface_on_bus(sid, action_id, false, values_json);
+        state->active_surface_id.clear();
+        if (state->surface_view) {
+            eval_js(state->surface_view,
+                    "window.__spinelSurfaceBatchDone && window.__spinelSurfaceBatchDone(\"" +
+                        json_escape(undo_id) + "\",\"" + json_escape(summary) + "\");");
+        }
+        return;
+    }
+
+    state->surface_submitted = true;
+    resolve_surface_on_bus(sid, action_id, cancelled, values_json);
+    state->active_surface_id.clear();
+    state->pending_intent_query.clear();
+
+    if (!cancelled && !cmd.empty()) {
+        if (cmd == "handoff") {
+            std::string t_title = has_stored && !stored_spec.handoff_title.empty()
+                                      ? stored_spec.handoff_title
+                                      : (has_stored && !stored_spec.title.empty() ? stored_spec.title : "AI 瞬态转交任务");
+            std::string t_notes = has_stored && !stored_spec.handoff_notes.empty()
+                                      ? stored_spec.handoff_notes
+                                      : (values_json != "{}" ? ("用户填写参数: " + values_json) : "");
+            std::string bus_req = "{\"id\":\"surf-handoff\",\"client\":\"webui\",\"method\":\"todo.create\","
+                                  "\"params\":{\"title\":\"" + json_escape(t_title) + "\","
+                                  "\"notes\":\"" + json_escape(t_notes) + "\","
+                                  "\"priority\":\"normal\"}}";
+            std::string bus_resp;
+            if (!spinel::ai::call_agent_bus_socket(spinel::ai::agent_bus_socket_path(), bus_req, bus_resp, 800)) {
+                spinel::ai::AgentTaskItem created;
+                spinel::ai::create_task(t_title, "", "", "normal", t_notes, created);
+            }
+            open_settings_window(state, "perms");
+        } else if (spinel::ai::is_safe_surface_ipc_cmd(cmd)) {
+            if (cmd.rfind("files:open:", 0) == 0) {
+                spawn_argv_detached({"spinel-files", cmd.substr(11)});
+            } else {
+                handle_shell_command(state, cmd);
+            }
+        }
+    }
+
+    if (state->surface_win) {
+        gtk_window_close(state->surface_win);
+    }
+}
+
+void handle_batch_undo(AppState *state, const std::string &undo_id) {
+    std::string summary, err;
+    bool ok = spinel::ai::undo_last_file_batch(undo_id, summary, err);
+    if (state && state->surface_view) {
+        eval_js(state->surface_view,
+                "window.__spinelSurfaceFeedback && window.__spinelSurfaceFeedback(" +
+                    std::string(ok ? "true" : "false") + ",\"" + json_escape(ok ? summary : err) + "\");");
+    }
+    if (state && state->settings_view) {
+        eval_js(state->settings_view,
+                "window.__spinelAiEngineFeedback && window.__spinelAiEngineFeedback(" +
+                    std::string(ok ? "true" : "false") + ",\"" + json_escape(ok ? summary : err) + "\");");
+    }
+}
+
+void push_guide_state(AppState *s) {
+    if (!s || !s->guide_view) return;
+    auto cfg = spinel::ai::load_ai_engine_config();
+    auto skills = spinel::ai::load_intent_skills();
+    std::ostringstream payload;
+    payload << "{"
+            << "\"engine\":" << spinel::ai::serialize_ai_engine_state_json(cfg, skills) << ","
+            << "\"mcp_clients\":" << spinel::ai::serialize_mcp_clients_status_json() << ","
+            << "\"dismissed\":" << (is_ai_guide_dismissed() ? "true" : "false")
+            << "}";
+    eval_js(s->guide_view, "window.__spinelGuideState && window.__spinelGuideState(" + payload.str() + ");");
+}
+
+void open_guide_window(AppState *state) {
+    if (!state) return;
+    ensure_app_window(state, &state->guide_win, &state->guide_view,
+                      "Spinel AI 助手 · 亮点演示与快速上手", "?mode=guide", 920, 680);
+    push_theme_state(state);
+    push_guide_state(state);
+}
+
+void close_guide_window(AppState *state, bool persist_dismiss) {
+    if (persist_dismiss) {
+        fs::path p = fs::path(home_dir()) / ".config/spinelos/ai_guide_dismissed";
+        std::error_code ec;
+        fs::create_directories(p.parent_path(), ec);
+        write_text_file(p.string(), "dismissed=1\n");
+    }
+    if (state && state->guide_win) {
+        gtk_window_close(state->guide_win);
+    }
+}
+
+void handle_ai_engine_action(AppState *state, const std::string &op, const std::string &payload) {
+    if (!state) return;
+    if (op == "guide_status") {
+        push_guide_state(state);
+        return;
+    }
+    if (op == "get") {
+        push_ai_engine_state(state);
+        push_guide_state(state);
+        return;
+    }
+
+    spinel::ai::AiEngineConfig cfg = spinel::ai::load_ai_engine_config();
+    bool has_api_key_field = false;
+    bool clear_key = false;
+    std::string new_key;
+
+    auto apply_kv = [&](const std::string &k, const std::string &v) {
+        if (k == "enabled") cfg.enabled = (v == "true" || v == "1");
+        else if (k == "preset" && !v.empty()) cfg.preset = v;
+        else if (k == "api_base" && !v.empty()) cfg.api_base = v;
+        else if (k == "model" && !v.empty()) cfg.model = v;
+        else if (k == "clear_key") clear_key = (v == "true" || v == "1");
+        else if (k == "api_key") {
+            std::string tv = trim_copy(v);
+            if (!tv.empty()) {
+                has_api_key_field = true;
+                new_key = tv;
+            }
+        } else if (k == "timeout_ms") {
+            long long t = std::strtoll(v.c_str(), nullptr, 10);
+            if (t >= 3000 && t <= 120000) cfg.timeout_ms = static_cast<int>(t);
+        }
+    };
+
+    std::string trimmed = trim_copy(payload);
+    if (!trimmed.empty() && trimmed.front() == '{') {
+        spinel::ai::json_parse_object_str(trimmed, [&](const std::string &k, const std::string &v, const std::string &) {
+            apply_kv(k, v);
+        });
+    } else {
+        std::istringstream iss(payload);
+        std::string line;
+        while (std::getline(iss, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            size_t eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            apply_kv(trim_copy(line.substr(0, eq)), trim_copy(line.substr(eq + 1)));
+        }
+    }
+
+    if (clear_key) {
+        cfg.api_key.clear();
+        has_api_key_field = true;
+    } else if (has_api_key_field) {
+        cfg.api_key = new_key;
+    }
+
+    if (op == "save") {
+        std::string err;
+        bool ok = spinel::ai::save_ai_engine_config(cfg, has_api_key_field, err);
+        if (state->settings_view) {
+            std::string msg = ok ? "AI 意图引擎配置已安全保存（凭证以 0600 单独存储）" : err;
+            eval_js(state->settings_view,
+                    "window.__spinelAiEngineFeedback && window.__spinelAiEngineFeedback(" +
+                        std::string(ok ? "true" : "false") + ",\"" + json_escape(msg) + "\");");
+        }
+        push_ai_engine_state(state);
+        push_guide_state(state);
+        return;
+    }
+
+    if (op == "test") {
+        struct ProbeResult {
+            AppState *state = nullptr;
+            bool ok = false;
+            std::string msg;
+        };
+        std::thread([state, cfg]() {
+            auto *res = new ProbeResult{state, false, ""};
+            res->ok = spinel::ai::test_ai_engine_connection(cfg, res->msg);
+            g_idle_add(+[](gpointer data) -> gboolean {
+                std::unique_ptr<ProbeResult> r(static_cast<ProbeResult *>(data));
+                if (r && r->state && !r->state->shutting_down.load() && r->state->settings_view) {
+                    eval_js(r->state->settings_view,
+                            "window.__spinelAiEngineFeedback && window.__spinelAiEngineFeedback(" +
+                                std::string(r->ok ? "true" : "false") + ",\"" + json_escape(r->msg) + "\");");
+                }
+                return G_SOURCE_REMOVE;
+            }, res);
+        }).detach();
+    }
+}
+
 void on_script_message(WebKitUserContentManager *, JSCValue *value, gpointer user_data) {
     auto *state = static_cast<AppState *>(user_data);
     if (!jsc_value_is_string(value)) return;
@@ -385,6 +852,16 @@ void open_doctor_window(AppState *) { launch_webui_cmd("doctor:open"); }
 void open_monitor_window(AppState *, const std::string &tab) {
     std::string arg = (tab == "logs:mcp") ? "logs:mcp" : (tab == "logs" ? "logs" : "procs");
     launch_webui_cmd("monitor:open:" + arg);
+}
+void open_surface_window(AppState *, const std::string &surface_id) {
+    std::string sid = trim_copy(surface_id);
+    if (!sid.empty()) launch_webui_cmd("surface:open:" + sid);
+}
+void open_guide_window(AppState *) { launch_webui_cmd("guide:open"); }
+void run_intent_action(AppState *, const std::string &query, const std::string &mode) {
+    if (mode == "demo") launch_webui_cmd("ai:surface-demo");
+    else if (mode == "handoff") launch_webui_cmd("intent:handoff:" + query);
+    else launch_webui_cmd("intent:ask:" + query);
 }
 
 #endif  // SPINEL_HAS_WEBKIT
@@ -496,6 +973,9 @@ void register_shell_actions(GtkApplication *app, AppState *state) {
     add_act("sync-dock", G_CALLBACK(+[](GSimpleAction *, GVariant *, gpointer d) {
         native_shell_sync_dock(static_cast<AppState *>(d));
     }));
+    add_act("sync-clock", G_CALLBACK(+[](GSimpleAction *, GVariant *, gpointer d) {
+        native_shell_sync_clock(static_cast<AppState *>(d));
+    }));
     add_act("sync-perf", G_CALLBACK(+[](GSimpleAction *, GVariant *, gpointer d) {
         native_shell_sync_perf(static_cast<AppState *>(d));
     }));
@@ -555,7 +1035,7 @@ void on_activate(GtkApplication *app, gpointer user_data) {
     start_clipboard_watcher();
 
     g_timeout_add_seconds(3, on_telemetry_tick, state);
-    if (is_live_iso_env() || !is_welcome_completed()) {
+    if (is_live_iso_env() || !is_welcome_completed() || (!is_ai_guide_dismissed() && !has_configured_ai_api_key_fast())) {
         g_timeout_add(1800, +[](gpointer d) -> gboolean {
             auto *st = static_cast<AppState *>(d);
             if (!st || st->shutting_down.load()) {
@@ -565,6 +1045,8 @@ void on_activate(GtkApplication *app, gpointer user_data) {
                 launch_webui_cmd("installer:open");
             } else if (!is_welcome_completed()) {
                 launch_webui_cmd("welcome:open");
+            } else if (!is_ai_guide_dismissed() && !has_configured_ai_api_key_fast()) {
+                launch_webui_cmd("guide:open");
             }
             return G_SOURCE_REMOVE;
         }, state);
@@ -585,6 +1067,7 @@ void native_shell_sync_desktop(AppState *) { notify_dbus_action("org.spinelos.sh
 void native_shell_sync_wallpaper(AppState *) { notify_dbus_action("org.spinelos.shell", "/org/spinelos/shell", "sync-theme"); }
 void native_shell_sync_theme(AppState *) { notify_dbus_action("org.spinelos.shell", "/org/spinelos/shell", "sync-theme"); }
 void native_shell_sync_dock(AppState *) { notify_dbus_action("org.spinelos.shell", "/org/spinelos/shell", "sync-dock"); }
+void native_shell_sync_clock(AppState *) { notify_dbus_action("org.spinelos.shell", "/org/spinelos/shell", "sync-clock"); }
 void native_shell_sync_perf(AppState *) { notify_dbus_action("org.spinelos.shell", "/org/spinelos/shell", "sync-perf"); }
 void native_shell_toggle_cc(AppState *) {}
 void native_shell_set_cc_visible(AppState *, bool) {}
@@ -610,15 +1093,23 @@ void handle_shell_command(AppState *state, const std::string &cmd) {
     actions.open_installer = open_installer_window;
     actions.open_settings = open_settings_window;
     actions.open_welcome = open_welcome_window;
+    actions.open_guide = open_guide_window;
     actions.open_doctor = open_doctor_window;
     actions.open_monitor = open_monitor_window;
+    actions.open_surface = open_surface_window;
+    actions.run_intent = run_intent_action;
     actions.push_all_telemetry = push_all_telemetry;
     actions.confirm_power = confirm_power_action;
 
 #if SPINEL_HAS_WEBKIT
+    actions.surface_get = handle_surface_get;
+    actions.surface_submit = handle_surface_submit;
+    actions.batch_undo = handle_batch_undo;
+    actions.ai_engine_action = handle_ai_engine_action;
     actions.close_welcome = +[](AppState *s) {
         if (s && s->welcome_win) gtk_window_close(s->welcome_win);
     };
+    actions.close_guide = close_guide_window;
     actions.store_refresh = +[](AppState *s) {
         push_desktop_apps(s);
         push_store_catalog(s);
@@ -812,6 +1303,7 @@ int main(int argc, char **argv) {
     g_active_app_state = &state;
     set_spawn_early_exit_handler(on_spawn_early_exit);
     GtkApplication *app = gtk_application_new("org.spinelos.webui", G_APPLICATION_HANDLES_COMMAND_LINE);
+    state.app = app;
     g_signal_connect(app, "command-line", G_CALLBACK(on_webui_command_line), &state);
     g_signal_connect(app, "activate", G_CALLBACK(on_webui_activate), &state);
     int status = g_application_run(G_APPLICATION(app), argc, argv);
@@ -819,9 +1311,6 @@ int main(int argc, char **argv) {
     set_spawn_early_exit_handler(nullptr);
     g_active_app_state = nullptr;
     stop_audio_tests(&state);
-    if (state.install_thread.joinable()) {
-        state.install_thread.join();
-    }
     shutdown_store_tasks(&state);
     wait_all_async_tasks(2000);
     g_object_unref(app);

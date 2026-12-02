@@ -86,6 +86,7 @@ add_executable(spinel-tests
     tests/test_sys.cpp
     tests/test_sandbox_ai.cpp
     src/file_associations.cpp
+    src/greeter_ipc.cpp
     src/ipc_router.cpp
     src/sandbox_manager.cpp
     src/relay_client.cpp
@@ -102,6 +103,8 @@ add_executable(spinel-tests
     src/ai/agent_perms.cpp
     src/ai/agent_tracker.cpp
     src/ai/task_inbox.cpp
+    src/ai/surface_spec.cpp
+    src/ai/intent_engine.cpp
     src/ai/os_atomics.cpp
     src/ai/agent_bus_client.cpp
     src/ai/agent_bus.cpp
@@ -125,6 +128,7 @@ target_link_libraries(spinel-tests PRIVATE
     PkgConfig::GIO_UNIX
     OpenSSL::SSL
     OpenSSL::Crypto
+    CURL::libcurl
     PkgConfig::ZLIB
 )
 

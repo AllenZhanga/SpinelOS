@@ -51,30 +51,64 @@
         const info = element("div", "perf-row-info");
         const title = element("div", "background-title");
         title.append(element("strong", "", item.name || item.id));
+        const states = { active: "运行中", inactive: "已停止", failed: "启动失败", activating: "启动中", deactivating: "停止中", reloading: "重载中", listening: "按需待命", unknown: "由应用管理" };
+        const stateText = states[item.state] || item.state || "状态未知";
+        const statePill = element("span", "background-state-pill", stateText);
+        if (item.state === "active" || item.state === "listening") statePill.classList.add("ok");
+        else if (item.state === "failed") statePill.classList.add("danger");
+        title.append(statePill);
         if (item.protected) title.append(element("span", "status-chip", "系统管理"));
         else title.append(element("span", "muted-hint", item.scope === "system" ? "系统服务" : "当前账号"));
-        info.append(title, element("span", "muted-hint", item.purpose), element("small", "background-unit muted-hint", item.id));
-        if (item.note) info.append(element("span", "muted-hint", item.note));
-        const usage = element("span", "background-memory", memory(item)); usage.title = item.memory_kind || "服务组内存";
-        const runtime = element("div", "background-control");
-        const states = { active: "运行中", inactive: "已停止", failed: "启动失败", activating: "启动中", deactivating: "停止中", reloading: "重载中", listening: "按需待命", unknown: "由应用管理" };
-        runtime.append(element("span", "muted-hint", states[item.state] || item.state || "状态未知"));
-        if (item.can_run && !item.protected) {
-          const button = element("button", "btn small", item.running ? "停止" : "启动");
-          button.type = "button"; button.id = `background-run-${key}`;
-          button.disabled = busy || item.state === "activating" || item.state === "deactivating";
-          button.setAttribute("aria-label", `${item.running ? "停止" : "启动"} ${item.name}`);
-          button.addEventListener("click", () => perform(item, item.running ? "stop" : "start")); runtime.append(button);
+        const meta = element("div", "background-meta-line");
+        meta.append(element("span", "muted-hint", item.purpose || ""), element("small", "background-unit muted-hint", item.id));
+        if (item.note) {
+          const noteEl = element("span", "muted-hint", `· ${item.note}`);
+          meta.append(noteEl);
+          meta.title = [item.purpose, item.id, item.note].filter(Boolean).join(" · ");
+        } else {
+          meta.title = [item.purpose, item.id].filter(Boolean).join(" · ");
         }
-        const startup = element("div", "background-control");
+        info.append(title, meta);
+
+        const usage = element("span", "background-memory", memory(item));
+        usage.title = item.memory_kind || "服务组内存";
+
+        const runtime = element("div", "background-cell-center");
+        if (item.can_run && !item.protected) {
+          const actionLabel = item.running ? `停止 ${item.name || item.id}` : `启动 ${item.name || item.id}`;
+          const button = UI.createIconButton({
+            icon: item.running ? "stop" : "play",
+            title: `${actionLabel}（当前${stateText}）`,
+            className: item.running ? "btn small icon-btn" : "btn small primary icon-btn",
+            id: `background-run-${key}`,
+            disabled: busy || item.state === "activating" || item.state === "deactivating",
+            onClick: () => perform(item, item.running ? "stop" : "start")
+          });
+          runtime.append(button);
+        } else {
+          const dash = element("span", "background-static-tag", "—");
+          dash.title = item.protected ? "受系统保护的核心服务，不可直接启停" : "由会话或触发器按需控制";
+          runtime.append(dash);
+        }
+
+        const startup = element("div", "background-cell-center");
         const label = login ? "登录自启" : item.scope === "user" ? "账号自启" : "开机自启";
         if (item.can_enable && !item.protected) {
-          const toggle = createSwitchButton(item.enabled, `${item.name} ${label}`, () => perform(item, item.enabled ? "disable" : "enable"));
-          toggle.id = `background-enable-${key}`; toggle.disabled = busy;
-          startup.append(toggle, element("span", "muted-hint", item.enabled ? "已开启" : "已关闭"));
+          const toggle = createSwitchButton(
+            item.enabled,
+            `${item.name} ${label}`,
+            () => perform(item, item.enabled ? "disable" : "enable"),
+            `${label}：${item.enabled ? "已开启（点击关闭）" : "已关闭（点击开启）"}`
+          );
+          toggle.id = `background-enable-${key}`;
+          toggle.disabled = busy;
+          startup.append(toggle);
         } else {
-          const labels = { static: "按需启动", indirect: "间接启动", generated: "会话管理", masked: "已屏蔽", "masked-runtime": "临时屏蔽", "enabled-runtime": "临时启用", alias: "服务别名" };
-          startup.append(element("span", "muted-hint", item.protected ? "系统管理" : labels[item.startup_state] || "系统管理"));
+          const labels = { static: "按需", indirect: "间接", generated: "会话", masked: "屏蔽", "masked-runtime": "临蔽", "enabled-runtime": "临启", alias: "别名" };
+          const tagText = item.protected ? "锁定" : (labels[item.startup_state] || "静态");
+          const tag = element("span", "background-static-tag", tagText);
+          tag.title = item.protected ? "核心系统服务，不允许取消自启" : `当前状态：${item.startup_state || "静态"}`;
+          startup.append(tag);
         }
         row.append(info, usage, runtime, startup); list.append(row);
       }

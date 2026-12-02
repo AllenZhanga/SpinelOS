@@ -391,7 +391,11 @@
       sendCommand(state.btPowered ? "settings:bt-power:off" : "settings:bt-power:on");
     } else if (cmd === "settings:bt-scan") {
       const btn = document.getElementById("btn-bt-scan");
-      if (btn) { btn.disabled = true; btn.textContent = "扫描中 (6s)..."; }
+      if (btn) {
+        btn.disabled = true;
+        btn.classList.add("is-busy");
+        btn.title = "正在扫描附近蓝牙设备 (6s)...";
+      }
       sendCommand("settings:bt-scan");
     } else if (cmd === "perf:toggle-fsr") {
       hooks.sendPerfUpdate?.({ fsr: !state.perfState.fsr });
@@ -676,7 +680,16 @@
     set("desk-mem", data.mem);
     set("desk-net", data.net);
     set("desk-kernel", data.kernel);
+    set("about-hostname", data.hostname);
+    set("about-rootfs", data.root_fs);
+    set("about-cpu", data.cpu);
+    set("about-board", data.board);
     set("about-gpu", data.gpu);
+    if (data.mem_total && data.mem) {
+      set("about-mem", `${data.mem_total}（已用 ${data.mem}）`);
+    } else {
+      set("about-mem", data.mem_total || data.mem);
+    }
     set("about-kernel", data.kernel);
     set("about-spinel-version", data.spinel_version);
     if (data.spinel_version) {

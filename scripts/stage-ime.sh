@@ -20,9 +20,12 @@ for name in LICENSE AUTHORS PROVENANCE.md pinyin_simp.dict.yaml; do
   [[ -s "$stage/usr/local/share/spinel-ime/sources/pinyin-simp/$name" ]]
 done
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-for name in spinel-ime-session spinel-ime-install spinel-login-setup start-spinel-desktop spinel-install; do
+for name in spinel-ime-session spinel-ime-install spinel-login-setup start-spinel-desktop spinel-greeter-session spinel-install; do
   install -Dm755 "$repo/archiso/airootfs/usr/local/bin/$name" "$stage/usr/local/bin/$name"
 done
+install -Dm644 "$repo/archiso/airootfs/etc/greetd/config.toml" "$stage/etc/greetd/config.toml"
+install -Dm644 "$repo/archiso/airootfs/etc/pam.d/greetd" "$stage/etc/pam.d/greetd"
+install -Dm644 "$repo/archiso/airootfs/etc/spinelos/greeter-labwc/rc.xml" "$stage/etc/spinelos/greeter-labwc/rc.xml"
 install -Dm644 "$repo/archiso/airootfs/etc/xdg/labwc/autostart" "$stage/etc/xdg/labwc/autostart"
 install -Dm644 "$repo/archiso/airootfs/etc/systemd/user/spinel-session.target" "$stage/etc/systemd/user/spinel-session.target"
 # Shared system policy also travels through local upgrades, dev deployment and OTA.
@@ -31,3 +34,4 @@ install -Dm644 "$repo/archiso/airootfs/etc/xdg/mimeapps.list" "$stage/etc/xdg/mi
 install -Dm644 "$repo/archiso/airootfs/usr/share/applications/mimeapps.list" "$stage/usr/share/applications/mimeapps.list"
 install -Dm644 "$repo/archiso/airootfs/usr/share/applications/org.spinelos.WineOpen.desktop" "$stage/usr/share/applications/org.spinelos.WineOpen.desktop"
 install -Dm644 "$repo/archiso/airootfs/usr/share/mime/packages/spinel-windows.xml" "$stage/usr/share/mime/packages/spinel-windows.xml"
+install -Dm644 "$repo/scripts/manifest.env" "$stage/etc/spinelos/manifest.env"

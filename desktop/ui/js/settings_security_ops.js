@@ -84,6 +84,8 @@
     snapSudoNopass = Boolean(data.sudo_nopass);
     const chip = document.getElementById("snap-status-chip");
     const createBtn = document.getElementById("btn-snap-create");
+    const descInput = document.getElementById("snap-desc-input");
+    const createHint = document.getElementById("snap-create-hint");
     const listEl = document.getElementById("snap-list");
     const snaps = Array.isArray(data.snapshots) ? data.snapshots : [];
 
@@ -93,7 +95,18 @@
       chip.classList.toggle("ok", st.ready);
       chip.classList.toggle("warn", !st.ready);
     }
-    if (createBtn) createBtn.disabled = !st.ready;
+    if (descInput) descInput.disabled = !st.ready;
+    if (createBtn) {
+      createBtn.disabled = !st.ready;
+      createBtn.title = st.ready
+        ? "创建系统快照"
+        : `当前不可创建快照（${st.text}，需 Btrfs 根分区与 snapper root 子卷）`;
+    }
+    if (createHint) {
+      createHint.textContent = st.ready
+        ? "支持自定义备注名称（例如：升级驱动前 / 安装 AI 环境前）"
+        : `当前不可用（${st.text}）：需在 Btrfs 根分区并初始化 snapper root 子卷后启用`;
+    }
 
     if (!listEl) return;
     listEl.innerHTML = "";
@@ -121,19 +134,21 @@
       const actions = document.createElement("div");
       actions.className = "disk-tags";
 
-      const rbBtn = document.createElement("button");
-      rbBtn.type = "button";
-      rbBtn.className = "btn small primary";
-      rbBtn.textContent = "回滚到此状态";
-      rbBtn.disabled = Boolean(s.is_current);
-      rbBtn.addEventListener("click", () => requestSnapOp({ action: "rollback", id: s.id }));
+      const rbBtn = UI.createIconButton({
+        icon: "undo",
+        title: s.is_current ? "当前正在运行此快照" : `回滚到快照 #${s.id}`,
+        className: "btn small primary icon-btn",
+        disabled: Boolean(s.is_current),
+        onClick: () => requestSnapOp({ action: "rollback", id: s.id })
+      });
 
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "btn small danger";
-      delBtn.textContent = "删除";
-      delBtn.disabled = Boolean(s.is_current);
-      delBtn.addEventListener("click", () => requestSnapOp({ action: "delete", id: s.id }));
+      const delBtn = UI.createIconButton({
+        icon: "trash",
+        title: s.is_current ? "无法删除当前运行中的快照" : `删除快照 #${s.id}`,
+        className: "btn small danger icon-btn",
+        disabled: Boolean(s.is_current),
+        onClick: () => requestSnapOp({ action: "delete", id: s.id })
+      });
 
       actions.append(rbBtn, delBtn);
       item.append(left, actions);
@@ -238,6 +253,129 @@
     sendCommand(`ai:copy-snippet:${t}`);
   });
   renderAiMcpSnippet();
+
+  /* ---------------- Built-in Intent Engine (DeepSeek API) ---------------- */
+  let aiEngineState = {
+    enabled: false,
+    preset: "deepseek",
+    api_base: "https://api.deepseek.com",
+    model: "deepseek-chat",
+    has_key: false,
+    key_masked: "",
+    skills: []
+  };
+
+  window.__spinelAiEngineFeedback = (ok, msg) => showFeedback("ai-engine-feedback", msg || "", !ok);
+
+  function collectAiEngineFormFields() {
+    const preset = document.getElementById("sel-ai-engine-preset")?.value || "deepseek";
+    const api_base = (document.getElementById("inp-ai-engine-base")?.value || "").trim() || "https://api.deepseek.com";
+    const model = (document.getElementById("inp-ai-engine-model")?.value || "").trim() || "deepseek-chat";
+    const api_key = (document.getElementById("inp-ai-engine-key")?.value || "").trim();
+    const out = {
+      enabled: aiEngineState.enabled ? "true" : "false",
+      preset,
+      api_base,
+      model
+    };
+    if (api_key) out.api_key = api_key;
+    return out;
+  }
+
+  function renderAiEngineSkills(skills) {
+    const box = document.getElementById("ai-engine-skills-list");
+    if (!box) return;
+    box.textContent = "";
+    const list = Array.isArray(skills) ? skills : [];
+    if (!list.length) {
+      const sp = document.createElement("span");
+      sp.className = "muted-hint";
+      sp.textContent = "内置技能：系统诊断 / 语义查找 / 安全批处理";
+      box.appendChild(sp);
+      return;
+    }
+    list.forEach((sk) => {
+      const chip = document.createElement("span");
+      chip.className = "ai-skill-chip";
+      chip.title = `${sk.description || ""}\n(${sk.source || "builtin"})`;
+      chip.textContent = `${sk.name || sk.id}${sk.allow_batch_plan ? " · 可撤销" : ""}`;
+      box.appendChild(chip);
+    });
+  }
+
+  window.__spinelAiEngineState = (data) => {
+    if (!data) return;
+    aiEngineState = { ...aiEngineState, ...data };
+    setSwitchState(document.getElementById("sw-ai-engine-enabled"), Boolean(aiEngineState.enabled));
+    syncSelectValue(document.getElementById("sel-ai-engine-preset"), aiEngineState.preset || "deepseek");
+
+    const baseEl = document.getElementById("inp-ai-engine-base");
+    if (baseEl) baseEl.value = aiEngineState.api_base || "https://api.deepseek.com";
+    const modelEl = document.getElementById("inp-ai-engine-model");
+    if (modelEl) modelEl.value = aiEngineState.model || "deepseek-chat";
+    const keyEl = document.getElementById("inp-ai-engine-key");
+    if (keyEl) {
+      keyEl.value = "";
+      keyEl.placeholder = aiEngineState.has_key
+        ? `已存储密钥 (${aiEngineState.key_masked || "sk-***"})，留空保持不变`
+        : "sk-...";
+    }
+    document.getElementById("btn-ai-engine-clear-key")?.classList.toggle("hidden", !aiEngineState.has_key);
+
+    const chip = document.getElementById("ai-engine-status-chip");
+    if (chip) {
+      chip.classList.remove("ok", "warn");
+      if (!aiEngineState.has_key) {
+        chip.textContent = "未配置密钥";
+        chip.classList.add("warn");
+      } else if (aiEngineState.enabled) {
+        chip.textContent = `${aiEngineState.model || "DeepSeek"} 已就绪`;
+        chip.classList.add("ok");
+      } else {
+        chip.textContent = "密钥已存（待开启路由）";
+      }
+    }
+    renderAiEngineSkills(aiEngineState.skills);
+  };
+
+  document.getElementById("sw-ai-engine-enabled")?.addEventListener("click", () => {
+    aiEngineState.enabled = !Boolean(aiEngineState.enabled);
+    setSwitchState(document.getElementById("sw-ai-engine-enabled"), aiEngineState.enabled);
+    sendCommand(buildKvCommand("ai:engine-save", collectAiEngineFormFields()));
+  });
+
+  document.getElementById("sel-ai-engine-preset")?.addEventListener("change", (ev) => {
+    const p = ev.target.value || "deepseek";
+    const baseEl = document.getElementById("inp-ai-engine-base");
+    const modelEl = document.getElementById("inp-ai-engine-model");
+    if (p === "deepseek") {
+      if (baseEl) baseEl.value = "https://api.deepseek.com";
+      if (modelEl) modelEl.value = "deepseek-chat";
+    } else if (p === "deepseek-reasoner") {
+      if (baseEl) baseEl.value = "https://api.deepseek.com";
+      if (modelEl) modelEl.value = "deepseek-reasoner";
+    }
+  });
+
+  document.getElementById("btn-ai-engine-save")?.addEventListener("click", () => {
+    sendCommand(buildKvCommand("ai:engine-save", collectAiEngineFormFields()));
+  });
+
+  document.getElementById("btn-ai-engine-test")?.addEventListener("click", () => {
+    showFeedback("ai-engine-feedback", "正在测试与模型端点的连通性...", false);
+    sendCommand(buildKvCommand("ai:engine-test", collectAiEngineFormFields()));
+  });
+
+  document.getElementById("btn-ai-engine-clear-key")?.addEventListener("click", () => {
+    const fields = collectAiEngineFormFields();
+    delete fields.api_key;
+    fields.clear_key = "true";
+    sendCommand(buildKvCommand("ai:engine-save", fields));
+  });
+
+  document.getElementById("btn-ai-surface-demo")?.addEventListener("click", () => {
+    sendCommand("ai:surface-demo");
+  });
 
   window.__spinelPermsData = (data) => {
     if (!data) return;

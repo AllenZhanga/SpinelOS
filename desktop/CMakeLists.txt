@@ -35,6 +35,9 @@ if(SPINEL_BUILD_SHELL OR SPINEL_BUILD_WEBUI OR SPINEL_BUILD_SANDBOX OR BUILD_TES
     find_package(OpenSSL REQUIRED)
     pkg_check_modules(ZLIB REQUIRED IMPORTED_TARGET zlib)
 endif()
+if(SPINEL_BUILD_WEBUI OR BUILD_TESTING)
+    find_package(CURL REQUIRED)
+endif()
 if(SPINEL_BUILD_SHELL OR SPINEL_BUILD_SANDBOX)
     pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
     pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
@@ -170,7 +173,9 @@ set(SPINEL_SYS_SOURCES
     src/sys/audio_power.cpp
     src/sys/devices.cpp
     src/sys/doctor_logs.cpp
+    src/sys/doctor_report.cpp
     src/sys/clipboard_notifications.cpp
+    src/sys/locale_time.cpp
     src/sys/snapshots_sandbox.cpp
     src/sys/relay_ipc.cpp
 )
@@ -205,6 +210,7 @@ add_executable(spinel-shell
     src/ai/agent_perms.cpp
     src/ai/agent_tracker.cpp
     src/ai/task_inbox.cpp
+    src/ai/surface_spec.cpp
     src/ai/os_atomics.cpp
     src/ai/agent_bus_client.cpp
     src/ai/agent_bus.cpp
@@ -248,6 +254,28 @@ target_compile_options(spinel-shell PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -O2>
 )
 
+add_executable(spinel-greeter
+    src/spinel_greeter.cpp
+    src/greeter_ipc.cpp
+    src/ai/json_util.cpp
+)
+
+target_include_directories(spinel-greeter PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+
+target_link_libraries(spinel-greeter PRIVATE
+    spinel-common
+    spinel-process-task
+    PkgConfig::GTK4
+    PkgConfig::GIO_UNIX
+    PkgConfig::LAYER_SHELL
+)
+
+target_compile_options(spinel-greeter PRIVATE
+    $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -O2>
+)
+
 endif()
 
 if(SPINEL_BUILD_WEBUI)
@@ -270,6 +298,8 @@ add_executable(spinel-webui
     src/ai/agent_perms.cpp
     src/ai/agent_tracker.cpp
     src/ai/task_inbox.cpp
+    src/ai/surface_spec.cpp
+    src/ai/intent_engine.cpp
     src/ai/os_atomics.cpp
     src/ai/agent_bus_client.cpp
 )
@@ -289,6 +319,7 @@ target_link_libraries(spinel-webui PRIVATE
     PkgConfig::WEBKIT6
     OpenSSL::SSL
     OpenSSL::Crypto
+    CURL::libcurl
     PkgConfig::ZLIB
 )
 
@@ -343,6 +374,9 @@ if(SPINEL_BUILD_FILES)
 add_executable(spinel-files
     src/spinel_files.cpp
     src/file_associations.cpp
+    src/files_app_registry.cpp
+    src/files_open_with.cpp
+    src/files_quick_look.cpp
     src/files_theme.cpp
     src/files_transfer_window.cpp
     src/files_properties_window.cpp
@@ -418,6 +452,7 @@ add_executable(spinel-agent-ctl
     src/ai/agent_perms.cpp
     src/ai/agent_tracker.cpp
     src/ai/task_inbox.cpp
+    src/ai/surface_spec.cpp
     src/ai/agent_bus_client.cpp
 )
 
@@ -436,6 +471,7 @@ add_executable(spinel-os-mcp
     src/ai/agent_perms.cpp
     src/ai/agent_tracker.cpp
     src/ai/task_inbox.cpp
+    src/ai/surface_spec.cpp
     src/ai/agent_bus_client.cpp
 )
 
@@ -497,7 +533,7 @@ foreach(target spinel-shell spinel-webui spinel-files spinel-terminal spinel-scr
     endif()
 endforeach()
 
-foreach(target spinel-shell spinel-webui spinel-terminal spinel-files spinel-screenshot-editor spinel-sandbox spinel-agent-ctl spinel-os-mcp)
+foreach(target spinel-shell spinel-greeter spinel-webui spinel-terminal spinel-files spinel-screenshot-editor spinel-sandbox spinel-agent-ctl spinel-os-mcp)
     if(TARGET ${target})
         install(TARGETS ${target} DESTINATION bin)
     endif()
@@ -505,6 +541,7 @@ endforeach()
 install(PROGRAMS ../archiso/airootfs/usr/local/bin/spinel-login-setup ../archiso/airootfs/usr/local/bin/spinel-windows ../archiso/airootfs/usr/local/bin/spinel-wine ../archiso/airootfs/usr/local/bin/spinel-proton ../archiso/airootfs/usr/local/bin/spinel-pkg DESTINATION bin)
 if(SPINEL_BUILD_WEBUI)
     install(DIRECTORY ui/ DESTINATION share/spinel-shell/ui)
+    install(DIRECTORY skills/ DESTINATION share/spinel-shell/skills)
 endif()
 install(FILES ../archiso/airootfs/usr/share/mime/packages/spinel-windows.xml DESTINATION share/mime/packages)
 install(FILES

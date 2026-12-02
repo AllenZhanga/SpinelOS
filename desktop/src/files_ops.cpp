@@ -430,4 +430,30 @@ std::vector<DiskVolumeInfo> list_disk_volumes() {
     return vols;
 }
 
+FileBadge classify_path_badge(const fs::path &path, bool is_dir, bool is_exec) {
+    if (is_dir) return {"folder-symbolic", "sf-ico-dir"};
+    std::string ext = to_lower_copy(path.extension().string());
+    if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".gif" || ext == ".svg") {
+        return {"image-x-generic-symbolic", "sf-ico-img"};
+    }
+    if (ext == ".mp4" || ext == ".mkv" || ext == ".webm" || ext == ".mov" || ext == ".avi") {
+        return {"video-x-generic-symbolic", "sf-ico-vid"};
+    }
+    if (ext == ".mp3" || ext == ".flac" || ext == ".wav" || ext == ".ogg") {
+        return {"audio-x-generic-symbolic", "sf-ico-aud"};
+    }
+    if (ext == ".zip" || ext == ".tar" || ext == ".gz" || ext == ".xz" || ext == ".zst" || ext == ".7z") {
+        return {"package-x-generic-symbolic", "sf-ico-arc"};
+    }
+    if (ext == ".cpp" || ext == ".hpp" || ext == ".c" || ext == ".h" || ext == ".py" ||
+        ext == ".js" || ext == ".ts" || ext == ".sh" || ext == ".json" || ext == ".md" ||
+        ext == ".txt" || ext == ".conf" || ext == ".css" || ext == ".html") {
+        return {"text-x-generic-symbolic", "sf-ico-code"};
+    }
+    if (is_exec || ext == ".appimage") {
+        return {"application-x-executable-symbolic", "sf-ico-exec"};
+    }
+    return {"text-x-generic-symbolic", "sf-ico-file"};
+}
+
 }  // namespace spinel::files

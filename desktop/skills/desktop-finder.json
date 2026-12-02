@@ -1,0 +1,10 @@
+{
+  "id": "desktop-finder",
+  "name": "语义查找与桌面定位",
+  "description": "检索用户主目录近期修改文件、大体积文件及系统入口，生成一键直达定位卡片。",
+  "keywords": ["找", "查找", "文件", "截图", "pdf", "在哪", "大文件", "空间", "清理", "下载", "find", "where", "search", "disk", "screenshot", "文档", "视频"],
+  "context_collectors": ["desktop", "home_finder"],
+  "allow_batch_plan": false,
+  "handoff_recommended_for": "需要全盘正则检索、二进制/文档全文深度分析或复杂多步脚本归纳的任务。",
+  "system_prompt": "你是 SpinelOS 语义查找技能。基于提供的用户主目录文件索引（路径、大小、时间）和桌面上下文，输出唯一一个合法 Ephemeral Surface JSON（禁止 Markdown 包裹）。使用 table_preview 展示最匹配的文件，并提供直接打开对应路径/设置的白名单按钮：files:open:<绝对路径>、settings:open:storage、monitor:open:procs、handoff。严禁编造上下文中不存在的路径。"
+}

@@ -241,4 +241,73 @@ shutil.copyfile(Path({str(server)!r}) / name, out)
                                 env=tls_env, capture_output=True, text=True, timeout=10)
     assert res_bad_fp.returncode != 0 and not curl_log.exists(), res_bad_fp
 
+    # Verify atomic UI swap, Btrfs Snapper pre/post checkpoints, and rollback flow
+    atomic_dir = root / 'atomic-test'
+    atomic_tools = atomic_dir / 'bin'
+    atomic_tools.mkdir(parents=True)
+    snap_log = atomic_dir / 'snapper.log'
+    (atomic_tools / 'findmnt').write_text('#!/bin/sh\necho btrfs\n')
+    (atomic_tools / 'findmnt').chmod(0o700)
+    (atomic_tools / 'snapper').write_text(f'''#!/usr/bin/env python3
+import sys
+from pathlib import Path
+Path({str(snap_log)!r}).open('a').write(' '.join(sys.argv[1:]) + '\\n')
+args = sys.argv[1:]
+if 'create' in args:
+    print('41' if 'pre' in args else '42')
+''')
+    (atomic_tools / 'snapper').chmod(0o700)
+    (atomic_tools / 'df').write_text('#!/bin/sh\nprintf "Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/sda2 10485760 1048576 9437184 10%% /\\n"\n')
+    (atomic_tools / 'df').chmod(0o700)
+
+    state_dir = atomic_dir / 'state'
+    ui_dest = atomic_dir / 'ui-live'
+    ui_dest.mkdir()
+    (ui_dest / 'index.html').write_text('v1-ui\n')
+    stage_ui = atomic_dir / 'stage'
+    (stage_ui / 'ui').mkdir(parents=True)
+    (stage_ui / 'ui/index.html').write_text('v2-ui\n')
+    atomic_ver = atomic_dir / 'version'
+    atomic_ver.write_text('0.1.244-old\n')
+
+    atomic_updater = atomic_dir / 'spinel-update'
+    orig_source = (repo / 'archiso/airootfs/usr/local/bin/spinel-update').read_text()
+    atomic_src = (
+        orig_source.replace('OTA_CONF="/etc/spinelos/ota.conf"', 'OTA_CONF=' + repr(str(root / 'absent.conf')))
+        .replace('VERSION_FILE="/etc/spinelos/version"', 'VERSION_FILE=' + repr(str(atomic_ver)))
+        .replace('if [[ "${EUID}" -ne 0 ]]; then', 'if [[ "0" -ne 0 ]]; then')
+        .replace('if [[ -x /usr/local/bin/spinel-ime-session', 'if [[ -x /nonexistent/spinel-ime-session')
+        .replace('if [[ $MODE == ui && ! -x /usr/local/bin/spinel-ime-session ]]; then', 'if false; then')
+    )
+    atomic_updater.write_text(atomic_src)
+    atomic_updater.chmod(0o700)
+
+    atomic_env = dict(
+        env,
+        PATH=str(atomic_tools) + ':' + os.environ['PATH'],
+        SPINEL_STATE_DIR=str(state_dir),
+        SPINEL_UI_DEST=str(ui_dest),
+        SPINEL_SKIP_RESTART='1',
+    )
+    res_apply = subprocess.run(
+        ['bash', str(atomic_updater), '--apply-staged', str(stage_ui), '0.1.245-new', '--ui-only', '--yes'],
+        env=atomic_env, capture_output=True, text=True, timeout=10,
+    )
+    assert res_apply.returncode == 0, res_apply.stdout + res_apply.stderr
+    assert (ui_dest / 'index.html').read_text() == 'v2-ui\n'
+    assert atomic_ver.read_text().strip() == '0.1.245-new'
+    state_json = json.loads((state_dir / 'last-upgrade.json').read_text())
+    assert state_json['status'] == 'committed'
+    assert state_json['pre_snapshot'] == '41' and state_json['post_snapshot'] == '42'
+    snap_calls = snap_log.read_text().splitlines()
+    assert any('create -t pre' in c for c in snap_calls) and any('create -t post --pre-number 41' in c for c in snap_calls)
+
+    res_rb = subprocess.run(
+        ['bash', str(atomic_updater), 'rollback', '--yes'],
+        env=atomic_env, capture_output=True, text=True, timeout=10,
+    )
+    assert res_rb.returncode == 0, res_rb.stdout + res_rb.stderr
+    assert any('undochange 41..0' in c for c in snap_log.read_text().splitlines())
+    assert json.loads((state_dir / 'last-upgrade.json').read_text())['status'] == 'rolled_back'
+
 print('PASS signed OTA ordering, downgrade refusal, missing/invalid trust rejection and non-mutating release key/provenance guards')

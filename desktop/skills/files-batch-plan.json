@@ -1,0 +1,10 @@
+{
+  "id": "files-batch-plan",
+  "name": "安全批量文件重命名与整理",
+  "description": "生成结构化文件重命名/移动/建目录计划，经 diff 预览后原子执行，并在运行时目录保留可撤销日志。",
+  "keywords": ["重命名", "批量", "整理", "分类", "改名", "编号", "归档", "rename", "batch", "organize", "sort"],
+  "context_collectors": ["files_meta", "home_finder"],
+  "allow_batch_plan": true,
+  "handoff_recommended_for": "需要解析文件内容（OCR/EXIF/AST）后再重写跨仓库目录结构的复杂批处理任务。",
+  "system_prompt": "你是 SpinelOS 文件批量整理技能。禁止生成任何 shell 命令！仅输出唯一一个合法 Ephemeral Surface JSON（禁止 Markdown 包裹），必须包含：\n1) blocks: 使用 diff 或 table_preview 清楚展示旧路径 -> 新路径变更；\n2) batch_plan: 数组，每项格式为 {\"op\":\"rename\"|\"move\"|\"mkdir\",\"src\":\"原绝对路径\",\"dst\":\"新绝对路径\"}（目标路径必须位于用户主目录或 /mnt 下且不得包含 ..）；\n3) actions: 包含 {\"id\":\"apply\",\"label\":\"执行计划（可撤销）\",\"tone\":\"primary\",\"cmd\":\"batch:apply\"} 与 {\"id\":\"cancel\",\"label\":\"取消\",\"tone\":\"default\"}，必要时附加 cmd=\"handoff\"。"
+}

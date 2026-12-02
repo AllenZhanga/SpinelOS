@@ -12,6 +12,7 @@ void native_shell_sync_desktop(AppState *state);
 void native_shell_sync_wallpaper(AppState *state);
 void native_shell_sync_theme(AppState *state);
 void native_shell_sync_dock(AppState *state);
+void native_shell_sync_clock(AppState *state);
 void native_shell_sync_perf(AppState *state);
 void native_shell_toggle_cc(AppState *state);
 void native_shell_set_cc_visible(AppState *state, bool visible);

@@ -3,6 +3,7 @@
 #include "ai/agent_tracker.hpp"
 #include "ai/json_util.hpp"
 #include "ai/os_atomics.hpp"
+#include "ai/surface_spec.hpp"
 #include "ai/task_inbox.hpp"
 #include "common.hpp"
 
@@ -255,6 +256,33 @@ std::string dispatch_agent_bus_json_internal(const std::string &req_json,
         bool ok = resolve_pending_approval(aid, dec);
         append_agent_audit(client_id, method, PermDecision::Allow, aid + "=" + dec);
         return make_envelope(id_raw, ok, "allow", ok ? "{\"resolved\":true}" : "", ok ? "" : "未找到挂起的审批或 decision 无效");
+    }
+
+    if (method == "surface.resolve") {
+        if (enforce_perms) {
+            std::string srv_tok = current_server_admin_token();
+            std::string req_tok = param_str(p, "admin_token");
+            if (!peer_may_admin || srv_tok.empty() || !constant_time_token_eq(req_tok, srv_tok)) {
+                append_agent_audit(client_id, method, PermDecision::Deny, "unauthorized_surface_resolve");
+                return make_envelope(id_raw, false, "deny", "",
+                                     "surface.resolve 仅限可信本地桌面端或管理员令牌提交，禁止 Agent 自行裁决");
+            }
+        }
+        std::string sid = param_str(p, "id", param_str(p, "surface_id"));
+        std::string action_id = param_str(p, "action_id");
+        bool cancelled = json_scalar_bool(param_str(p, "cancelled", "false"), false);
+        std::string values_raw = "{}";
+        json_parse_object_str(params_raw, [&](const std::string &k, const std::string &, const std::string &raw) {
+            if (k == "values" && !raw.empty() && raw.front() == '{') {
+                values_raw = raw;
+            }
+        });
+        bool ok = resolve_pending_surface(sid, action_id, cancelled, values_raw);
+        append_agent_audit(client_id, method, PermDecision::Allow,
+                           sid + "=" + (cancelled ? "cancelled" : action_id));
+        return make_envelope(id_raw, ok, ok ? "allow" : "deny",
+                             ok ? "{\"resolved\":true}" : "",
+                             ok ? "" : "未找到挂起的瞬态界面或已超时");
     }
 
     PermDecision decision = PermDecision::Allow;
@@ -518,6 +546,39 @@ std::string dispatch_agent_bus_json_internal(const std::string &req_json,
         return make_envelope(id_raw, true, "allow", serialize_approvals_json(items), "");
     }
 
+    if (method == "ui.present_surface") {
+        SurfaceSpec spec;
+        std::string v_err;
+        if (!parse_and_validate_surface_json(params_raw, spec, v_err)) {
+            append_agent_audit(client_id, method, PermDecision::Deny, "invalid_surface:" + v_err);
+            return make_envelope(id_raw, false, "deny", "", v_err);
+        }
+        if ((spec.source.empty() || spec.source == "SpinelOS") && !client_id.empty() && client_id != "local") {
+            spec.source = client_id;
+        }
+        std::string saved_path;
+        if (!write_surface_file(spec, saved_path)) {
+            return make_envelope(id_raw, false, "deny", "", "无法写入瞬态界面载荷文件");
+        }
+        if (spec.async || !allow_blocking_approval) {
+            std::string sid = create_pending_surface(client_id, spec);
+            append_agent_audit(client_id, method, PermDecision::Allow, sid + ":async");
+            std::string res_json = "{\"id\":\"" + json_escape(sid) +
+                                   "\",\"state\":\"pending\",\"async\":true}";
+            return make_envelope(id_raw, true, "allow", res_json, "");
+        }
+        SurfaceResolveResult sr = request_surface_blocking(client_id, spec, spec.timeout_ms);
+        bool ok = (sr.state == "submitted");
+        append_agent_audit(client_id, method, ok ? PermDecision::Allow : PermDecision::Deny,
+                           spec.id + "=" + sr.state + ":" + sr.action_id);
+        std::string res_json = "{\"id\":\"" + json_escape(sr.id) +
+                               "\",\"state\":\"" + json_escape(sr.state) +
+                               "\",\"action_id\":\"" + json_escape(sr.action_id) +
+                               "\",\"values\":" + (sr.values_json.empty() ? "{}" : sr.values_json) + "}";
+        return make_envelope(id_raw, ok, ok ? "allow" : "deny", res_json,
+                             ok ? "" : ("瞬态界面交互结束: " + sr.state));
+    }
+
     return make_envelope(id_raw, false, "deny", "", "未实现的方法: " + method);
 }
 
@@ -603,6 +664,7 @@ void stop_agent_bus_server() {
     std::lock_guard<std::mutex> lock(g_srv_mu);
     if (!g_srv_running.exchange(false)) return;
     cancel_all_pending_approvals();
+    cancel_all_pending_surfaces();
     if (g_wake_pipe[1] >= 0) {
         const char b = 'x';
         ssize_t unused = ::write(g_wake_pipe[1], &b, 1);

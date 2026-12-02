@@ -71,6 +71,7 @@
 ### 4. `spinel-os-mcp` 本地能力网关
 以轻量 C++20 独立二进制提供标准 **MCP (`stdio`)**，复用 `ipc_router` 的结构化分发思想，暴露 OS 独有能力而非重复造 `bash` 轮子：
 - **桌面情境感知**：`desktop_get_context`（活跃窗口/工作区/通知摘要）、`clipboard_recent`、`screenshot_capture`（窗口截图多模态回传）、`doctor_diagnose`、`logs_tail`。
+- **瞬态交互 UI（Ephemeral Surface）**：`ui_present_surface`（通过 `surface_spec` 声明式白名单向桌面弹出按需销毁的 WebKitGTK6 交互卡，回传控件值与按钮决策）。
 - **任务与状态中枢**：`agent_report`、`todo_list` / `todo_claim` / `todo_complete`（跨 Agent 接力共享上下文）。
 - **安全隔离与回滚**：`snapshot_checkpoint`（仅创建 Btrfs Snapper 还原点，禁止静默删/回滚）、`sandbox_launch` / `sandbox_status`（浏览器测试与高风险运行自动进平行沙箱）。
 - **协同与算力控制**：`workspace_focus`、`service_control`（`ollama` / `vllm` / `docker` / `cups`）、`proxy_status`、`request_user_approval`。
@@ -82,9 +83,9 @@
 - **Tier 2（推荐默认开启）**：在 `spinel-sandbox` 平行桌面执行任务、创建 Btrfs 保护快照。
 - **Tier 3（灵动岛交互审批）**：启停系统服务、改代理/网络、宿主机窗口重排，调用时在灵动岛弹出 `[允许 / 先快照并允许 / 在沙箱执行 / 拒绝]`，不抢终端焦点。
 
-### 6. 跨应用现场、端侧轻守夜人与跨设备连续性
+### 6. 跨应用现场、声明式意图路由（Micro-Agent）与跨设备连续性
 - **工作现场打包（Context Fabric）**：`os_context` 统一采集当前活跃窗口/工作区、聚焦终端/IDE 工作目录（`cwd`/Git 根）、剪贴板与报错通知摘要、按需截图与 Doctor 日志；支持通过 MCP 拉取或快捷键一键打包传递给新建/活跃 Agent。
-- **端侧轻守夜人（规则 + 按需本地小模型协同）**：不常驻吃显存大模型，依托按需启停的 `ollama` / `llama.cpp` 轻量模型或确定性摘要规则，负责把长输出压缩为灵动岛一句话结论、给零碎 Todo 自动关联仓库、`Alt+Space` 跨应用检索，并与 `GameMode` 联动在全屏游戏时自动让出 VRAM。
+- **小而精的内置意图路由器（`intent_engine` + Declarative Skills）**：系统本身**不强制内置/挂起本地小模型**，而是直接基于外部大模型 API（默认预置 **DeepSeek Chat / Reasoner** 及 OpenAI 兼容接口，`0600` 私密凭证存储）+ 本地 JSON 声明式技能（`system-diagnose` / `desktop-finder` / `files-batch-plan`），把 `Alt+Space` 与单次高频任务（诊断卡片、语义找文件、可撤销批量重命名）在 1–2 步内编译成 `?mode=surface` 卡片；复杂多步编码与持久任务通过 `handoff` 一键升级至外部 `DeepSeekHarness` / `Antigravity` / `Codex`。
 - **跨设备连续性（Cloud Relay 扩展）**：通过现有 Go Cloud Relay + E2EE 信道与 macOS 客户端，把本机 `agent_tracker` 进度、灵动岛完成/待审批事件同步到远程设备，支持异地一键审批并直接通过 PiP 接管平行沙箱继续操作。
 
 ---

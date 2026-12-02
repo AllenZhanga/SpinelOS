@@ -671,6 +671,126 @@ void cancel_all_pending_approvals() {
     if (any) notify_approval_cb();
 }
 
+namespace {
+
+struct PendingSurfaceSlot {
+    SurfaceResolveResult res;
+    std::condition_variable cv;
+    bool resolved = false;
+    bool has_waiter = false;
+};
+
+std::mutex g_surface_mu;
+std::map<std::string, std::shared_ptr<PendingSurfaceSlot>> g_surfaces;
+SurfacePresentHook g_surface_hook;
+
+void trigger_surface_hook(const std::string &surface_id,
+                          const std::string &title,
+                          const std::string &client_id) {
+    SurfacePresentHook hook;
+    {
+        std::lock_guard<std::mutex> lock(g_surface_mu);
+        hook = g_surface_hook;
+    }
+    if (hook) hook(surface_id, title, client_id);
+}
+
+}  // namespace
+
+void set_surface_present_hook(SurfacePresentHook hook) {
+    std::lock_guard<std::mutex> lock(g_surface_mu);
+    g_surface_hook = std::move(hook);
+}
+
+std::string create_pending_surface(const std::string &client_id, const SurfaceSpec &spec) {
+    std::string path_unused;
+    write_surface_file(spec, path_unused);
+    {
+        std::lock_guard<std::mutex> lock(g_surface_mu);
+        auto slot = std::make_shared<PendingSurfaceSlot>();
+        slot->res.id = spec.id;
+        slot->res.state = "pending";
+        g_surfaces[spec.id] = slot;
+    }
+    trigger_surface_hook(spec.id, spec.title, client_id);
+    return spec.id;
+}
+
+SurfaceResolveResult request_surface_blocking(const std::string &client_id,
+                                              const SurfaceSpec &spec,
+                                              int timeout_ms) {
+    std::string path_unused;
+    write_surface_file(spec, path_unused);
+    std::shared_ptr<PendingSurfaceSlot> slot;
+    {
+        std::lock_guard<std::mutex> lock(g_surface_mu);
+        slot = std::make_shared<PendingSurfaceSlot>();
+        slot->res.id = spec.id;
+        slot->res.state = "pending";
+        slot->has_waiter = true;
+        g_surfaces[spec.id] = slot;
+    }
+    trigger_surface_hook(spec.id, spec.title, client_id);
+
+    int clamped_ms = std::clamp(timeout_ms, 50, 300000);
+    SurfaceResolveResult out;
+    {
+        std::unique_lock<std::mutex> lock(g_surface_mu);
+        bool done = slot->cv.wait_for(lock, std::chrono::milliseconds(clamped_ms), [&]() {
+            return slot->resolved;
+        });
+        if (!done && !slot->resolved) {
+            slot->res.state = "timeout";
+            slot->resolved = true;
+        }
+        out = slot->res;
+        g_surfaces.erase(spec.id);
+    }
+    remove_surface_file(spec.id);
+    return out;
+}
+
+bool resolve_pending_surface(const std::string &surface_id,
+                             const std::string &action_id,
+                             bool cancelled,
+                             const std::string &values_json) {
+    std::string sid = trim_copy(surface_id);
+    if (sid.empty()) return false;
+    std::shared_ptr<PendingSurfaceSlot> slot;
+    {
+        std::lock_guard<std::mutex> lock(g_surface_mu);
+        auto it = g_surfaces.find(sid);
+        if (it == g_surfaces.end()) {
+            remove_surface_file(sid);
+            return false;
+        }
+        slot = it->second;
+        slot->res.state = cancelled ? "cancelled" : "submitted";
+        slot->res.action_id = cancelled ? "cancel" : trim_copy(action_id);
+        slot->res.values_json = values_json.empty() ? "{}" : values_json;
+        slot->resolved = true;
+        slot->cv.notify_all();
+        if (!slot->has_waiter) {
+            g_surfaces.erase(it);
+        }
+    }
+    remove_surface_file(sid);
+    return true;
+}
+
+void cancel_all_pending_surfaces() {
+    std::lock_guard<std::mutex> lock(g_surface_mu);
+    for (auto &kv : g_surfaces) {
+        if (!kv.second->resolved) {
+            kv.second->res.state = "cancelled";
+            kv.second->res.action_id = "cancel";
+            kv.second->resolved = true;
+            kv.second->cv.notify_all();
+        }
+        remove_surface_file(kv.first);
+    }
+}
+
 void reset_os_atomics_for_tests() {
     {
         std::lock_guard<std::mutex> lock(g_hooks_mu);
@@ -685,6 +805,17 @@ void reset_os_atomics_for_tests() {
         }
         g_approvals.clear();
         g_approval_cb = nullptr;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_surface_mu);
+        for (auto &kv : g_surfaces) {
+            kv.second->res.state = "cancelled";
+            kv.second->resolved = true;
+            kv.second->cv.notify_all();
+            remove_surface_file(kv.first);
+        }
+        g_surfaces.clear();
+        g_surface_hook = nullptr;
     }
 }
 

@@ -439,7 +439,7 @@ void build_native_control_center(GtkApplication *app, NativeShellState *ns) {
     gtk_widget_add_css_class(conn_card, "spinel-cc-group");
     gtk_widget_set_hexpand(conn_card, TRUE);
     gtk_box_append(GTK_BOX(conn_card), make_cc_pill(state, BarGlyph::Wifi, "active-blue", "网络", "检测中", "settings:open:wifi", true, &ns->cc_net_circle, &ns->cc_net_val));
-    gtk_box_append(GTK_BOX(conn_card), make_cc_pill(state, BarGlyph::Bluetooth, "active-blue", "蓝牙", "设备与手柄", "settings:open:bt", true, &ns->cc_bt_circle, &ns->cc_bt_val));
+    gtk_box_append(GTK_BOX(conn_card), make_cc_pill(state, BarGlyph::Bluetooth, "active-blue", "蓝牙", "蓝牙设备", "settings:open:bt", true, &ns->cc_bt_circle, &ns->cc_bt_val));
     gtk_box_append(GTK_BOX(conn_card), make_cc_pill(state, BarGlyph::Gamepad, "active-blue", "GameMode", "已开启", "perf:toggle-gamemode", false, &ns->cc_gm_circle, &ns->cc_gm_val, &ns->cc_gm_dot));
     gtk_box_append(GTK_BOX(conn_card), make_cc_pill(state, BarGlyph::Dnd, "active-indigo", "勿扰模式", "已关闭", "dnd:toggle", false, &ns->cc_dnd_circle, &ns->cc_dnd_val, &ns->cc_dnd_dot));
 
@@ -491,7 +491,7 @@ void build_native_control_center(GtkApplication *app, NativeShellState *ns) {
     gtk_box_append(GTK_BOX(foot_row), make_cmd_button(state, "平行沙箱", "spinel-cc-chip-btn", "sandbox:toggle-pip"));
     gtk_box_append(GTK_BOX(foot_row), make_cmd_button(state, "游戏中心", "spinel-cc-chip-btn", "games:open"));
     gtk_box_append(GTK_BOX(foot_row), make_cmd_button(state, "应用中心", "spinel-cc-chip-btn", "store:open"));
-    gtk_box_append(GTK_BOX(foot_row), make_cmd_button(state, "系统设置", "spinel-cc-chip-btn", "settings:open:display"));
+    gtk_box_append(GTK_BOX(foot_row), make_cmd_button(state, "系统设置", "spinel-cc-chip-btn", "settings:open:system"));
     gtk_box_append(GTK_BOX(foot_row), make_cmd_button(state, "锁屏", "spinel-cc-chip-btn", "system:lock"));
 
     gtk_box_append(GTK_BOX(root), top_row);

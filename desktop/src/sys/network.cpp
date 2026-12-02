@@ -10,6 +10,7 @@
 #include <arpa/inet.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -139,6 +140,117 @@ std::string detect_gpu_summary() {
         if (cached_gpu.empty()) cached_gpu = "Generic DRM/Mesa";
     });
     return cached_gpu;
+}
+
+std::string collapse_spaces(const std::string &raw) {
+    std::string out;
+    bool prev_space = false;
+    for (unsigned char c : raw) {
+        if (std::isspace(c)) {
+            if (!out.empty() && !prev_space) out.push_back(' ');
+            prev_space = true;
+        } else {
+            out.push_back(static_cast<char>(c));
+            prev_space = false;
+        }
+    }
+    if (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
+std::string ascii_lower(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return s;
+}
+
+bool is_dmi_placeholder(const std::string &value) {
+    std::string low = ascii_lower(trim_copy(value));
+    return low.empty() || low == "to be filled by o.e.m." || low == "default string" ||
+           low == "system product name" || low == "system manufacturer" ||
+           low == "not specified" || low == "none" || low == "n/a";
+}
+
+std::string detect_cpu_summary() {
+    std::string model;
+    std::ifstream ifs("/proc/cpuinfo");
+    std::string line;
+    while (std::getline(ifs, line)) {
+        if (line.rfind("model name", 0) == 0) {
+            auto colon = line.find(':');
+            if (colon != std::string::npos) {
+                model = collapse_spaces(line.substr(colon + 1));
+                break;
+            }
+        }
+    }
+    if (model.empty()) model = "x86_64 Processor";
+    unsigned threads = std::thread::hardware_concurrency();
+    if (threads > 0) model += " (" + std::to_string(threads) + " 线程)";
+    return model;
+}
+
+std::string detect_board_summary() {
+    auto join_pair = [](const std::string &vendor, const std::string &name) -> std::string {
+        std::string v = is_dmi_placeholder(vendor) ? "" : collapse_spaces(vendor);
+        std::string n = is_dmi_placeholder(name) ? "" : collapse_spaces(name);
+        if (!v.empty() && !n.empty()) {
+            std::string lv = ascii_lower(v), ln = ascii_lower(n);
+            return ln.rfind(lv, 0) == 0 ? n : (v + " " + n);
+        }
+        return !n.empty() ? n : v;
+    };
+    std::string board = join_pair(
+        read_first_line("/sys/devices/virtual/dmi/id/board_vendor", ""),
+        read_first_line("/sys/devices/virtual/dmi/id/board_name", ""));
+    if (!board.empty()) return board;
+    std::string product = join_pair(
+        read_first_line("/sys/devices/virtual/dmi/id/sys_vendor", ""),
+        read_first_line("/sys/devices/virtual/dmi/id/product_name", ""));
+    return product.empty() ? "标准 x86_64 主板" : product;
+}
+
+std::string detect_mem_total_summary() {
+    std::ifstream ifs("/proc/meminfo");
+    std::string line;
+    while (std::getline(ifs, line)) {
+        if (line.rfind("MemTotal:", 0) == 0) {
+            unsigned long long kb = 0;
+            std::istringstream ss(line.substr(9));
+            if (ss >> kb && kb > 0) {
+                double gib = static_cast<double>(kb) / (1024.0 * 1024.0);
+                std::ostringstream out;
+                out.setf(std::ios::fixed);
+                out.precision(gib >= 10.0 ? 1 : 2);
+                out << gib << " GiB";
+                return out.str();
+            }
+            break;
+        }
+    }
+    return "--";
+}
+
+std::string detect_root_fs_summary() {
+    std::ifstream ifs("/proc/mounts");
+    std::string line;
+    std::string fallback;
+    while (std::getline(ifs, line)) {
+        std::istringstream ss(line);
+        std::string src, target, fstype;
+        if (!(ss >> src >> target >> fstype)) continue;
+        if (target != "/") continue;
+        std::string summary = fstype + " (" + src + ")";
+        if (fstype != "rootfs" && src != "rootfs") return summary;
+        if (fallback.empty()) fallback = summary;
+    }
+    return fallback.empty() ? "unknown" : fallback;
+}
+
+std::string detect_hostname_summary() {
+    std::string host = trim_copy(read_first_line("/proc/sys/kernel/hostname", ""));
+    return host.empty() ? "spinelos" : host;
 }
 
 std::string detect_network_status() {
@@ -626,12 +738,21 @@ void update_perf_config(AppState *state, const std::string &payload) {
 
 TelemetrySnapshot collect_telemetry() {
     static const std::string cached_gpu = detect_gpu_summary();
+    static const std::string cached_cpu = detect_cpu_summary();
+    static const std::string cached_board = detect_board_summary();
     static const std::string cached_kernel = read_first_line("/proc/sys/kernel/osrelease", "Linux");
+    static const std::string cached_root_fs = detect_root_fs_summary();
+    static const std::string cached_mem_total = detect_mem_total_summary();
     static const bool cached_live = is_live_iso_env();
     static const bool cached_low_fx = detect_low_fx_mode();
 
     TelemetrySnapshot snap;
     snap.gpu = cached_gpu;
+    snap.cpu = cached_cpu;
+    snap.board = cached_board;
+    snap.hostname = detect_hostname_summary();
+    snap.root_fs = cached_root_fs;
+    snap.mem_total = cached_mem_total;
     snap.mem = sys_internal::detect_mem_usage(&snap.mem_used_mb);
     snap.net = detect_network_status();
     snap.kernel = cached_kernel;
@@ -722,6 +843,11 @@ void push_telemetry_to_view(WebKitWebView *view) {
     if (!view) return;
     TelemetrySnapshot snap = collect_telemetry();
     std::string gpu = json_escape(snap.gpu);
+    std::string cpu = json_escape(snap.cpu);
+    std::string board = json_escape(snap.board);
+    std::string hostname = json_escape(snap.hostname);
+    std::string root_fs = json_escape(snap.root_fs);
+    std::string mem_total = json_escape(snap.mem_total);
     std::string mem = json_escape(snap.mem);
     std::string net = json_escape(snap.net);
     std::string kernel = json_escape(snap.kernel);
@@ -730,6 +856,11 @@ void push_telemetry_to_view(WebKitWebView *view) {
     std::ostringstream js;
     js << "window.__spinelUpdateTelemetry && window.__spinelUpdateTelemetry({"
        << "\"gpu\":\"" << gpu << "\","
+       << "\"cpu\":\"" << cpu << "\","
+       << "\"board\":\"" << board << "\","
+       << "\"hostname\":\"" << hostname << "\","
+       << "\"root_fs\":\"" << root_fs << "\","
+       << "\"mem_total\":\"" << mem_total << "\","
        << "\"mem\":\"" << mem << "\","
        << "\"net\":\"" << net << "\","
        << "\"kernel\":\"" << kernel << "\","
@@ -1165,28 +1296,60 @@ bool route_audio_to_bluetooth_sink(const std::string &mac) {
     return true;
 }
 
+namespace {
+
+bool has_bluetooth_adapter() {
+    std::error_code ec;
+    if (!fs::exists("/sys/class/bluetooth", ec)) return false;
+    fs::directory_iterator it("/sys/class/bluetooth", ec);
+    return !ec && it != fs::directory_iterator();
+}
+
+bool is_bluetooth_service_active() {
+    std::string out;
+    int rc = 1;
+    return run_argv_capture({"systemctl", "is-active", "--quiet", "bluetooth"}, out, rc) && rc == 0;
+}
+
+}  // namespace
+
 void push_bt_state(AppState *state, bool do_scan) {
     if (!state || state->bt_busy.exchange(true)) return;
 
     if (!launch_async_task("", [state, do_scan]() {
+        if (!has_bluetooth_adapter()) {
+            state->bt_busy.store(false);
+            sys_internal::post_js_to_main(
+                state,
+                "window.__spinelBtState && window.__spinelBtState({\"available\":false,\"reason\":\"no_adapter\",\"powered\":false,\"devices\":[]});");
+            return;
+        }
+        if (!is_bluetooth_service_active()) {
+            state->bt_busy.store(false);
+            sys_internal::post_js_to_main(
+                state,
+                "window.__spinelBtState && window.__spinelBtState({\"available\":false,\"reason\":\"service_inactive\",\"powered\":false,\"devices\":[]});");
+            return;
+        }
+
         if (do_scan) {
             std::string scan_out;
             int scan_rc = 0;
-            run_argv_capture({"bluetoothctl", "--timeout", "6", "scan", "on"}, scan_out, scan_rc);
+            run_argv_capture({"timeout", "8", "bluetoothctl", "--timeout", "6", "scan", "on"}, scan_out, scan_rc);
         }
 
         std::string show_out;
         int show_rc = 0;
-        run_argv_capture({"bluetoothctl", "show"}, show_out, show_rc);
+        run_argv_capture({"timeout", "3", "bluetoothctl", "show"}, show_out, show_rc);
         bool powered = (show_out.find("Powered: yes") != std::string::npos);
 
         std::string devs_out;
         int devs_rc = 0;
-        run_argv_capture({"bluetoothctl", "devices"}, devs_out, devs_rc);
+        run_argv_capture({"timeout", "3", "bluetoothctl", "devices"}, devs_out, devs_rc);
 
         std::ostringstream js;
-        js << "window.__spinelBtState && window.__spinelBtState({\"powered\":"
-           << (powered ? "true" : "false") << ",\"devices\":[";
+        js << "window.__spinelBtState && window.__spinelBtState({\"available\":true,\"reason\":\"\","
+           << "\"powered\":" << (powered ? "true" : "false") << ",\"devices\":[";
 
         bool first = true;
         for (const auto &line : split_lines(devs_out)) {
@@ -1197,7 +1360,7 @@ void push_bt_state(AppState *state, bool do_scan) {
 
             std::string info_out;
             int info_rc = 0;
-            run_argv_capture({"bluetoothctl", "info", mac}, info_out, info_rc);
+            run_argv_capture({"timeout", "3", "bluetoothctl", "info", mac}, info_out, info_rc);
             bool paired = (info_out.find("Paired: yes") != std::string::npos);
             bool connected = (info_out.find("Connected: yes") != std::string::npos);
             std::string icon;
@@ -1229,9 +1392,11 @@ void push_bt_state(AppState *state, bool do_scan) {
 void set_bt_power(AppState *state, bool on) {
     if (!state || state->bt_busy.exchange(true)) return;
     if (!launch_async_task("", [state, on]() {
-        std::string out;
-        int rc = 0;
-        run_argv_capture({"bluetoothctl", "power", on ? "on" : "off"}, out, rc);
+        if (has_bluetooth_adapter() && is_bluetooth_service_active()) {
+            std::string out;
+            int rc = 0;
+            run_argv_capture({"timeout", "4", "bluetoothctl", "power", on ? "on" : "off"}, out, rc);
+        }
         state->bt_busy.store(false);
         push_bt_state(state, false);
     })) {
@@ -1242,20 +1407,28 @@ void set_bt_power(AppState *state, bool on) {
 void bt_device_action(AppState *state, const std::string &action, const std::string &mac) {
     if (!state || !is_valid_mac(mac) || state->bt_busy.exchange(true)) return;
     if (!launch_async_task("", [state, action, mac]() {
+        if (!has_bluetooth_adapter() || !is_bluetooth_service_active()) {
+            state->bt_busy.store(false);
+            sys_internal::post_js_to_main(
+                state,
+                "window.__spinelBtAction && window.__spinelBtAction(false,\"当前未检测到可用蓝牙控制器或蓝牙服务未运行。\");");
+            push_bt_state(state, false);
+            return;
+        }
         std::string out;
         int rc = 0;
         bool switched_audio = false;
         if (action == "connect") {
-            run_argv_capture({"bluetoothctl", "trust", mac}, out, rc);
-            run_argv_capture({"bluetoothctl", "pair", mac}, out, rc);
-            run_argv_capture({"bluetoothctl", "connect", mac}, out, rc);
+            run_argv_capture({"timeout", "4", "bluetoothctl", "trust", mac}, out, rc);
+            run_argv_capture({"timeout", "8", "bluetoothctl", "pair", mac}, out, rc);
+            run_argv_capture({"timeout", "8", "bluetoothctl", "connect", mac}, out, rc);
             if (rc == 0) {
                 switched_audio = route_audio_to_bluetooth_sink(mac);
             }
         } else if (action == "disconnect") {
-            run_argv_capture({"bluetoothctl", "disconnect", mac}, out, rc);
+            run_argv_capture({"timeout", "4", "bluetoothctl", "disconnect", mac}, out, rc);
         } else if (action == "remove") {
-            run_argv_capture({"bluetoothctl", "remove", mac}, out, rc);
+            run_argv_capture({"timeout", "4", "bluetoothctl", "remove", mac}, out, rc);
         }
         state->bt_busy.store(false);
 

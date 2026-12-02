@@ -224,6 +224,10 @@ void post_ipc_reply_to_views(AppState *state, const std::string &reply_json) {
     eval_js(state->store_view, js);
     eval_js(state->installer_view, js);
     eval_js(state->welcome_view, js);
+    eval_js(state->doctor_view, js);
+    eval_js(state->monitor_view, js);
+    eval_js(state->surface_view, js);
+    eval_js(state->guide_view, js);
 }
 
 void push_ai_os_state(AppState *s) {
@@ -331,7 +335,8 @@ bool dispatch_ipc_command(AppState *state,
         static const char *kSandboxBlockedExact[] = {
             "store:open", "store:cancel", "games:open", "games:scan", "games:rescan",
             "installer:open", "installer:scan-disks", "installer:start", "welcome:open",
-            "welcome:complete", "doctor:open", "doctor:run", "cc:toggle", "cc:close",
+            "welcome:complete", "guide:open", "guide:dismiss", "guide:close", "guide:status",
+            "doctor:open", "doctor:run", "cc:toggle", "cc:close",
             "power:reboot", "power:shutdown", "system:lock", "system:suspend",
             "system:idle-lock:on", "system:idle-lock:off", "system:audio-mute-toggle",
             "system:audio-down", "system:audio-up", "dnd:toggle", "wallpaper:clear-image",
@@ -398,6 +403,19 @@ bool dispatch_ipc_command(AppState *state,
         {"welcome:complete", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
             mark_welcome_completed();
             if (a.close_welcome) a.close_welcome(s);
+        }},
+        {"guide:open", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
+            native_shell_set_cc_visible(s, false);
+            if (a.open_guide) a.open_guide(s);
+        }},
+        {"guide:dismiss", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
+            if (a.close_guide) a.close_guide(s, true);
+        }},
+        {"guide:close", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
+            if (a.close_guide) a.close_guide(s, false);
+        }},
+        {"guide:status", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
+            if (a.ai_engine_action) a.ai_engine_action(s, "guide_status", "");
         }},
         {"launch:terminal", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             native_shell_set_cc_visible(s, false);
@@ -595,6 +613,27 @@ bool dispatch_ipc_command(AppState *state,
         {"settings:snapshot-delete", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
             delete_system_snapshot(s, r.legacy_raw);
         }},
+        {"settings:locale-get", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
+            push_locale_time_state(s);
+        }},
+        {"settings:locale-set-tz", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            set_system_timezone(s, r.legacy_raw);
+        }},
+        {"settings:locale-set-ntp", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            set_system_ntp(s, r.legacy_raw);
+        }},
+        {"settings:locale-set-time", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            set_system_datetime(s, r.legacy_raw);
+        }},
+        {"settings:locale-set-rtc", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            set_system_local_rtc(s, r.legacy_raw);
+        }},
+        {"settings:locale-set-lang", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            set_system_locale(s, r.legacy_raw);
+        }},
+        {"settings:locale-set-clock", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            set_clock_format(s, r.legacy_raw);
+        }},
         {"system:audio-down", +[](AppState *, const IpcRequest &, const IpcHostActions &) {
             spawn_argv_detached({"wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"});
         }},
@@ -728,12 +767,41 @@ bool dispatch_ipc_command(AppState *state,
         {"settings:background-set", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
             change_background_setting(s, r.param("kind"), r.param("scope"), r.param("id"), r.param("action"));
         }},
-        {"settings:perms-get", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
+        {"settings:perms-get", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
             push_perms_state(s);
             push_ai_os_state(s);
+            if (a.ai_engine_action) a.ai_engine_action(s, "get", "");
         }},
-        {"ai:state-get", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
+        {"ai:state-get", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
             push_ai_os_state(s);
+            if (a.ai_engine_action) a.ai_engine_action(s, "get", "");
+        }},
+        {"ai:engine-get", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
+            if (a.ai_engine_action) a.ai_engine_action(s, "get", "");
+        }},
+        {"ai:engine-save", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            std::string body = r.legacy_raw;
+            auto nl = body.find('\n');
+            std::string kv = (nl != std::string::npos) ? body.substr(nl + 1) : body;
+            if (a.ai_engine_action) a.ai_engine_action(s, "save", kv);
+        }},
+        {"ai:engine-test", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            std::string body = r.legacy_raw;
+            auto nl = body.find('\n');
+            std::string kv = (nl != std::string::npos) ? body.substr(nl + 1) : body;
+            if (a.ai_engine_action) a.ai_engine_action(s, "test", kv);
+        }},
+        {"ai:surface-demo", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
+            if (a.run_intent) a.run_intent(s, "", "demo");
+        }},
+        {"surface:submit", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            std::string body = r.legacy_raw;
+            auto nl = body.find('\n');
+            std::string payload = (nl != std::string::npos) ? body.substr(nl + 1) : body;
+            if (a.surface_submit) a.surface_submit(s, payload);
+        }},
+        {"batch:undo", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            if (a.batch_undo) a.batch_undo(s, r.param("id"));
         }},
         {"ai:perms-set", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
             std::string body = r.legacy_raw;
@@ -836,11 +904,11 @@ bool dispatch_ipc_command(AppState *state,
         {"monitor:procs-get", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             push_process_list(s);
         }},
-        {"monitor:memory-clean", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
-            cleanup_monitor_memory(s);
+        {"monitor:memory-clean", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            cleanup_monitor_memory(s, r.legacy_raw);
         }},
-        {"monitor:temp-clean", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
-            cleanup_monitor_memory(s);
+        {"monitor:temp-clean", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            cleanup_monitor_memory(s, r.legacy_raw);
         }},
         {"settings:devices-get", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             push_devices_state(s);
@@ -919,7 +987,7 @@ bool dispatch_ipc_command(AppState *state,
                 if (a.open_monitor) a.open_monitor(s, tab);
                 return;
             }
-            if (tab == "wifi" || tab == "bt" || tab == "display" || tab == "devices" || tab == "audio" || tab == "shortcuts" ||
+            if (tab == "system" || tab == "locale" || tab == "wifi" || tab == "bt" || tab == "display" || tab == "devices" || tab == "audio" || tab == "shortcuts" ||
                 tab == "perf" || tab == "default-apps" || tab == "background" || tab == "appearance" || tab == "perms" || tab == "snapshots" || tab == "updates" || tab == "relay") {
                 native_shell_set_cc_visible(s, false);
                 if (a.open_settings) a.open_settings(s, tab);
@@ -1072,6 +1140,21 @@ bool dispatch_ipc_command(AppState *state,
         }},
         {"monitor:logs-clear:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
             clear_system_logs(s, arg_or_param(r, "monitor:logs-clear:", {"source"}));
+        }},
+        {"surface:open:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            if (a.open_surface) a.open_surface(s, arg_or_param(r, "surface:open:", {"id"}));
+        }},
+        {"surface:get:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            if (a.surface_get) a.surface_get(s, arg_or_param(r, "surface:get:", {"id"}));
+        }},
+        {"intent:ask:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            if (a.run_intent) a.run_intent(s, arg_or_param(r, "intent:ask:", {"query", "q"}), "ask");
+        }},
+        {"intent:handoff:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            if (a.run_intent) a.run_intent(s, arg_or_param(r, "intent:handoff:", {"query", "q"}), "handoff");
+        }},
+        {"batch:undo:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            if (a.batch_undo) a.batch_undo(s, arg_or_param(r, "batch:undo:", {"id"}));
         }},
         {"perms:reset:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
             reset_flatpak_app_perms(s, arg_or_param(r, "perms:reset:", {"app", "id"}));

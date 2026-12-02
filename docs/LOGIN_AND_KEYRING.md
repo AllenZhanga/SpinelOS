@@ -4,9 +4,9 @@ SpinelOS 使用 labwc 和自研 Shell；gnome-keyring 是独立的 Secret Servic
 
 ## 登录方式
 
-新安装默认采用现有 TTY 密码登录：开机输入账户名与账户密码，再进入桌面。当前没有图形登录界面。Live ISO 继续自动进入体验桌面；安装器仍允许用户明确开启自动登录，并说明加密凭据可能需要另行解锁。
+新安装默认采用图形登录界面（`greetd` + `spinel-greeter` 原生 GTK4/Layer-Shell 欢迎界面）：开机在独立受限的 `labwc` 会话中输入账户名与账户密码后启动 `/usr/local/bin/start-spinel-desktop`，并在认证阶段通过 `/etc/pam.d/greetd` 自动解锁登录密钥环；TTY 仍保留 `/etc/pam.d/login` 手动登录兜底。Live ISO 继续通过 `tty1` 自动进入体验桌面；安装器仍允许用户明确开启自动登录，并说明加密凭据可能需要另行解锁。
 
-普通升级只补齐 PAM 和会话集成，保留用户已有的自动登录选择。要将本机明确切换为密码登录，在 SpinelOS 宿主终端用普通用户运行：
+普通升级只补齐 PAM、Greeter 与会话集成，保留用户已有的自动登录选择。要将本机明确切换为密码/图形登录，在 SpinelOS 宿主终端用普通用户运行：
 
     cd ~/Code/SpinelOS
     git pull --ff-only
@@ -33,10 +33,10 @@ SpinelOS 使用 labwc 和自研 Shell；gnome-keyring 是独立的 Secret Servic
 
 ## 文件归属、升级与恢复
 
-- ISO 的 login/passwd PAM 模板保留 Arch 的 system-local-login/system-auth 基础认证，再追加可选密钥环规则。
-- 已安装系统使用 spinel-login-setup，只更新自己的标记块、补充缺失的阶段，保留其他 PAM 内容；首次原文件备份在 /etc/spinelos/login-backup/，目录权限 0700。
-- --integrate 不改变登录模式；--password-login 显式移除 tty1 的 autologin.conf，保存原副本，保留发行版原有的认证登录。发现其他自动登录 drop-in 或符号链接时拒绝自动覆盖。
-- 辅助程序随共享 stage-ime.sh 分发，经 spinel-ime-install 应用；ISO、新安装、本机升级、开发部署及未来 OTA 使用同一入口。正常升级不会重新开启已关闭的自动登录。
+- ISO 的 `login`、`greetd` 与 `passwd` PAM 模板保留 Arch 的 `system-local-login`/`system-auth` 基础认证，再追加可选密钥环规则。
+- 已安装系统使用 `spinel-login-setup`，只更新自己的标记块（覆盖 `login`、`passwd` 及存在的 `greetd`）、补充缺失的阶段，保留其他 PAM 内容；首次原文件备份在 `/etc/spinelos/login-backup/`，目录权限 `0700`。
+- `--integrate` 不改变登录模式（也不会无故改写已有 `/etc/pam.d/greetd` 或关闭/开启 `greetd.service`）；`--password-login` 显式移除 `tty1` 的 `autologin.conf`、保存原副本，并在检测到 `greetd.service` 时启用 `greetd.service`（无 `greetd.service` 时回退到发行版原有的 TTY 认证登录）。发现其他自动登录 drop-in 或符号链接时拒绝自动覆盖。
+- 辅助程序与 `spinel-greeter`、`spinel-greeter-session` 随共享 `scripts/manifest.env` + `stage-ime.sh` 分发，经 `spinel-ime-install` / `spinel-update` / `dev-deploy.sh` 应用；ISO、新安装、本机升级、开发部署及云端 OTA 使用同一清单。正常升级不会重新开启已关闭的自动登录。
 - PAM 文件用同目录临时文件和 rename 替换，保留原权限及所有者。离线根支持预演配置，拒绝符号链接逃出目标根目录。
 
 切换前的自动登录配置备份存在时，可以在本机终端恢复：

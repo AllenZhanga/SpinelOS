@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ai/agent_tracker.hpp"
+#include "ai/surface_spec.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -128,6 +129,21 @@ std::string serialize_approvals_json(const std::vector<ApprovalRequestInfo> &ite
 
 void set_approval_changed_callback(std::function<void()> cb);
 void cancel_all_pending_approvals();
+
+// Ephemeral Surface interactive request/resolve primitives
+using SurfacePresentHook = std::function<void(const std::string &surface_id,
+                                              const std::string &title,
+                                              const std::string &client_id)>;
+void set_surface_present_hook(SurfacePresentHook hook);
+std::string create_pending_surface(const std::string &client_id, const SurfaceSpec &spec);
+SurfaceResolveResult request_surface_blocking(const std::string &client_id,
+                                              const SurfaceSpec &spec,
+                                              int timeout_ms = 120000);
+bool resolve_pending_surface(const std::string &surface_id,
+                             const std::string &action_id,
+                             bool cancelled,
+                             const std::string &values_json);
+void cancel_all_pending_surfaces();
 void reset_os_atomics_for_tests();
 
 }  // namespace spinel::ai

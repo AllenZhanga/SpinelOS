@@ -9,29 +9,35 @@
   /* ---------------- Settings & Monitor Navigation ---------------- */
   function switchSettingsTab(tab) {
     const meta = {
+      system: { title: "系统信息", sub: "本机系统与硬件概览、显示器、蓝牙、电源与 Dock 设置" },
+      locale: { title: "语言与时间", sub: "系统默认语言 (Locale)、时区、网络自动校时与顶栏时钟格式" },
       wifi: { title: "Wi-Fi 与网络", sub: "管理网络接口、无线热点与全局代理" },
-      bt: { title: "蓝牙手柄", sub: "配对并管理手柄、耳机等蓝牙外设" },
       relay: { title: "云接力与远程沙箱", sub: "Spinel ID 跨设备互联与平行沙箱远程接管" },
-      display: { title: "显示器", sub: "设置输出分辨率、刷新率与桌面缩放比例" },
       devices: { title: "设备管理器", sub: "挂载磁盘分区、查看 USB、输入与音频硬件" },
-      audio: { title: "声音与电源", sub: "调节主音量、麦克风增益、性能档位与锁屏" },
+      audio: { title: "声音", sub: "调节主音量、扬声器测试与麦克风输入增益" },
       shortcuts: { title: "键盘与快捷键", sub: "自定义全局组合键并查看内置桌面快捷键" },
       perf: { title: "游戏性能", sub: "配置 MangoHud、帧率上限、FSR 与 GameMode" },
       "default-apps": { title: "默认应用", sub: "选择网页链接和常见文件类型的打开应用" },
-      appearance: { title: "外观与输入法", sub: "主题风格、桌面壁纸、Dock 栏与中文输入法" },
+      appearance: { title: "外观与输入法", sub: "主题风格、桌面壁纸与 Spinel 中文输入法" },
       updates: { title: "系统更新", sub: "Spinel OS 在线/离线升级与软件包镜像维护" },
       background: { title: "后台与启动项", sub: "分别管理当前运行、开机与登录自动启动，查看用途和内存占用" },
       perms: { title: "权限与安全", sub: "AI Agent 能力边界、平行沙箱与系统授权保护" },
       snapshots: { title: "系统快照", sub: "通过 Btrfs Snapper 创建与回滚系统还原点" }
     };
+    const aliases = {
+      display: ["system", "sec-display"],
+      bt: ["system", "sec-bluetooth"]
+    };
     const tabs = Object.keys(meta);
-    const target = tabs.includes(tab) ? tab : "wifi";
+    const alias = aliases[tab];
+    const target = alias ? alias[0] : (tabs.includes(tab) ? tab : "system");
     if (currentSettingsTab === "audio" && target !== "audio") {
       sendCommand("settings:audio-test-mic:stop");
       sendCommand("settings:audio-test-speaker:stop");
     }
     currentSettingsTab = target;
     UI.hooks.backgroundTabChanged?.(target === "background");
+    UI.hooks.localeTabChanged?.(target === "locale");
     tabs.forEach((t) => {
       const body = document.getElementById(`tab-${t}`);
       if (body) {
@@ -51,22 +57,27 @@
     });
 
     const tabRefreshCmds = {
+      system: ["telemetry:refresh", "settings:display-scan", "settings:bt-status", "settings:audio-get", "dock:config-get"],
+      locale: ["settings:locale-get"],
       "default-apps": ["settings:default-apps-get"],
       background: ["settings:background-get"],
       wifi: ["settings:wifi-list"],
-      bt: ["settings:bt-status"],
       relay: ["relay:state-get"],
-      display: ["settings:display-scan"],
       devices: ["settings:devices-get"],
       audio: ["settings:audio-get"],
       shortcuts: ["settings:shortcuts-get"],
       perf: ["perf:get"],
-      appearance: ["theme:refresh", "dock:config-get", "ime:status"],
+      appearance: ["theme:refresh", "ime:status"],
       updates: ["ota:check", "store:refresh"],
       perms: ["settings:perms-get"],
       snapshots: ["settings:snapshots-get"]
     };
     (tabRefreshCmds[target] || []).forEach((cmd) => sendCommand(cmd));
+    if (alias && alias[1]) {
+      requestAnimationFrame(() => {
+        document.getElementById(alias[1])?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    }
   }
 
   function switchMonitorTab(tab, logSource) {
@@ -222,7 +233,7 @@
     const supported = Array.isArray(data.supported_profiles) && data.supported_profiles.length > 0
       ? data.supported_profiles
       : ["power-saver", "balanced", "performance"];
-    document.querySelectorAll("#tab-audio [data-power-profile]").forEach((btn) => {
+    document.querySelectorAll("[data-power-profile]").forEach((btn) => {
       const p = btn.getAttribute("data-power-profile");
       const isSup = supported.includes(p);
       btn.classList.toggle("active", p === data.power_profile);

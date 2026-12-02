@@ -16,6 +16,11 @@ struct PerfConfig {
 
 struct TelemetrySnapshot {
     std::string gpu;
+    std::string cpu;
+    std::string board;
+    std::string hostname;
+    std::string root_fs;
+    std::string mem_total;
     std::string mem;
     std::string net;
     std::string kernel;
@@ -159,8 +164,55 @@ void push_shortcuts_config(AppState *state);
 void update_shortcuts_config(AppState *state, const std::string &payload);
 void reset_shortcuts_config(AppState *state);
 
+struct CpuCoreUsage {
+    int id = 0;
+    double pct = 0.0;
+    int mhz = 0;
+};
+
+struct CpuTempSensor {
+    std::string label;
+    double temp_c = 0.0;
+};
+
+struct CpuDetailSnapshot {
+    std::string model;
+    int physical_cores = 0;
+    int logical_cores = 0;
+    double temp_c = -1.0;
+    int avg_mhz = 0;
+    int max_mhz = 0;
+    std::string governor;
+    std::string cache_l1d;
+    std::string cache_l1i;
+    std::string cache_l2;
+    std::string cache_l3;
+    std::vector<CpuCoreUsage> cores;
+    std::vector<CpuTempSensor> core_temps;
+};
+
+struct MemoryDetailSnapshot {
+    int total_mb = 0;
+    int available_mb = 0;
+    int used_mb = 0;
+    int free_mb = 0;
+    int anon_mb = 0;
+    int buffers_mb = 0;
+    int cached_mb = 0;
+    int reclaimable_mb = 0;
+    int dirty_mb = 0;
+    int shmem_mb = 0;
+    int swap_total_mb = 0;
+    int swap_used_mb = 0;
+};
+
+uint64_t parse_cpu_cache_kib(const std::string &raw);
+std::string format_cpu_cache_label(uint64_t total_kib, int instances);
+CpuDetailSnapshot collect_cpu_detail_snapshot();
+MemoryDetailSnapshot collect_memory_detail_snapshot();
+
 void push_process_list(AppState *state);
-void cleanup_monitor_memory(AppState *state);
+void cleanup_monitor_memory(AppState *state, const std::string &payload = "");
 void kill_process_by_pid(AppState *state, int pid, bool force);
 
 bool is_valid_block_dev_path(const std::string &path);
@@ -273,3 +325,22 @@ void relay_device_remove_ipc(AppState *state, const std::string &payload);
 void relay_reset_fp_ipc(AppState *state);
 void relay_logout_ipc(AppState *state);
 void relay_connect_remote_ipc(AppState *state, const std::string &device_id, bool host_mode = false);
+
+// System Language, Date, Time & Timezone settings
+struct ClockFormatConfig {
+    bool use_24h = true;
+    bool show_seconds = false;
+};
+
+bool is_valid_timezone_name(const std::string &tz);
+bool is_valid_locale_name(const std::string &loc);
+bool is_valid_datetime_string(const std::string &dt);
+ClockFormatConfig load_clock_format_config();
+bool save_clock_format_config(const ClockFormatConfig &cfg);
+void push_locale_time_state(AppState *state);
+void set_system_timezone(AppState *state, const std::string &payload);
+void set_system_ntp(AppState *state, const std::string &payload);
+void set_system_datetime(AppState *state, const std::string &payload);
+void set_system_local_rtc(AppState *state, const std::string &payload);
+void set_system_locale(AppState *state, const std::string &payload);
+void set_clock_format(AppState *state, const std::string &payload);

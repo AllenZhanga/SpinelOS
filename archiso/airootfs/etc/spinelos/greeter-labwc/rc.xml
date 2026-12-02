@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<labwc_config>
+  <core>
+    <gap>0</gap>
+    <adaptiveSync>yes</adaptiveSync>
+    <reuseOutputMode>yes</reuseOutputMode>
+  </core>
+
+  <theme>
+    <name>SpinelDark</name>
+    <cornerRadius>12</cornerRadius>
+    <dropShadows>no</dropShadows>
+  </theme>
+
+  <keyboard>
+    <default />
+  </keyboard>
+</labwc_config>

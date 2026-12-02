@@ -58,7 +58,7 @@ with tempfile.TemporaryDirectory(prefix='spinel-real-pam-') as directory:
             os.chown(root / name, uid, gid)
         config = root / 'pam'
         shutil.copytree('/etc/pam.d', config)
-        for name in ('login', 'passwd'):
+        for name in ('login', 'passwd', 'greetd'):
             shutil.copyfile(args.repo / 'archiso/airootfs/etc/pam.d' / name, config / name)
         bus_config = root / 'bus.conf'
         bus_config.write_text('<busconfig><type>session</type><auth>EXTERNAL</auth><listen>unix:tmpdir='
@@ -71,7 +71,7 @@ with tempfile.TemporaryDirectory(prefix='spinel-real-pam-') as directory:
         env = dict(os.environ, HOME=str(root / 'home'), XDG_RUNTIME_DIR=str(root / 'runtime'),
                    DBUS_SESSION_BUS_ADDRESS=address)
 
-        def authenticate(secret, expected_locked=None):
+        def authenticate(secret, expected_locked=None, service=b'login'):
             @Callback
             def converse(count, messages, responses, _):
                 data = C.cast(libc.calloc(count, C.sizeof(Response)), C.POINTER(Response))
@@ -85,7 +85,7 @@ with tempfile.TemporaryDirectory(prefix='spinel-real-pam-') as directory:
                 return 0
             conversation = Conversation(converse, None)
             handle = C.c_void_p()
-            assert pam.pam_start_confdir(b'login', username.encode(), C.byref(conversation),
+            assert pam.pam_start_confdir(service, username.encode(), C.byref(conversation),
                                          str(config).encode(), C.byref(handle)) == 0
             opened = False
             try:
@@ -125,17 +125,20 @@ with tempfile.TemporaryDirectory(prefix='spinel-real-pam-') as directory:
                     pam.pam_close_session(handle, 0)
                 pam.pam_end(handle, 0)
 
-        authenticate('wrong-fixture-password')
-        authenticate(password, expected_locked=False)
+        authenticate('wrong-fixture-password', service=b'greetd')
+        authenticate(password, expected_locked=False, service=b'greetd')
         assert (root / 'home/.local/share/keyrings/login.keyring').is_file()
+        subprocess.run(['pkill', '-TERM', '-u', str(uid)], check=False)
+        time.sleep(.2)
+        authenticate(password, expected_locked=False, service=b'login')
         # A root password reset lacks the old keyring password. Authentication
         # must still work while the old encrypted keyring remains locked.
         subprocess.run(['pkill', '-TERM', '-u', str(uid)], check=False)
         time.sleep(.2)
         new_password = 'changed-account-test-password'
         subprocess.run(['chpasswd'], input=username + ':' + new_password + '\n', text=True, check=True)
-        authenticate(new_password, expected_locked=True)
-        print('PASS real PAM: wrong password rejected; login keyring unlocked; mismatch permits login without erasing credentials')
+        authenticate(new_password, expected_locked=True, service=b'greetd')
+        print('PASS real PAM (greetd + login): wrong password rejected; login keyring unlocked; mismatch permits login without erasing credentials')
     finally:
         subprocess.run(['pkill', '-KILL', '-u', str(uid)], check=False)
         if bus:

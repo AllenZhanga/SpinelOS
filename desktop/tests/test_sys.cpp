@@ -283,8 +283,68 @@ void test_ipc_router() {
     EXPECT(dispatch_ipc_command(&dummy, "devices:fstab-set\ndev=/dev/bad\nname=x\nro=1", mock_actions, &reply));
     EXPECT(dispatch_ipc_command(&dummy, "devices:fstab-remove\ndev=/dev/bad", mock_actions, &reply));
     last_tab.clear();
+    EXPECT(dispatch_ipc_command(&dummy, "settings:open:system", mock_actions, &reply));
+    EXPECT(last_tab == "system");
+    last_tab.clear();
     EXPECT(dispatch_ipc_command(&dummy, "settings:open:devices", mock_actions, &reply));
     EXPECT(last_tab == "devices");
+    {
+        const TelemetrySnapshot snap = collect_telemetry();
+        EXPECT(!snap.cpu.empty());
+        EXPECT(!snap.kernel.empty());
+        EXPECT(!snap.mem_total.empty());
+        EXPECT(!snap.root_fs.empty());
+    }
+    // Rich CPU & Memory Monitor Telemetry + Validation + Clock Format Config
+    {
+        EXPECT(parse_cpu_cache_kib("48K") == 48ULL);
+        EXPECT(parse_cpu_cache_kib("1280KiB") == 1280ULL);
+        EXPECT(parse_cpu_cache_kib("20M") == 20480ULL);
+        EXPECT(parse_cpu_cache_kib("invalid") == 0ULL);
+        EXPECT(format_cpu_cache_label(416, 10) == "416 KiB (10×)");
+        EXPECT(format_cpu_cache_label(9728, 7) == "9.5 MiB (7×)");
+        EXPECT(format_cpu_cache_label(20480, 1) == "20 MiB (1×)");
+
+        CpuDetailSnapshot cpu_det = collect_cpu_detail_snapshot();
+        EXPECT(!cpu_det.model.empty());
+        EXPECT(cpu_det.logical_cores >= 1);
+        EXPECT(cpu_det.physical_cores >= 1);
+        EXPECT(!cpu_det.cores.empty());
+
+        MemoryDetailSnapshot mem_det = collect_memory_detail_snapshot();
+        EXPECT(mem_det.total_mb > 0);
+        EXPECT(mem_det.available_mb > 0);
+        EXPECT(mem_det.used_mb >= 0);
+
+        EXPECT(is_valid_timezone_name("Asia/Shanghai"));
+        EXPECT(is_valid_timezone_name("America/Argentina/Buenos_Aires"));
+        EXPECT(is_valid_timezone_name("Etc/GMT+8"));
+        EXPECT(!is_valid_timezone_name(""));
+        EXPECT(!is_valid_timezone_name("../etc/passwd"));
+        EXPECT(!is_valid_timezone_name("Asia/Shanghai;rm -rf /"));
+
+        EXPECT(is_valid_locale_name("zh_CN.UTF-8"));
+        EXPECT(is_valid_locale_name("en_US.utf8"));
+        EXPECT(!is_valid_locale_name(""));
+        EXPECT(!is_valid_locale_name("-rf"));
+        EXPECT(!is_valid_locale_name("zh_CN;id"));
+
+        EXPECT(is_valid_datetime_string("2026-12-01 22:30:05"));
+        EXPECT(!is_valid_datetime_string("2026-13-01 22:30:05"));
+        EXPECT(!is_valid_datetime_string("2026-12-01 25:00:00"));
+        EXPECT(!is_valid_datetime_string("bad-datetime"));
+
+        ClockFormatConfig ccfg;
+        ccfg.use_24h = false;
+        ccfg.show_seconds = true;
+        EXPECT(save_clock_format_config(ccfg));
+        ClockFormatConfig loaded = load_clock_format_config();
+        EXPECT(!loaded.use_24h && loaded.show_seconds);
+    }
+    EXPECT(dispatch_ipc_command(&dummy, "settings:open:locale", mock_actions, &reply));
+    EXPECT(last_tab == "locale");
+    EXPECT(dispatch_ipc_command(&dummy, "settings:locale-get", mock_actions, &reply));
+    EXPECT(dispatch_ipc_command(&dummy, "monitor:memory-clean\nmode=quick", mock_actions, &reply));
     static bool doctor_opened = false;
     mock_actions.open_doctor = +[](AppState *) { doctor_opened = true; };
     EXPECT(dispatch_ipc_command(&dummy, "doctor:open", mock_actions, &reply));

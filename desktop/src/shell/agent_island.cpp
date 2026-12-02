@@ -6,6 +6,7 @@
 #include "ai/agent_perms.hpp"
 #include "ai/agent_tracker.hpp"
 #include "ai/os_atomics.hpp"
+#include "ai/surface_spec.hpp"
 #include "ai/task_inbox.hpp"
 #include "common.hpp"
 #include "sandbox_manager.hpp"
@@ -477,6 +478,22 @@ void init_agent_island(NativeShellState *ns) {
         schedule_island_refresh_from_any_thread(toast);
     });
 
+    spinel::ai::set_surface_present_hook([](const std::string &surface_id,
+                                             const std::string &title,
+                                             const std::string &client_id) {
+        std::string *sid_ptr = new std::string(surface_id);
+        g_idle_add(+[](gpointer data) -> gboolean {
+            std::unique_ptr<std::string> sid(static_cast<std::string *>(data));
+            NativeShellState *cur = g_island_ns.load();
+            if (cur && cur->app_state && sid && !sid->empty()) {
+                trigger_cmd(cur->app_state, "surface:open:" + *sid);
+            }
+            return G_SOURCE_REMOVE;
+        }, sid_ptr);
+        std::string src = client_id.empty() ? "SpinelOS" : client_id;
+        schedule_island_refresh_from_any_thread("✦ " + src + " · " + title);
+    });
+
     ns->ai_refresh_timer = g_timeout_add(2500, +[](gpointer d) -> gboolean {
         auto *n = static_cast<NativeShellState *>(d);
         if (!n) return G_SOURCE_REMOVE;
@@ -491,6 +508,7 @@ void shutdown_agent_island(NativeShellState *ns) {
     g_island_ns.store(nullptr);
     spinel::ai::set_agent_transition_callback(nullptr);
     spinel::ai::set_approval_changed_callback(nullptr);
+    spinel::ai::set_surface_present_hook(nullptr);
     if (!ns) return;
     if (ns->ai_refresh_timer) {
         g_source_remove(ns->ai_refresh_timer);

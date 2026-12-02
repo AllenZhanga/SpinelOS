@@ -224,23 +224,56 @@
 
   /* ---------------- Bluetooth ---------------- */
   window.__spinelBtState = (data) => {
-    state.btPowered = Boolean(data.powered);
+    const available = data.available !== false;
+    state.btPowered = available && Boolean(data.powered);
     const badge = document.getElementById("bt-power-badge");
     const powerBtn = document.getElementById("btn-bt-power");
     const scanBtn = document.getElementById("btn-bt-scan");
+    const listEl = document.getElementById("bt-device-list");
+
+    if (scanBtn) {
+      scanBtn.classList.remove("is-busy");
+      scanBtn.title = "扫描附近蓝牙设备 (6s)";
+    }
+
+    if (!available) {
+      if (badge) {
+        badge.textContent = data.reason === "service_inactive" ? "服务未启动" : "未检测到硬件";
+        badge.classList.remove("ok");
+      }
+      if (powerBtn) {
+        UI.setSwitchState(powerBtn, false);
+        powerBtn.disabled = true;
+        powerBtn.title = data.reason === "service_inactive" ? "蓝牙服务未运行" : "未检测到蓝牙硬件";
+      }
+      if (scanBtn) scanBtn.disabled = true;
+      if (listEl) {
+        const msg = data.reason === "service_inactive"
+          ? "系统蓝牙服务 (bluetooth.service) 未运行，可在「后台与启动项」中开启。"
+          : "当前设备未检测到蓝牙适配器（若为台式机，插入 USB 蓝牙接收器后会自动识别）。";
+        listEl.innerHTML = `<div class="disk-empty">${msg}</div>`;
+      }
+      return;
+    }
+
     if (badge) {
       badge.textContent = state.btPowered ? "已开启" : "已关闭";
       badge.classList.toggle("ok", state.btPowered);
     }
-    if (powerBtn) powerBtn.textContent = state.btPowered ? "关闭蓝牙" : "开启蓝牙";
-    if (scanBtn) { scanBtn.disabled = false; scanBtn.textContent = "扫描手柄 (6s)"; }
+    if (powerBtn) {
+      powerBtn.disabled = false;
+      UI.setSwitchState(powerBtn, state.btPowered);
+      powerBtn.title = state.btPowered ? "关闭蓝牙" : "开启蓝牙";
+    }
+    if (scanBtn) {
+      scanBtn.disabled = !state.btPowered;
+    }
 
-    const listEl = document.getElementById("bt-device-list");
     if (!listEl) return;
     listEl.innerHTML = "";
     const devs = Array.isArray(data.devices) ? data.devices : [];
     if (devs.length === 0) {
-      listEl.innerHTML = `<div class="disk-empty">${state.btPowered ? "暂无发现的蓝牙设备，请将手柄置于配对模式后扫描。" : "蓝牙已关闭，请先开启蓝牙。"}</div>`;
+      listEl.innerHTML = `<div class="disk-empty">${state.btPowered ? "暂无发现的蓝牙设备，请将设备置于配对模式后点击右上角扫描。" : "蓝牙已关闭，请先开启蓝牙开关。"}</div>`;
       return;
     }
     devs.sort((a, b) => Number(b.connected) - Number(a.connected) || Number(b.paired) - Number(a.paired));
@@ -261,10 +294,12 @@
         const tag = document.createElement("span");
         tag.className = "tag";
         tag.textContent = "已连接";
-        const disc = document.createElement("button");
-        disc.className = "btn small";
-        disc.textContent = "断开";
-        disc.setAttribute("data-cmd", `settings:bt-disconnect:${dev.mac}`);
+        const disc = UI.createIconButton({
+          icon: "unlink",
+          title: `断开 ${dev.name || dev.mac}`,
+          className: "btn small icon-btn",
+          cmd: `settings:bt-disconnect:${dev.mac}`
+        });
         tags.append(tag, disc);
       } else {
         if (dev.paired) {
@@ -273,17 +308,21 @@
           tag.textContent = "已配对";
           tags.appendChild(tag);
         }
-        const conn = document.createElement("button");
-        conn.className = "btn primary small";
-        conn.textContent = dev.paired ? "连接" : "配对并连接";
-        conn.setAttribute("data-cmd", `settings:bt-connect:${dev.mac}`);
+        const conn = UI.createIconButton({
+          icon: "link",
+          title: dev.paired ? `连接 ${dev.name || dev.mac}` : `配对并连接 ${dev.name || dev.mac}`,
+          className: "btn primary small icon-btn",
+          cmd: `settings:bt-connect:${dev.mac}`
+        });
         tags.appendChild(conn);
       }
       if (dev.paired) {
-        const rem = document.createElement("button");
-        rem.className = "btn small danger";
-        rem.textContent = "移除";
-        rem.setAttribute("data-cmd", `settings:bt-remove:${dev.mac}`);
+        const rem = UI.createIconButton({
+          icon: "trash",
+          title: `移除 ${dev.name || dev.mac}`,
+          className: "btn small danger icon-btn",
+          cmd: `settings:bt-remove:${dev.mac}`
+        });
         tags.appendChild(rem);
       }
       item.append(left, tags);
@@ -340,15 +379,17 @@
         if (Math.abs(Number(out.scale || 1) - Number(sc)) < 0.05) opt.selected = true;
         scaleSel.appendChild(opt);
       });
-      const applyBtn = document.createElement("button");
-      applyBtn.className = "btn primary small";
-      applyBtn.textContent = "应用并保存";
-      applyBtn.addEventListener("click", () => {
-        sendCommand(buildKvCommand("settings:display-apply", {
-          output: out.name,
-          mode: modeSel.value,
-          scale: scaleSel.value
-        }));
+      const applyBtn = UI.createIconButton({
+        icon: "check",
+        title: `应用并保存 ${out.name} 显示设置`,
+        className: "btn primary small icon-btn",
+        onClick: () => {
+          sendCommand(buildKvCommand("settings:display-apply", {
+            output: out.name,
+            mode: modeSel.value,
+            scale: scaleSel.value
+          }));
+        }
       });
       controls.append(modeSel, scaleSel, applyBtn);
       item.append(left, controls);
@@ -472,54 +513,58 @@
           const actions = document.createElement("div");
           actions.className = "disk-tags";
           if (d.mountpoint) {
-            const openBtn = document.createElement("button");
-            openBtn.type = "button";
-            openBtn.className = "btn small primary";
-            openBtn.textContent = "打开目录";
-            openBtn.setAttribute("data-cmd", `devices:open:${d.mountpoint}`);
-            const umountBtn = document.createElement("button");
-            umountBtn.type = "button";
-            umountBtn.className = "btn small";
-            umountBtn.textContent = "卸载";
-            umountBtn.setAttribute("data-cmd", `devices:unmount:${d.path}`);
+            const openBtn = UI.createIconButton({
+              icon: "folder-open",
+              title: `在文件管理器中打开 ${d.mountpoint}`,
+              className: "btn small primary icon-btn",
+              cmd: `devices:open:${d.mountpoint}`
+            });
+            const umountBtn = UI.createIconButton({
+              icon: "unmount",
+              title: `卸载 ${d.path}`,
+              className: "btn small icon-btn",
+              cmd: `devices:unmount:${d.path}`
+            });
             actions.append(openBtn, umountBtn);
           } else {
-            const mountBtn = document.createElement("button");
-            mountBtn.type = "button";
-            mountBtn.className = "btn small primary";
-            mountBtn.textContent = "挂载使用";
-            mountBtn.setAttribute("data-cmd", `devices:mount:${d.path}`);
-            const roBtn = document.createElement("button");
-            roBtn.type = "button";
-            roBtn.className = "btn small";
-            roBtn.textContent = "只读挂载";
-            roBtn.title = "仅读取数据（适合 Windows 休眠/快速启动盘或重要资料备份）";
-            roBtn.setAttribute("data-cmd", `devices:mount-ro:${d.path}`);
+            const mountBtn = UI.createIconButton({
+              icon: "mount",
+              title: `挂载使用 ${d.path}`,
+              className: "btn small primary icon-btn",
+              cmd: `devices:mount:${d.path}`
+            });
+            const roBtn = UI.createIconButton({
+              icon: "mount-ro",
+              title: "只读挂载（仅读取数据，适合 Windows 休眠/快速启动盘或重要资料备份）",
+              className: "btn small icon-btn",
+              cmd: `devices:mount-ro:${d.path}`
+            });
             actions.append(mountBtn, roBtn);
           }
           if (d.uuid && d.fstype && d.fstype !== "未格式化") {
-            const fstabBtn = document.createElement("button");
-            fstabBtn.type = "button";
-            fstabBtn.className = "btn small";
-            fstabBtn.textContent = d.fstab_mount ? "取消开机挂载" : "固定到 /mnt";
-            fstabBtn.title = d.fstab_mount
-              ? "从 /etc/fstab 移除开机自动挂载"
-              : "写入 /etc/fstab，每次开机自动挂载到 /mnt 目录";
-            fstabBtn.addEventListener("click", () => {
-              if (d.fstab_mount && devicesSudoNopass) {
-                sendCommand(buildKvCommand("devices:fstab-remove", { dev: d.path, password: "" }));
-              } else {
-                openFstabModal(d.fstab_mount ? "remove" : "set", d);
+            const fstabBtn = UI.createIconButton({
+              icon: d.fstab_mount ? "unpin" : "pin",
+              title: d.fstab_mount
+                ? `取消开机挂载（从 /etc/fstab 移除 ${d.fstab_mount}）`
+                : "固定到 /mnt 并配置开机自动挂载",
+              className: "btn small icon-btn",
+              onClick: () => {
+                if (d.fstab_mount && devicesSudoNopass) {
+                  sendCommand(buildKvCommand("devices:fstab-remove", { dev: d.path, password: "" }));
+                } else {
+                  openFstabModal(d.fstab_mount ? "remove" : "set", d);
+                }
               }
             });
             actions.appendChild(fstabBtn);
           }
           if (d.removable && d.parent_disk) {
-            const ejectBtn = document.createElement("button");
-            ejectBtn.type = "button";
-            ejectBtn.className = "btn small danger";
-            ejectBtn.textContent = "安全弹出";
-            ejectBtn.setAttribute("data-cmd", `devices:eject:${d.parent_disk}`);
+            const ejectBtn = UI.createIconButton({
+              icon: "eject",
+              title: `安全断电并弹出 ${d.parent_disk}`,
+              className: "btn small danger icon-btn",
+              cmd: `devices:eject:${d.parent_disk}`
+            });
             actions.appendChild(ejectBtn);
           }
           item.append(left, actions);
@@ -582,31 +627,24 @@
           const stTag = document.createElement("span");
           stTag.className = "tag";
           stTag.textContent = ad.enabled ? (ad.kind === "source" ? "输入" : "输出") : "已禁用";
-          const toggleBtn = document.createElement("button");
-          toggleBtn.type = "button";
-          if (ad.enabled) {
-            toggleBtn.className = "btn small danger";
-            toggleBtn.textContent = "禁用";
-            toggleBtn.addEventListener("click", (ev) => {
+          const toggleBtn = UI.createSwitchButton(
+            Boolean(ad.enabled),
+            `${ad.enabled ? "禁用" : "启用"} ${ad.label || ad.node}`,
+            (ev) => {
               ev.stopPropagation();
               toggleBtn.disabled = true;
-              toggleBtn.textContent = "应用中...";
-              sendCommand(buildKvCommand("devices:audio-disable", {
-                node: ad.node,
-                kind: ad.kind,
-                label: ad.label || ad.node
-              }));
-            });
-          } else {
-            toggleBtn.className = "btn small primary";
-            toggleBtn.textContent = "启用";
-            toggleBtn.addEventListener("click", (ev) => {
-              ev.stopPropagation();
-              toggleBtn.disabled = true;
-              toggleBtn.textContent = "应用中...";
-              sendCommand(`devices:audio-enable:${ad.node}`);
-            });
-          }
+              if (ad.enabled) {
+                sendCommand(buildKvCommand("devices:audio-disable", {
+                  node: ad.node,
+                  kind: ad.kind,
+                  label: ad.label || ad.node
+                }));
+              } else {
+                sendCommand(`devices:audio-enable:${ad.node}`);
+              }
+            },
+            ad.enabled ? `已启用 ${ad.label || ad.node}（点击禁用此声卡节点）` : `已禁用 ${ad.label || ad.node}（点击重新启用）`
+          );
           actions.append(stTag, toggleBtn);
           item.append(left, actions);
           audioList.appendChild(item);

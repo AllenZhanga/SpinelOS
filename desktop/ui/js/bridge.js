@@ -14,7 +14,9 @@
     installer: "app-installer",
     welcome: "app-welcome",
     doctor: "app-doctor",
-    monitor: "app-monitor"
+    monitor: "app-monitor",
+    surface: "app-surface",
+    guide: "app-guide"
   };
 
   Object.values(modeRoots).forEach((id) => {
@@ -537,7 +539,7 @@
       { label: "主机大屏", cmd: "launch:steam-gamepadui", kind: "gamepad", appKeys: [] },
       { label: "文件管理", cmd: "launch:files", kind: "files", appKeys: ["org.spinelos.files", "thunar", "org.xfce.thunar"] },
       { label: "终端", cmd: "launch:terminal", kind: "terminal", appKeys: ["org.spinelos.terminal", "org.gnome.ptyxis", "ptyxis", "foot"] },
-      { label: "系统设置", cmd: "settings:open:display", kind: "settings", appKeys: [] }
+      { label: "系统设置", cmd: "settings:open:system", kind: "settings", appKeys: [] }
     ];
     if (state.isLiveEnv) {
       baseShortcuts.push({ label: "安装 Spinel OS", cmd: "installer:open", kind: "installer", appKeys: [] });
@@ -782,7 +784,7 @@
       { title: "Gamescope 主机大屏", cmd: "launch:steam-gamepadui", kind: "gamepad", appKeys: [], match: ["gamescope"] },
       { title: "Spinel Files 文件管理", cmd: "launch:files", kind: "files", appKeys: ["org.spinelos.files", "thunar", "org.xfce.thunar"], match: ["spinel-files", "org.spinelos.files", "thunar"] },
       { title: "终端", cmd: "launch:terminal", kind: "terminal", appKeys: ["org.spinelos.terminal", "org.gnome.ptyxis", "ptyxis", "foot"], match: ["spinel-terminal", "org.spinelos.terminal", "spinel 终端", "ptyxis", "foot"] },
-      { title: "系统设置", cmd: "settings:open:display", kind: "settings", appKeys: [], match: ["spinel os 系统设置", "spinelos 系统设置"] }
+      { title: "系统设置", cmd: "settings:open:system", kind: "settings", appKeys: [], match: ["spinel os 系统设置", "spinelos 系统设置"] }
     ];
     if (state.isLiveEnv) {
       pinned.push({ title: "安装 Spinel OS 到硬盘", cmd: "installer:open", kind: "installer", appKeys: [], match: ["安装 spinel"] });
@@ -1023,18 +1025,77 @@
     el.setAttribute("aria-checked", String(enabled));
   }
 
-  function createSwitchButton(on, ariaLabel, onClick) {
+  function createSwitchButton(on, ariaLabel, onClick, title = "") {
     const sw = document.createElement("button");
     sw.type = "button";
     sw.className = "sp-switch";
     sw.setAttribute("role", "switch");
     if (ariaLabel) sw.setAttribute("aria-label", ariaLabel);
+    if (title) sw.title = title;
     setSwitchState(sw, on);
     const thumb = document.createElement("span");
     thumb.className = "sp-switch-thumb";
     sw.appendChild(thumb);
     if (typeof onClick === "function") sw.addEventListener("click", onClick);
     return sw;
+  }
+
+  function makeActionSvg(name) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.6");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    const icons = {
+      refresh: '<path d="M13 8a5 5 0 1 1-1.5-3.5"/><path d="M13 2.5v3h-3"/>',
+      "folder-open": '<path d="M2 4.5a1.5 1.5 0 0 1 1.5-1.5h3l1.4 1.5h4.6A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/>',
+      mount: '<path d="M8 2.5v7.5"/><path d="M5 7.2L8 10.2l3-3"/><path d="M3 13h10"/>',
+      "mount-ro": '<rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>',
+      unmount: '<path d="M8 10V2.5"/><path d="M5 5.3L8 2.3l3 3"/><path d="M3 13h10"/>',
+      pin: '<path d="M5.5 2.5h5l-.8 4 1.8 2v1H4.5v-1l1.8-2z"/><path d="M8 9.5V14"/>',
+      unpin: '<path d="M5.5 2.5h5l-.8 4 1.8 2v1H4.5v-1l1.8-2z"/><path d="M8 9.5V14"/><path d="M2.5 2.5l11 11"/>',
+      eject: '<path d="M8 3.2L12.5 8.5h-9z"/><path d="M3.5 12h9"/>',
+      scan: '<circle cx="7" cy="7" r="4.2"/><path d="M10.3 10.3L13.5 13.5"/>',
+      play: '<path d="M5 3.5l7.5 4.5L5 12.5z" fill="currentColor" stroke="none"/>',
+      stop: '<rect x="4.2" y="4.2" width="7.6" height="7.6" rx="1.2" fill="currentColor" stroke="none"/>',
+      plus: '<path d="M8 3v10M3 8h10"/>',
+      undo: '<path d="M4.2 6.2H10a3.5 3.5 0 1 1 0 7H6"/><path d="M6.5 3.8L4 6.2l2.5 2.4"/>',
+      trash: '<path d="M3.2 4.5h9.6M6 4.5V3h4v1.5M5 4.5l.6 8.5h4.8l.6-8.5"/>',
+      link: '<path d="M6.5 9.5l3-3"/><path d="M5 7.5L3.6 8.9a2.5 2.5 0 0 0 3.5 3.5L8.5 11"/><path d="M7.5 5L8.9 3.6a2.5 2.5 0 0 1 3.5 3.5L11 8.5"/>',
+      unlink: '<path d="M5 7.5L3.6 8.9a2.5 2.5 0 0 0 3.5 3.5L8.5 11"/><path d="M7.5 5L8.9 3.6a2.5 2.5 0 0 1 3.5 3.5L11 8.5"/><path d="M2.5 2.5l11 11"/>',
+      "camera-area": '<path d="M2.5 5.5V3.5h2M11.5 3.5h2v2M2.5 10.5v2h2M11.5 12.5h2v-2"/><rect x="5" y="5.5" width="6" height="5" rx="1"/>',
+      "camera-full": '<rect x="2.2" y="3" width="11.6" height="8.5" rx="1.5"/><circle cx="8" cy="7.2" r="2"/>',
+      lock: '<rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>',
+      keyboard: '<rect x="1.8" y="3.5" width="12.4" height="9" rx="1.8"/><path d="M4.2 6.5h1.2M7.4 6.5h1.2M10.6 6.5h1.2M4.8 9.8h6.4"/>',
+      check: '<path d="M3.5 8.5l3 3 6-6.5"/>',
+      clean: '<path d="M8 2.2v2.4M4.2 3.8l1.6 1.6M11.8 3.8l-1.6 1.6"/><path d="M3.5 9.2h9l-.9 4.3H4.4z"/><path d="M6.2 9.2v4.3M9.8 9.2v4.3"/>',
+      "stop-circle": '<circle cx="8" cy="8" r="5.5"/><rect x="5.8" y="5.8" width="4.4" height="4.4" rx="0.8" fill="currentColor" stroke="none"/>',
+      kill: '<path d="M9.2 2L4.2 8.6H8L6.8 14l5-6.6H8z" fill="currentColor" stroke="none"/>',
+      clock: '<circle cx="8" cy="8" r="5.5"/><path d="M8 4.8V8l2.2 1.4"/>',
+      globe: '<circle cx="8" cy="8" r="5.5"/><ellipse cx="8" cy="8" rx="2.5" ry="5.5"/><path d="M2.7 8h10.6"/>',
+      sliders: '<path d="M2.5 5h11M2.5 11h11"/><circle cx="6" cy="5" r="1.4" fill="currentColor" stroke="none"/><circle cx="10.5" cy="11" r="1.4" fill="currentColor" stroke="none"/>'
+    };
+    svg.innerHTML = icons[name] || icons.sliders;
+    return svg;
+  }
+
+  function createIconButton({ icon, title = "", className = "btn small icon-btn", cmd = "", disabled = false, id = "", onClick = null } = {}) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = className;
+    if (id) btn.id = id;
+    if (title) {
+      btn.title = title;
+      btn.setAttribute("aria-label", title);
+    }
+    btn.disabled = Boolean(disabled);
+    if (cmd) btn.setAttribute("data-cmd", cmd);
+    btn.appendChild(makeActionSvg(icon));
+    if (typeof onClick === "function") btn.addEventListener("click", onClick);
+    return btn;
   }
 
   function syncSelectValue(selectEl, value) {
@@ -1067,6 +1128,8 @@
     showFeedback,
     setSwitchState,
     createSwitchButton,
+    makeActionSvg,
+    createIconButton,
     syncSelectValue,
     bindModalDismiss,
     forceSoftwareRepaint,

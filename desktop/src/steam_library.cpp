@@ -499,7 +499,7 @@ void launch_steam_gamepadui(AppState *state, const PerfConfig &perf) {
     append_app_log("[Gamescope] 启动主机大屏: gamescope + steam -gamepadui");
     std::fprintf(stderr, "[spinel-shell] Launching Gamescope + Steam GamepadUI\n");
     std::string log_path = (fs::path(spinel_state_dir()) / "apps.log").string();
-    std::thread([gs_args, direct_args, envs, log_path]() {
+    launch_async_task("steam:gamepadui", [gs_args, direct_args, envs, log_path]() {
         pid_t pid = fork();
         if (pid == 0) {
             setsid();
@@ -544,7 +544,7 @@ void launch_steam_gamepadui(AppState *state, const PerfConfig &perf) {
             }
         }
         waitpid(pid, &status, 0);
-    }).detach();
+    });
 }
 
 namespace {
