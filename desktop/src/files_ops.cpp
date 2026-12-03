@@ -3,6 +3,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <ios>
@@ -304,6 +307,266 @@ std::string sanitize_url_scheme(const std::string &raw) {
         if (std::isalnum(c) || c == '+' || c == '-' || c == '.') out += ch;
     }
     return out;
+}
+
+std::vector<std::string> parse_url_schemes_input(const std::string &raw) {
+    std::vector<std::string> schemes;
+    std::string tok;
+    auto flush_tok = [&]() {
+        std::string s = sanitize_url_scheme(tok);
+        tok.clear();
+        if (s.empty() || s.size() > 40) return;
+        if (!std::isalpha(static_cast<unsigned char>(s.front()))) return;
+        if (s == "http" || s == "https" || s == "file" || s == "about") return;
+        if (std::find(schemes.begin(), schemes.end(), s) == schemes.end()) {
+            schemes.push_back(std::move(s));
+        }
+    };
+    for (char ch : raw) {
+        if (ch == ',' || ch == ';' || std::isspace(static_cast<unsigned char>(ch))) {
+            flush_tok();
+        } else {
+            tok.push_back(ch);
+        }
+    }
+    flush_tok();
+    return schemes;
+}
+
+bool read_asar_entry_bytes(const fs::path &asar_path,
+                           const std::vector<std::string> &candidate_keys,
+                           size_t max_bytes,
+                           std::string &matched_key,
+                           std::string &out_bytes) {
+    matched_key.clear();
+    out_bytes.clear();
+    std::ifstream ifs(asar_path, std::ios::binary | std::ios::ate);
+    if (!ifs.is_open()) return false;
+    std::streamsize total_sz = ifs.tellg();
+    if (total_sz < 32) return false;
+    ifs.seekg(0, std::ios::beg);
+
+    uint8_t hdr[16]{};
+    if (!ifs.read(reinterpret_cast<char *>(hdr), 16)) return false;
+    auto u32le = [](const uint8_t *p) -> uint32_t {
+        return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+               (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+    };
+    uint32_t pickle_sz = u32le(hdr + 4);
+    uint32_t jlen = u32le(hdr + 12);
+    if (jlen == 0 || jlen > 4u * 1024u * 1024u || 8ULL + pickle_sz > static_cast<uint64_t>(total_sz)) {
+        return false;
+    }
+
+    std::string jstr(jlen, '\0');
+    if (!ifs.read(&jstr[0], jlen)) return false;
+    uint64_t base_offset = 8ULL + pickle_sz;
+
+    for (const auto &raw_key : candidate_keys) {
+        std::string pat = "\"" + raw_key + "\":{";
+        size_t pos = jstr.find(pat);
+        if (pos == std::string::npos) continue;
+        size_t obj_start = jstr.find('{', pos);
+        size_t obj_end = (obj_start != std::string::npos) ? jstr.find('}', obj_start) : std::string::npos;
+        if (obj_start == std::string::npos || obj_end == std::string::npos) continue;
+        std::string sub = jstr.substr(obj_start, obj_end - obj_start + 1);
+
+        auto find_uint = [&](const char *field, uint64_t &out_val) -> bool {
+            size_t fp = sub.find(field);
+            if (fp == std::string::npos) return false;
+            fp = sub.find(':', fp);
+            if (fp == std::string::npos) return false;
+            ++fp;
+            while (fp < sub.size() && (sub[fp] == ' ' || sub[fp] == '"')) ++fp;
+            if (fp >= sub.size() || !std::isdigit(static_cast<unsigned char>(sub[fp]))) return false;
+            out_val = std::strtoull(sub.c_str() + fp, nullptr, 10);
+            return true;
+        };
+
+        uint64_t sz = 0, off = 0;
+        if (!find_uint("\"size\"", sz) || !find_uint("\"offset\"", off)) continue;
+        if (sz == 0 || sz > max_bytes || base_offset + off + sz > static_cast<uint64_t>(total_sz)) continue;
+
+        out_bytes.assign(static_cast<size_t>(sz), '\0');
+        ifs.seekg(static_cast<std::streamoff>(base_offset + off), std::ios::beg);
+        if (!ifs.read(&out_bytes[0], static_cast<std::streamsize>(sz))) {
+            out_bytes.clear();
+            continue;
+        }
+        matched_key = raw_key;
+        return true;
+    }
+    return false;
+}
+
+namespace {
+
+std::string extract_json_string_field_simple(const std::string &json, const char *key) {
+    std::string pat = std::string("\"") + key + "\"";
+    size_t pos = json.find(pat);
+    if (pos == std::string::npos) return "";
+    pos = json.find(':', pos + pat.size());
+    if (pos == std::string::npos) return "";
+    ++pos;
+    while (pos < json.size() && std::isspace(static_cast<unsigned char>(json[pos]))) ++pos;
+    if (pos >= json.size() || json[pos] != '"') return "";
+    ++pos;
+    size_t end = json.find('"', pos);
+    if (end == std::string::npos) return "";
+    return json.substr(pos, end - pos);
+}
+
+void collect_schemes_from_electron_meta(const std::string &product_json,
+                                        const std::string &package_json,
+                                        std::vector<std::string> &out) {
+    auto add_candidate = [&](const std::string &raw) {
+        for (const auto &s : parse_url_schemes_input(raw)) {
+            if (std::find(out.begin(), out.end(), s) == out.end()) {
+                out.push_back(s);
+            }
+        }
+    };
+    if (!product_json.empty()) {
+        add_candidate(extract_json_string_field_simple(product_json, "urlProtocol"));
+    }
+    if (!package_json.empty()) {
+        size_t sp = package_json.find("\"schemes\"");
+        if (sp != std::string::npos) {
+            size_t lb = package_json.find('[', sp);
+            size_t rb = (lb != std::string::npos) ? package_json.find(']', lb) : std::string::npos;
+            if (lb != std::string::npos && rb != std::string::npos) {
+                std::string arr = package_json.substr(lb + 1, rb - lb - 1);
+                for (char &c : arr) {
+                    if (c == '"' || c == '\'') c = ' ';
+                }
+                add_candidate(arr);
+            }
+        }
+        if (out.empty()) {
+            add_candidate(extract_json_string_field_simple(package_json, "name"));
+        }
+    }
+}
+
+std::string read_small_text_file(const fs::path &p, size_t max_bytes = 65536) {
+    std::ifstream ifs(p, std::ios::binary);
+    if (!ifs.is_open()) return "";
+    std::string out(max_bytes, '\0');
+    ifs.read(&out[0], static_cast<std::streamsize>(max_bytes));
+    out.resize(static_cast<size_t>(ifs.gcount()));
+    return out;
+}
+
+}  // namespace
+
+std::vector<std::string> detect_app_url_schemes(const fs::path &exe_path) {
+    std::vector<std::string> schemes;
+    auto add_scheme = [&](const std::string &raw) {
+        for (const auto &s : parse_url_schemes_input(raw)) {
+            if (std::find(schemes.begin(), schemes.end(), s) == schemes.end()) {
+                schemes.push_back(s);
+            }
+        }
+    };
+
+    std::error_code ec;
+    fs::path dir = exe_path.parent_path();
+    const std::vector<fs::path> desktop_dirs = {
+        dir,
+        dir / "share/applications",
+        dir.parent_path() / "share/applications"
+    };
+    for (const auto &d : desktop_dirs) {
+        if (!fs::is_directory(d, ec)) continue;
+        for (const auto &ent : fs::directory_iterator(d, ec)) {
+            if (!ent.is_regular_file(ec)) continue;
+            if (to_lower_copy(ent.path().extension().string()) != ".desktop") continue;
+            std::string txt = read_small_text_file(ent.path(), 32768);
+            for (const auto &line : split_lines(txt)) {
+                if (line.rfind("MimeType=", 0) != 0) continue;
+                std::string vals = line.substr(9);
+                size_t p = 0;
+                while (true) {
+                    size_t hit = vals.find("x-scheme-handler/", p);
+                    if (hit == std::string::npos) break;
+                    hit += 17;
+                    size_t semi = vals.find(';', hit);
+                    std::string s = (semi == std::string::npos) ? vals.substr(hit) : vals.substr(hit, semi - hit);
+                    add_scheme(s);
+                    p = (semi == std::string::npos) ? vals.size() : semi + 1;
+                }
+            }
+        }
+    }
+
+    if (schemes.empty()) {
+        std::string prod_txt = read_small_text_file(dir / "resources/app/product.json");
+        std::string pkg_txt = read_small_text_file(dir / "resources/app/package.json");
+        if (prod_txt.empty()) prod_txt = read_small_text_file(dir.parent_path() / "resources/app/product.json");
+        if (pkg_txt.empty()) pkg_txt = read_small_text_file(dir.parent_path() / "resources/app/package.json");
+        collect_schemes_from_electron_meta(prod_txt, pkg_txt, schemes);
+    }
+
+    if (schemes.empty()) {
+        for (const fs::path &asar : {dir / "resources/app.asar", dir.parent_path() / "resources/app.asar"}) {
+            if (!fs::is_regular_file(asar, ec)) continue;
+            std::string matched, prod_txt, pkg_txt;
+            read_asar_entry_bytes(asar, {"product.json"}, 65536, matched, prod_txt);
+            read_asar_entry_bytes(asar, {"package.json"}, 65536, matched, pkg_txt);
+            collect_schemes_from_electron_meta(prod_txt, pkg_txt, schemes);
+            if (!schemes.empty()) break;
+        }
+    }
+    return schemes;
+}
+
+std::string format_desktop_exec_path(const fs::path &exe_path) {
+    std::string exe_str = exe_path.string();
+    bool needs_quote = exe_str.empty();
+    for (unsigned char ch : exe_str) {
+        if (std::isspace(ch) || ch == '"' || ch == '\'' || ch == '\\' ||
+            ch == '$' || ch == '`' || ch == '&' || ch == ';' ||
+            ch == '<' || ch == '>' || ch == '~' || ch == '|' ||
+            ch == '*' || ch == '?' || ch == '(' || ch == ')' || ch == '#') {
+            needs_quote = true;
+            break;
+        }
+    }
+    if (!needs_quote) return exe_str;
+
+    std::string quoted = "\"";
+    for (char ch : exe_str) {
+        if (ch == '"' || ch == '\\' || ch == '$' || ch == '`') quoted += '\\';
+        quoted += ch;
+    }
+    quoted += '"';
+    return quoted;
+}
+
+std::string build_user_desktop_entry_content(const fs::path &exe_path,
+                                             const std::string &app_name,
+                                             const std::string &icon,
+                                             const std::string &schemes_raw,
+                                             bool in_terminal) {
+    std::ostringstream oss;
+    oss << "[Desktop Entry]\n"
+        << "Name=" << app_name << "\n"
+        << "Exec=" << format_desktop_exec_path(exe_path) << " %U\n"
+        << "Path=" << exe_path.parent_path().string() << "\n"
+        << "Icon=" << (icon.empty() ? "application-x-executable" : icon) << "\n"
+        << "Terminal=" << (in_terminal ? "true" : "false") << "\n"
+        << "Type=Application\n"
+        << "Categories=Utility;Application;\n"
+        << "StartupWMClass=" << app_name << "\n";
+    auto schemes = parse_url_schemes_input(schemes_raw);
+    if (!schemes.empty()) {
+        oss << "MimeType=";
+        for (const auto &s : schemes) {
+            oss << "x-scheme-handler/" << s << ";";
+        }
+        oss << "\n";
+    }
+    return oss.str();
 }
 
 namespace {

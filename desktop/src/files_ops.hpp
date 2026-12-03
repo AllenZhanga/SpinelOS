@@ -46,6 +46,19 @@ bool move_or_copy_paths_to_dir(const std::vector<std::filesystem::path> &sources
 std::string sanitize_app_slug(const std::string &raw);
 std::string guess_friendly_app_name(const std::filesystem::path &target);
 std::string sanitize_url_scheme(const std::string &raw);
+std::vector<std::string> parse_url_schemes_input(const std::string &raw);
+bool read_asar_entry_bytes(const std::filesystem::path &asar_path,
+                           const std::vector<std::string> &candidate_keys,
+                           size_t max_bytes,
+                           std::string &matched_key,
+                           std::string &out_bytes);
+std::vector<std::string> detect_app_url_schemes(const std::filesystem::path &exe_path);
+std::string format_desktop_exec_path(const std::filesystem::path &exe_path);
+std::string build_user_desktop_entry_content(const std::filesystem::path &exe_path,
+                                             const std::string &app_name,
+                                             const std::string &icon,
+                                             const std::string &schemes_raw,
+                                             bool in_terminal);
 
 struct DiskVolumeInfo {
     std::string name;
