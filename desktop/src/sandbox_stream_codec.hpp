@@ -62,6 +62,19 @@ bool encode_tile_frame(TileEncoderState &st,
                        int target_max_w,
                        std::vector<uint8_t> &out_packet);
 
+// Encodes BGRA32 frame while honoring an upper packet byte budget by stepping down resolution cleanly.
+// Updates in_out_effective_max_w across ticks to avoid keyframe thrashing on unchanged/delta frames.
+bool encode_tile_frame_with_budget(TileEncoderState &st,
+                                   const uint8_t *src_bgra,
+                                   int src_w,
+                                   int src_h,
+                                   int src_stride,
+                                   bool force_keyframe,
+                                   int requested_max_w,
+                                   size_t max_packet_bytes,
+                                   int &in_out_effective_max_w,
+                                   std::vector<uint8_t> &out_packet);
+
 // Decodes MSG_FRAME_TILE packet into TileDecoderState::bgra.
 bool decode_tile_frame(TileDecoderState &st, const uint8_t *packet, size_t len);
 

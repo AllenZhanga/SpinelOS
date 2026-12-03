@@ -128,6 +128,8 @@ public:
     bool recv_msg(uint8_t &out_type, std::vector<uint8_t> &out_data, int timeout_ms = 500);
     void close();
     bool is_open() const;
+    bool is_udp() const;
+    size_t max_frame_bytes() const;
     std::string transport_label() const;  // "局域网直连" | "IPv6直连" | "UDP穿透" | "云中继"
 
 private:

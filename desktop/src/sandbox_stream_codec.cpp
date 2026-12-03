@@ -143,6 +143,43 @@ bool encode_tile_frame(TileEncoderState &st,
     return true;
 }
 
+bool encode_tile_frame_with_budget(TileEncoderState &st,
+                                   const uint8_t *src_bgra,
+                                   int src_w,
+                                   int src_h,
+                                   int src_stride,
+                                   bool force_keyframe,
+                                   int requested_max_w,
+                                   size_t max_packet_bytes,
+                                   int &in_out_effective_max_w,
+                                   std::vector<uint8_t> &out_packet) {
+    if (!src_bgra || src_w <= 0 || src_h <= 0 || src_stride < src_w * 4) return false;
+
+    int w_target = (requested_max_w > 0) ? std::min(src_w, requested_max_w) : src_w;
+    if (in_out_effective_max_w > 0 && in_out_effective_max_w < w_target) {
+        w_target = in_out_effective_max_w;
+    }
+
+    if (!encode_tile_frame(st, src_bgra, src_w, src_h, src_stride, force_keyframe, w_target, out_packet)) {
+        return false;
+    }
+    if (max_packet_bytes == 0 || out_packet.size() <= max_packet_bytes) {
+        return true;
+    }
+
+    static constexpr int kStepDownWidths[] = {2560, 1920, 1600, 1280, 960, 640};
+    for (int cw : kStepDownWidths) {
+        if (cw >= st.width) continue;
+        if (encode_tile_frame(st, src_bgra, src_w, src_h, src_stride, true, cw, out_packet)) {
+            in_out_effective_max_w = cw;
+            if (out_packet.size() <= max_packet_bytes) {
+                return true;
+            }
+        }
+    }
+    return !out_packet.empty();
+}
+
 bool decode_tile_frame(TileDecoderState &st, const uint8_t *packet, size_t len) {
     if (!packet || len < 13) return false;
     size_t off = 0;

@@ -59,6 +59,10 @@ void test_parallel_sandbox() {
     EXPECT(has_arg(argv_dbus, "NOTIFY_SOCKET"));
     EXPECT(has_arg(argv_dbus, "GTK_USE_PORTAL"));
     EXPECT(has_arg(argv_dbus, "SPINEL_SANDBOX_SHELL"));
+    auto argv_shell_detached = build_sandbox_bwrap_argv(loaded, rt_dir, fake_home, home_dir(), 1000,
+                                                        {"spinel-shell", "--sandbox"}, "", false);
+    EXPECT(has_arg(argv_shared, "--die-with-parent"));
+    EXPECT(!has_arg(argv_shell_detached, "--die-with-parent"));
     EXPECT(!is_sandbox_dbus_service_allowed("org.freedesktop.portal.Desktop.service"));
     EXPECT(!is_sandbox_dbus_service_allowed("org.freedesktop.portal.Documents.service"));
     EXPECT(!is_sandbox_dbus_service_allowed("org.freedesktop.systemd1.service"));
@@ -188,6 +192,44 @@ void test_relay_crypto_and_stream() {
     EXPECT(sandbox_stream::encode_tile_frame(enc, fb.data(), w, h, w * 4, false, 0, pkt));
     EXPECT(sandbox_stream::decode_tile_frame(dec_st, pkt.data(), pkt.size()));
     EXPECT(dec_st.bgra == fb);
+
+    // 3a-budget. High-entropy 2560x1440 frame exceeds 2 MiB budget and steps down cleanly without keyframe thrashing
+    {
+        const int bw = 2560, bh = 1440;
+        std::vector<uint8_t> noisy(static_cast<size_t>(bw) * bh * 4);
+        uint32_t rng = 0x12345678u;
+        for (size_t i = 0; i < noisy.size(); i += 4) {
+            rng = rng * 1664525u + 1013904223u;
+            noisy[i] = static_cast<uint8_t>(rng >> 24);
+            noisy[i + 1] = static_cast<uint8_t>(rng >> 16);
+            noisy[i + 2] = static_cast<uint8_t>(rng >> 8);
+            noisy[i + 3] = 0xFF;
+        }
+        sandbox_stream::TileEncoderState benc;
+        sandbox_stream::TileDecoderState bdec;
+        std::vector<uint8_t> bpkt;
+        int cap_w = 0;
+        constexpr size_t kBudget = 2u * 1024u * 1024u;
+        EXPECT(sandbox_stream::encode_tile_frame_with_budget(
+            benc, noisy.data(), bw, bh, bw * 4, true, 2560, kBudget, cap_w, bpkt));
+        EXPECT(cap_w > 0 && cap_w < 2560);
+        EXPECT(bpkt.size() <= kBudget);
+        EXPECT(sandbox_stream::decode_tile_frame(bdec, bpkt.data(), bpkt.size()));
+        EXPECT(bdec.width == cap_w && bdec.height < bh);
+
+        // Next unchanged frame must produce no packet (remains at cap_w, no resolution thrashing)
+        EXPECT(!sandbox_stream::encode_tile_frame_with_budget(
+            benc, noisy.data(), bw, bh, bw * 4, false, 2560, kBudget, cap_w, bpkt));
+
+        // Small edit must stay at cap_w and emit a tiny delta frame
+        noisy[0] ^= 0x55;
+        noisy[1] ^= 0xAA;
+        EXPECT(sandbox_stream::encode_tile_frame_with_budget(
+            benc, noisy.data(), bw, bh, bw * 4, false, 2560, kBudget, cap_w, bpkt));
+        EXPECT(bpkt.size() < 64u * 1024u);
+        EXPECT(sandbox_stream::decode_tile_frame(bdec, bpkt.data(), bpkt.size()));
+        EXPECT(bdec.width == cap_w);
+    }
 
     // 3b. Wayland screencopy SHM conversion (24-bit BGR888 / RGB888, 30-bit XRGB2101010 & bounds checks)
     {

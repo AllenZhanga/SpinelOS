@@ -1006,7 +1006,7 @@ void ensure_sandbox_shell_running(const SandboxConfig &cfg,
 
     std::vector<std::string> bwrap_args = build_sandbox_bwrap_argv(
         cfg, rt_dir, fake_home, home_dir(), static_cast<unsigned int>(::getuid()),
-        {shell_bin, "--sandbox"}, "");
+        {shell_bin, "--sandbox"}, "", false);
 
     if (has_executable("systemd-run")) {
         bool host_prio = (cfg.perf_mode != "balanced");
@@ -1025,6 +1025,8 @@ void ensure_sandbox_shell_running(const SandboxConfig &cfg,
     pid_t pid = ::fork();
     if (pid == 0) {
         ::setsid();
+        ::setenv("GSK_RENDERER", "cairo", 1);
+        ::unsetenv("GBM_BACKEND");
         int log_fd = ::open(log_path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0600);
         if (log_fd >= 0) {
             ::dup2(log_fd, STDOUT_FILENO);
@@ -1122,6 +1124,7 @@ bool stop_sandbox_session(std::string &error_out) {
 
     int spid = read_pid_file(sandbox_shell_pid_file());
     if (is_pid_alive(spid)) {
+        ::kill(-spid, SIGTERM);
         ::kill(spid, SIGTERM);
     }
 

@@ -534,7 +534,7 @@ std::string stun_probe_with_socket(int udp_sock, const std::string &server_addr,
 
 int create_dualstack_udp_socket(uint16_t &out_port) {
     auto tune_bufs = [](int fd) {
-        int buf_sz = 4 * 1024 * 1024;
+        int buf_sz = 8 * 1024 * 1024;
         ::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buf_sz, sizeof(buf_sz));
         ::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buf_sz, sizeof(buf_sz));
     };
@@ -1258,6 +1258,7 @@ namespace {
 constexpr uint8_t PKT_PUNCH_PING = 0xFE;
 constexpr uint8_t PKT_PUNCH_PONG = 0xFD;
 constexpr size_t UDP_MTU_CHUNK = 1200;
+constexpr uint16_t MAX_UDP_FRAGS = 8192;
 
 struct FragAccum {
     uint16_t total = 0;
@@ -1331,7 +1332,9 @@ struct E2eeTunnel::Impl {
 
     bool send_udp_blob(const std::vector<uint8_t> &ct, uint64_t seq) {
         if (udp_fd < 0 || peer_len == 0) return false;
-        uint16_t cnt = static_cast<uint16_t>(std::max<size_t>(1, (ct.size() + UDP_MTU_CHUNK - 1) / UDP_MTU_CHUNK));
+        size_t raw_cnt = std::max<size_t>(1, (ct.size() + UDP_MTU_CHUNK - 1) / UDP_MTU_CHUNK);
+        if (raw_cnt > MAX_UDP_FRAGS) return false;
+        uint16_t cnt = static_cast<uint16_t>(raw_cnt);
         uint8_t dir = is_host ? 1 : 0;
         for (uint16_t i = 0; i < cnt; ++i) {
             size_t off = static_cast<size_t>(i) * UDP_MTU_CHUNK;
@@ -1433,6 +1436,12 @@ E2eeTunnel::~E2eeTunnel() { close(); }
 
 bool E2eeTunnel::is_open() const { return impl_ && !impl_->closed.load(); }
 
+bool E2eeTunnel::is_udp() const { return impl_ && impl_->use_udp; }
+
+size_t E2eeTunnel::max_frame_bytes() const {
+    return (impl_ && impl_->use_udp) ? (2u * 1024u * 1024u) : (7u * 1024u * 1024u);
+}
+
 std::string E2eeTunnel::transport_label() const { return impl_ ? impl_->mode_label : "未连接"; }
 
 void E2eeTunnel::close() {
@@ -1498,7 +1507,7 @@ bool E2eeTunnel::recv_msg(uint8_t &out_type, std::vector<uint8_t> &out_data, int
             uint8_t dir = buf[16];
             uint16_t fidx = be_to_u16(buf + 17);
             uint16_t fcnt = be_to_u16(buf + 19);
-            if (dir != expect_dir || fcnt == 0 || fidx >= fcnt || fcnt > 4096) continue;
+            if (dir != expect_dir || fcnt == 0 || fidx >= fcnt || fcnt > MAX_UDP_FRAGS) continue;
             if (seq == 0 || seq == 0x80000000ULL) continue;  // late punch packet
 
             std::vector<uint8_t> ct_full;

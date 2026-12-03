@@ -734,6 +734,7 @@ void connect_remote_tunnel(SandboxPipState *pip, const std::string &device_id, b
         uint8_t target_byte = host_mode ? 1 : 0;
         shared_tun->send_msg(sandbox_stream::MSG_SESSION_CONFIG, &target_byte, 1);
         send_remote_mode(shared_tun, init_takeover, 0);
+        shared_tun->send_msg(sandbox_stream::MSG_KEYFRAME_REQ, nullptr, 0);
 
         g_idle_add(+[](gpointer d) -> gboolean {
             auto *p = static_cast<SandboxPipState *>(d);
@@ -748,8 +749,18 @@ void connect_remote_tunnel(SandboxPipState *pip, const std::string &device_id, b
         uint8_t mtype = 0;
         std::vector<uint8_t> data;
         bool got_session_error = false;
+        bool got_any_frame = false;
+        auto last_kf_req = std::chrono::steady_clock::now();
         while (!pip->remote_stop.load() && shared_tun->is_open()) {
-            if (!shared_tun->recv_msg(mtype, data, 400)) continue;
+            if (!shared_tun->recv_msg(mtype, data, 400)) {
+                auto now = std::chrono::steady_clock::now();
+                if (!got_any_frame &&
+                    std::chrono::duration_cast<std::chrono::milliseconds>(now - last_kf_req).count() >= 1200) {
+                    last_kf_req = now;
+                    shared_tun->send_msg(sandbox_stream::MSG_KEYFRAME_REQ, nullptr, 0);
+                }
+                continue;
+            }
             if (mtype == sandbox_stream::MSG_SESSION_ERROR) {
                 got_session_error = true;
                 std::string emsg(data.begin(), data.end());
@@ -791,6 +802,7 @@ void connect_remote_tunnel(SandboxPipState *pip, const std::string &device_id, b
             }
             if (mtype == sandbox_stream::MSG_FRAME_TILE) {
                 if (sandbox_stream::decode_tile_frame(dec, data.data(), data.size())) {
+                    got_any_frame = true;
                     {
                         std::lock_guard<std::mutex> lk(pip->remote_mu);
                         pip->remote_w = dec.width;
@@ -815,6 +827,12 @@ void connect_remote_tunnel(SandboxPipState *pip, const std::string &device_id, b
                             }
                             return G_SOURCE_REMOVE;
                         }, pip);
+                    }
+                } else {
+                    auto now = std::chrono::steady_clock::now();
+                    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_kf_req).count() >= 800) {
+                        last_kf_req = now;
+                        shared_tun->send_msg(sandbox_stream::MSG_KEYFRAME_REQ, nullptr, 0);
                     }
                 }
             }

@@ -463,18 +463,20 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
 
     bool target_host = false;
     bool initial_takeover = false;
-    for (int i = 0; i < 6 && !g_stop_hostd.load() && tun->is_open(); ++i) {
+    for (int i = 0; i < 20 && !g_stop_hostd.load() && tun->is_open(); ++i) {
         uint8_t mtype = 0;
         std::vector<uint8_t> data;
         if (!tun->recv_msg(mtype, data, 100)) continue;
         if (mtype == sandbox_stream::MSG_SESSION_CONFIG && !data.empty()) {
             target_host = (data[0] != 0);
+            initial_takeover = target_host;
             break;
         }
         if (mtype == sandbox_stream::MSG_SET_MODE && !data.empty()) {
             initial_takeover = (data[0] != 0);
             break;
         }
+        if (mtype == sandbox_stream::MSG_KEYFRAME_REQ) continue;
         if (mtype == sandbox_stream::MSG_BYE) return;
     }
 
@@ -537,6 +539,7 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
     std::atomic<bool> sess_done{false};
     std::atomic<bool> takeover_mode{initial_takeover};
     std::atomic<int> custom_max_w{0};
+    std::atomic<int> effective_cap_w{0};
     std::atomic<bool> keyframe_req{true};
     std::atomic<bool> display_changed{false};
     std::mutex wl_mu;
@@ -632,6 +635,7 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
                             uint16_t req_w = be16(data.data() + 1);
                             custom_max_w.store(req_w == 0 ? 0 : std::clamp<int>(req_w, 640, 3840));
                         }
+                        effective_cap_w.store(0);
                         keyframe_req.store(true);
                     }
                     break;
@@ -646,6 +650,7 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
                                 hw.rebind_virtual_pointer();
                                 wl_display_flush(hw.dpy);
                                 dj = hw.displays_json();
+                                effective_cap_w.store(0);
                                 display_changed.store(true);
                                 keyframe_req.store(true);
                             }
@@ -785,18 +790,25 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
         }
 
         if (hw.frame_ok && !hw.bgra.empty()) {
-            if (display_changed.exchange(false)) enc.reset();
+            if (display_changed.exchange(false)) {
+                enc.reset();
+                effective_cap_w.store(0);
+            }
             bool kf = keyframe_req.exchange(false);
             int auto_w = target_host ? 2560 : 1920;
             int cw = custom_max_w.load();
             int max_w = takeover_mode.load() ? (cw > 0 ? cw : auto_w) : 640;
-            if (sandbox_stream::encode_tile_frame(enc, hw.bgra.data(), static_cast<int>(hw.w),
-                                                  static_cast<int>(hw.h), static_cast<int>(hw.w * 4),
-                                                  kf, max_w, pkt)) {
+            int cap_w = effective_cap_w.load();
+            bool encoded = sandbox_stream::encode_tile_frame_with_budget(
+                enc, hw.bgra.data(), static_cast<int>(hw.w), static_cast<int>(hw.h),
+                static_cast<int>(hw.w * 4), kf, max_w, tun->max_frame_bytes(), cap_w, pkt);
+            effective_cap_w.store(cap_w);
+            if (encoded) {
                 if (!logged_first_frame) {
                     logged_first_frame = true;
                     append_app_log("[RelayHostd] first frame " + std::to_string(hw.w) + "x" +
-                                   std::to_string(hw.h) + " fmt=" + std::to_string(hw.fmt) +
+                                   std::to_string(hw.h) + " encoded=" + std::to_string(enc.width) + "x" +
+                                   std::to_string(enc.height) + " fmt=" + std::to_string(hw.fmt) +
                                    " pkt=" + std::to_string(pkt.size()) + "B");
                 }
                 if (!tun->send_msg(sandbox_stream::MSG_FRAME_TILE, pkt.data(), pkt.size())) {

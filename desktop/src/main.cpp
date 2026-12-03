@@ -1408,7 +1408,7 @@ int main(int argc, char **argv) {
     const bool had_gsk = (prev_gsk && *prev_gsk);
     setenv("GSK_RENDERER", "cairo", 0);
     gtk_init();
-    if (!had_gsk && !is_pixman && !collect_telemetry().low_fx) {
+    if (!sandbox_mode && !had_gsk && !is_pixman && !collect_telemetry().low_fx) {
         unsetenv("GSK_RENDERER");
     }
 #else
