@@ -574,6 +574,28 @@ void test_temp_memory_cleanup() {
 }
 
 
+void test_login_and_ssh_validators() {
+    EXPECT(is_valid_login_username("alice"));
+    EXPECT(is_valid_login_username("gamer_01"));
+    EXPECT(is_valid_login_username("dev-user"));
+    EXPECT(!is_valid_login_username(""));
+    EXPECT(!is_valid_login_username("root"));
+    EXPECT(!is_valid_login_username("Alice"));
+    EXPECT(!is_valid_login_username("../etc"));
+    EXPECT(!is_valid_login_username("a;id"));
+
+    std::string mode;
+    EXPECT(parse_login_mode_value("autologin", mode) && mode == "autologin");
+    EXPECT(parse_login_mode_value(" password ", mode) && mode == "password");
+    EXPECT(!parse_login_mode_value("tty", mode));
+    EXPECT(!parse_login_mode_value("", mode));
+
+    AppState dummy;
+    IpcHostActions mock_actions;
+    EXPECT(dispatch_ipc_command(&dummy, "settings:login-mode-set\nmode=invalid", mock_actions));
+    EXPECT(dispatch_ipc_command(&dummy, "settings:ssh-set\nenable=true", mock_actions));
+}
+
 }  // namespace
 
 void run_sys_tests() {
@@ -582,6 +604,7 @@ void run_sys_tests() {
     test_ipc_router();
     test_dock_quit_and_store_helpers();
     test_temp_memory_cleanup();
+    test_login_and_ssh_validators();
 }
 
 void run_native_ime_controls() {

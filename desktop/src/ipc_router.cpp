@@ -772,6 +772,12 @@ bool dispatch_ipc_command(AppState *state,
             push_ai_os_state(s);
             if (a.ai_engine_action) a.ai_engine_action(s, "get", "");
         }},
+        {"settings:login-mode-set", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            set_login_mode(s, r.legacy_raw);
+        }},
+        {"settings:ssh-set", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            set_ssh_service(s, r.legacy_raw);
+        }},
         {"ai:state-get", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
             push_ai_os_state(s);
             if (a.ai_engine_action) a.ai_engine_action(s, "get", "");

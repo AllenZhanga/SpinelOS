@@ -111,10 +111,22 @@ with tempfile.TemporaryDirectory(prefix='spinel-login-policy-') as directory:
     assert (root / 'daemon-args').read_text().splitlines() == ['--start', '--components=pkcs11,secrets']
     assert not (root / 'must-not-execute').exists()
 
+    # Switching back to --autologin writes getty drop-in and autostart script, and rejects unsafe usernames.
+    apply('--autologin', 'root', ok=False)
+    apply('--autologin', '../evil', ok=False)
+    apply('--autologin', 'alice', '--password-login', ok=False)
+    apply('--autologin', 'alice')
+    assert auto.is_file() and '--autologin alice' in auto.read_text()
+    assert not (getty / 'session-class.conf').exists()
+    autostart_sh = root / 'etc/profile.d/spinel-autostart.sh'
+    assert autostart_sh.is_file() and 'start-spinel-desktop' in autostart_sh.read_text() and 'alice' in autostart_sh.read_text()
+
 html = (a.repo / 'desktop/ui/index.html').read_text()
 assert 'id="inst-autologin" checked' not in html
+assert 'id="sw-perms-autologin"' in html
+assert 'id="sw-perms-sshd"' in html
 assert '图形登录' in html
 assert 'greetd' in html
 assert 'AUTOLOGIN="false"' in (a.repo / 'archiso/airootfs/usr/local/bin/spinel-install').read_text()
 assert 'std::string autologin = "false";' in (a.repo / 'desktop/src/installer.cpp').read_text()
-print('PASS PAM preservation/idempotence, backups, login-mode selection, invalid policies and credential preservation')
+print('PASS PAM preservation/idempotence, backups, login-mode selection, autologin toggle, invalid policies and credential preservation')

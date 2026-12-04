@@ -151,6 +151,10 @@ void reset_flatpak_app_perms(AppState *state, const std::string &app_id);
 void reset_portal_perm(AppState *state, const std::string &payload);
 void restart_polkit_agent(AppState *state);
 void reload_desktop_portals(AppState *state);
+bool is_valid_login_username(const std::string &user);
+bool parse_login_mode_value(const std::string &raw, std::string &out_mode);
+void set_login_mode(AppState *state, const std::string &payload);
+void set_ssh_service(AppState *state, const std::string &payload);
 
 struct ShortcutConfig {
     std::string screenshot_area = "C-S-4";

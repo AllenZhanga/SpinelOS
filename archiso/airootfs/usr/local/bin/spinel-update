@@ -540,6 +540,81 @@ run_rollback() {
   echo "==> 回滚完成！建议重启系统使已运行服务与内核完全回到快照状态。"
 }
 
+ensure_fast_pacman_mirror() {
+  local ml="/etc/pacman.d/mirrorlist"
+  command -v curl >/dev/null 2>&1 || return 0
+  local first_srv=""
+  if [[ -f "${ml}" ]]; then
+    first_srv="$(awk '/^[[:space:]]*Server[[:space:]]*=/{sub(/^[^=]*=[[:space:]]*/, ""); print; exit}' "${ml}" 2>/dev/null || true)"
+  fi
+  probe_mirror_url() {
+    local tpl="$1"
+    local url="${tpl//\$repo/core}"
+    url="${url//\$arch/x86_64}/core.db"
+    curl -4 -fsSI --connect-timeout 4 --max-time 6 "${url}" >/dev/null 2>&1
+  }
+  if [[ -n "${first_srv}" ]] && probe_mirror_url "${first_srv}"; then
+    return 0
+  fi
+  echo "==> 当前首选 Arch 镜像响应缓慢或不可达，正在自动优选可用国内镜像..."
+  local -a defaults=(
+    'https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch'
+    'https://mirrors.ustc.edu.cn/archlinux/$repo/os/$arch'
+    'https://mirrors.aliyun.com/archlinux/$repo/os/$arch'
+  )
+  local -a healthy=()
+  local m
+  for m in "${defaults[@]}"; do
+    if probe_mirror_url "${m}"; then
+      healthy+=("${m}")
+    fi
+  done
+  if [[ ${#healthy[@]} -eq 0 ]]; then
+    echo "[WARN] 未探测到直连可达的默认国内镜像，保留现有 ${ml} 继续尝试..."
+    return 0
+  fi
+  mkdir -p /etc/pacman.d
+  if [[ -f "${ml}" && ! -f "${ml}.spinel-bak" ]]; then
+    cp -p "${ml}" "${ml}.spinel-bak" 2>/dev/null || true
+  fi
+  local tmp_ml
+  tmp_ml="$(mktemp /etc/pacman.d/.mirrorlist.XXXXXX)"
+  {
+    echo "## SpinelOS Auto-Verified Fast Mirrors"
+    for m in "${healthy[@]}"; do
+      echo "Server = ${m}"
+    done
+    if [[ -f "${ml}" ]]; then
+      awk '
+        /^[[:space:]]*Server[[:space:]]*=/ {
+          line=$0
+          sub(/^[[:space:]]*Server[[:space:]]*=[[:space:]]*/, "", line)
+          if (line == "https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch") next
+          if (line == "https://mirrors.ustc.edu.cn/archlinux/$repo/os/$arch") next
+          if (line == "https://mirrors.aliyun.com/archlinux/$repo/os/$arch") next
+          print $0
+        }
+      ' "${ml}"
+    fi
+  } > "${tmp_ml}"
+  chmod 644 "${tmp_ml}"
+  mv -fT "${tmp_ml}" "${ml}"
+  echo "==> 已自动切换首选镜像至: ${healthy[0]}"
+}
+
+run_pacman_with_timeout() {
+  local secs="${SPINEL_PACMAN_TIMEOUT:-180}"
+  if [[ -f /var/lib/pacman/db.lck ]] && ! pgrep -x pacman >/dev/null 2>&1; then
+    echo "[WARN] 检测到残留的 /var/lib/pacman/db.lck（无活跃 pacman 进程），已自动清理。"
+    rm -f /var/lib/pacman/db.lck
+  fi
+  if command -v timeout >/dev/null 2>&1; then
+    timeout --kill-after=15 "${secs}" pacman "$@"
+  else
+    pacman "$@"
+  fi
+}
+
 apply_stage_and_restart() {
   local stage_dir="$1"
   local ver="$2"
@@ -582,12 +657,20 @@ apply_stage_and_restart() {
 
   if [[ "${MODE}" != "ui" ]]; then
     emit_ota_prog 80 "正在安装系统组件、输入法与桌面界面..."
+    local -a missing_app_pkgs=()
     for dependency in "${SPINEL_APP_RUNTIME_PKGS[@]}"; do
       if ! pacman -Qq "$dependency" >/dev/null 2>&1; then
-        pacman -S --noconfirm --needed "$dependency"
+        missing_app_pkgs+=("$dependency")
       fi
     done
+    if [[ ${#missing_app_pkgs[@]} -gt 0 ]]; then
+      ensure_fast_pacman_mirror
+      run_pacman_with_timeout -Sy --noconfirm --needed "${missing_app_pkgs[@]}"
+    fi
     if [[ -x ${stage_dir}/usr/local/bin/spinel-ime-install ]]; then
+      if [[ ! -f /etc/systemd/system/getty@tty1.service.d/autologin.conf ]] && ! pacman -Qq greetd >/dev/null 2>&1; then
+        ensure_fast_pacman_mirror
+      fi
       bash "${stage_dir}/usr/local/bin/spinel-ime-install" --source "${stage_dir}"
     fi
     for bin in "${SPINEL_NATIVE_BINS[@]}" "${SPINEL_HELPER_BINS[@]}"; do
@@ -655,8 +738,9 @@ apply_stage_and_restart() {
     done
     if [[ ${#missing_pkgs[@]} -gt 0 ]]; then
       echo "==> Installing missing system packages: ${missing_pkgs[*]}"
-      if ! pacman -Sy --noconfirm --needed "${missing_pkgs[@]}"; then
-        echo "[WARN] 部分系统软件包安装未完成（当前 Arch 镜像可能不同步，可先在「设置 → 系统更新」点击「测速优选国内镜像」），继续更新 Spinel OS 组件..."
+      ensure_fast_pacman_mirror
+      if ! run_pacman_with_timeout -Sy --noconfirm --needed "${missing_pkgs[@]}"; then
+        echo "[WARN] 部分系统软件包安装未完成或同步超时（可先在「设置 → 系统更新」点击「测速优选国内镜像」），继续更新 Spinel OS 组件..."
       fi
     else
       echo "==> Required Spinel OS system packages are already installed."
