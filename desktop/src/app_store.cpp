@@ -869,7 +869,7 @@ void start_store_action(AppState *state, const std::string &action, const std::s
                 if (start_flag && svc_unit == "docker") {
                     std::string uname = current_username_safe();
                     if (!uname.empty()) {
-                        cmd.insert(cmd.end(), {"sh", "-c", "usermod -aG docker '" + uname + "' >/dev/null 2>&1 || true; systemctl enable --now docker.service"});
+                        cmd.insert(cmd.end(), {"sh", "-c", "usermod -aG docker \"$1\" >/dev/null 2>&1 || true; systemctl enable --now docker.service", "_", uname});
                     } else {
                         cmd.insert(cmd.end(), {"systemctl", "enable", "--now", unit_full});
                     }

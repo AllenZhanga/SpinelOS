@@ -2,12 +2,11 @@
 #include "ai/agent_perms.hpp"
 #include "ai/agent_tracker.hpp"
 #include "ai/json_util.hpp"
+#include "ai/llm_http.hpp"
 #include "ai/task_inbox.hpp"
 #include "common.hpp"
 #include "desktop_widgets_model.hpp"
 
-#include <curl/curl.h>
-#include <fstream>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -99,131 +98,15 @@ void print_mcp_snippet(const std::string &target) {
     std::cout << spinel::ai::build_mcp_client_snippet(target);
 }
 
-size_t ctl_curl_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
-    auto *buf = static_cast<std::string *>(userdata);
-    size_t total = size * nmemb;
-    if (buf->size() + total > 512 * 1024) return 0;
-    buf->append(ptr, total);
-    return total;
-}
-
-std::string build_ctl_completions_url(std::string base) {
-    base = trim_copy(base);
-    while (!base.empty() && base.back() == '/') base.pop_back();
-    if (base.empty()) base = "https://api.deepseek.com";
-    if (base.size() >= 17 && base.compare(base.size() - 17, 17, "/chat/completions") == 0) return base;
-    if (base.size() >= 3 && base.compare(base.size() - 3, 3, "/v1") == 0) return base + "/chat/completions";
-    return base + "/v1/chat/completions";
-}
-
-bool call_openai_compat_simple(const std::string &sys_prompt,
-                               const std::string &user_prompt,
-                               std::string &out_content,
-                               std::string &out_err,
-                               long timeout_sec = 8) {
-    out_content.clear();
-    out_err.clear();
-    std::string conf_dir = []() {
-        const char *xdg = std::getenv("XDG_CONFIG_HOME");
-        return ((xdg && *xdg) ? std::string(xdg) : (home_dir() + "/.config")) + "/spinelos";
-    }();
-    std::string api_base = "https://api.deepseek.com";
-    std::string model = "deepseek-chat";
-    std::string api_key;
-
-    auto read_kv = [](const std::string &p, auto cb) {
-        std::ifstream ifs(p);
-        std::string line;
-        while (std::getline(ifs, line)) {
-            auto eq = line.find('=');
-            if (eq == std::string::npos) continue;
-            cb(trim_copy(line.substr(0, eq)), trim_copy(line.substr(eq + 1)));
-        }
-    };
-    read_kv(conf_dir + "/ai_engine.conf", [&](const std::string &k, const std::string &v) {
-        if (k == "api_base" && !v.empty()) api_base = v;
-        else if (k == "model" && !v.empty()) model = v;
-    });
-    read_kv(conf_dir + "/ai_secret.conf", [&](const std::string &k, const std::string &v) {
-        if (k == "api_key" && !v.empty()) api_key = v;
-    });
-    if (api_key.empty()) {
-        if (const char *ek = std::getenv("DEEPSEEK_API_KEY"); ek && *ek) api_key = trim_copy(ek);
-    }
-    if (api_key.empty()) {
-        out_err = "请先在「设置 → 权限与安全」配置 DeepSeek API Key";
-        return false;
-    }
-
-    curl_global_init(CURL_GLOBAL_DEFAULT);
-    CURL *curl = curl_easy_init();
-    if (!curl) {
-        out_err = "CURL 初始化失败";
-        return false;
-    }
-    std::string url = build_ctl_completions_url(api_base);
-    std::ostringstream body;
-    body << "{\"model\":\"" << json_escape(model)
-         << "\",\"temperature\":0.2,\"max_tokens\":256,\"messages\":["
-         << "{\"role\":\"system\",\"content\":\"" << json_escape(sys_prompt) << "\"},"
-         << "{\"role\":\"user\",\"content\":\"" << json_escape(user_prompt) << "\"}"
-         << "]}";
-    std::string req_str = body.str();
-    std::string resp_str;
-
-    struct curl_slist *hdrs = nullptr;
-    hdrs = curl_slist_append(hdrs, "Content-Type: application/json");
-    std::string auth = "Authorization: Bearer " + api_key;
-    hdrs = curl_slist_append(hdrs, auth.c_str());
-
-    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, req_str.c_str());
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(req_str.size()));
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, ctl_curl_write_cb);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &resp_str);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout_sec);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 4L);
-
-    CURLcode cc = curl_easy_perform(curl);
-    long http_code = 0;
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
-    curl_slist_free_all(hdrs);
-    curl_easy_cleanup(curl);
-
-    if (cc != CURLE_OK) {
-        out_err = std::string("网络错误: ") + curl_easy_strerror(cc);
-        return false;
-    }
-    if (http_code < 200 || http_code >= 300) {
-        out_err = "模型返回 HTTP " + std::to_string(http_code);
-        return false;
-    }
-
-    std::string choices_raw;
-    spinel::ai::json_parse_object_str(resp_str, [&](const std::string &k, const std::string &, const std::string &raw) {
-        if (k == "choices" && !raw.empty() && raw.front() == '[') choices_raw = raw;
-    });
-    bool got = false;
-    if (!choices_raw.empty()) {
-        spinel::ai::json_parse_array_str(choices_raw, [&](const std::string &el) {
-            if (got) return;
-            std::string msg_raw;
-            spinel::ai::json_parse_object_str(el, [&](const std::string &k, const std::string &, const std::string &raw) {
-                if (k == "message" && !raw.empty() && raw.front() == '{') msg_raw = raw;
-            });
-            if (!msg_raw.empty()) {
-                spinel::ai::json_parse_object_str(msg_raw, [&](const std::string &mk, const std::string &mv, const std::string &) {
-                    if (mk == "content") { out_content = mv; got = true; }
-                });
-            }
-        });
-    }
-    if (out_content.empty()) {
-        out_err = "模型响应为空";
-        return false;
-    }
-    return true;
+bool run_ctl_llm_prompt(const std::string &sys_prompt,
+                        const std::string &user_prompt,
+                        int max_tokens,
+                        int timeout_ms,
+                        std::string &out_content,
+                        std::string &out_err) {
+    spinel::ai::LlmClientConfig cfg = spinel::ai::load_llm_client_config();
+    cfg.timeout_ms = timeout_ms;
+    return spinel::ai::call_openai_chat_simple(cfg, sys_prompt, user_prompt, max_tokens, out_content, out_err);
 }
 
 }  // namespace
@@ -694,7 +577,7 @@ int main(int argc, char **argv) {
             sys_prompt = "Complete, polish, or answer concisely for inline text insertion. Output 1 to 3 clean candidate lines, one per line, no numbering, no markdown.";
         }
         std::string raw_out, err;
-        if (!call_openai_compat_simple(sys_prompt, query, raw_out, err, 8)) {
+        if (!run_ctl_llm_prompt(sys_prompt, query, 256, 8000, raw_out, err)) {
             std::cout << "ERR:" << err << "\n";
             return 1;
         }
@@ -735,7 +618,7 @@ int main(int argc, char **argv) {
             "\"title\":\"short title\",\"subtitle\":\"short hint\",\"content\":\"note body if sticky_note\","
             "\"command\":\"safe read-only command if command_watch (nvidia-smi/df/free/ss/docker ps/ip/sensors)\","
             "\"duration_sec\":1500}";
-        if (!trim_copy(prompt).empty() && call_openai_compat_simple(sys, prompt, raw_out, err, 10)) {
+        if (!trim_copy(prompt).empty() && run_ctl_llm_prompt(sys, prompt, 256, 10000, raw_out, err)) {
             size_t b = raw_out.find('{');
             size_t e = raw_out.rfind('}');
             if (b != std::string::npos && e != std::string::npos && e > b) {

@@ -8,19 +8,27 @@
 #include "desktop_widgets_model.hpp"
 #include "process_task.hpp"
 
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -49,19 +57,104 @@ struct WidgetCardRuntime {
     bool timer_running = false;
     int remaining_sec = 1500;
     std::string drop_status;
+    std::string last_watch_text;
+    int64_t last_watch_ms = 0;
+    std::shared_ptr<std::atomic<bool>> watch_in_flight = std::make_shared<std::atomic<bool>>(false);
     int drag_start_x = 0;
     int drag_start_y = 0;
+};
+
+struct WidgetTransientState {
+    std::string kind;
+    bool timer_running = false;
+    int remaining_sec = 1500;
+    std::string drop_status;
+    std::string last_watch_text;
+    int64_t last_watch_ms = 0;
 };
 
 struct WidgetsRuntime {
     std::vector<std::unique_ptr<WidgetCardRuntime>> cards;
     unsigned long long prev_cpu_total = 0;
     unsigned long long prev_cpu_idle = 0;
+    int64_t ignore_monitor_until_ms = 0;
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(false);
 };
 
 WidgetsRuntime &widgets_rt() {
     static WidgetsRuntime rt;
     return rt;
+}
+
+int64_t now_mono_ms() {
+    return g_get_monotonic_time() / 1000;
+}
+
+bool run_argv_capture_timeout(const std::vector<std::string> &argv,
+                              std::string &out,
+                              int &rc_out,
+                              int timeout_ms = 4000) {
+    out.clear();
+    rc_out = -1;
+    if (argv.empty()) return false;
+
+    int pipefd[2]{-1, -1};
+    if (::pipe2(pipefd, O_CLOEXEC) != 0) return false;
+
+    pid_t pid = ::fork();
+    if (pid < 0) {
+        ::close(pipefd[0]);
+        ::close(pipefd[1]);
+        return false;
+    }
+    if (pid == 0) {
+        ::signal(SIGCHLD, SIG_DFL);
+        ::signal(SIGPIPE, SIG_DFL);
+        ::close(pipefd[0]);
+        ::dup2(pipefd[1], STDOUT_FILENO);
+        ::dup2(pipefd[1], STDERR_FILENO);
+        if (pipefd[1] > STDERR_FILENO) ::close(pipefd[1]);
+        std::vector<char *> cargv;
+        cargv.reserve(argv.size() + 1);
+        for (const auto &s : argv) cargv.push_back(const_cast<char *>(s.c_str()));
+        cargv.push_back(nullptr);
+        ::execvp(cargv[0], cargv.data());
+        _exit(127);
+    }
+    ::close(pipefd[1]);
+
+    const int64_t deadline = now_mono_ms() + timeout_ms;
+    char buf[1024];
+    constexpr size_t kMaxOut = 8192;
+    bool timed_out = false;
+    while (out.size() < kMaxOut) {
+        int64_t rem = deadline - now_mono_ms();
+        if (rem <= 0) {
+            timed_out = true;
+            break;
+        }
+        struct pollfd pfd{pipefd[0], POLLIN, 0};
+        int prc = ::poll(&pfd, 1, static_cast<int>(std::min<int64_t>(rem, 250)));
+        if (prc > 0 && (pfd.revents & (POLLIN | POLLHUP))) {
+            ssize_t n = ::read(pipefd[0], buf, std::min(sizeof(buf), kMaxOut - out.size()));
+            if (n <= 0) break;
+            out.append(buf, static_cast<size_t>(n));
+        } else if (prc < 0 && errno != EINTR) {
+            break;
+        }
+    }
+    ::close(pipefd[0]);
+
+    int st = 0;
+    if (::waitpid(pid, &st, timed_out ? WNOHANG : 0) == 0 && timed_out) {
+        ::kill(pid, SIGKILL);
+        ::waitpid(pid, &st, 0);
+        rc_out = 124;
+        if (out.empty()) out = "(命令执行超时)";
+        return false;
+    }
+    rc_out = WIFEXITED(st) ? WEXITSTATUS(st) : 1;
+    return true;
 }
 
 bool parse_hex_rgb(const std::string &hex, double &r, double &g, double &b) {
@@ -209,15 +302,32 @@ std::vector<std::string> parse_dropped_file_paths(const GValue *val) {
 
 void refresh_widget_cards_data(NativeShellState *ns) {
     auto &rt = widgets_rt();
-    TelemetrySample hud = sample_host_hud();
+    if (!ns || rt.cards.empty() || !rt.alive || !rt.alive->load()) return;
+
+    bool need_hud = false;
+    bool need_radar = false;
+    for (const auto &c : rt.cards) {
+        if (!c->card) continue;
+        if (c->spec.kind == "system_hud") need_hud = true;
+        else if (c->spec.kind == "agent_radar") need_radar = true;
+    }
+
+    TelemetrySample hud;
+    if (need_hud) hud = sample_host_hud();
 
     std::vector<spinel::ai::WindowBindingRef> wins;
-    for (const auto &w : list_tracked_windows()) {
-        wins.push_back({w.id, w.app_id, w.title, w.activated});
-    }
     std::vector<spinel::ai::AgentSessionInfo> sessions;
     std::vector<spinel::ai::ApprovalRequestInfo> approvals;
-    bool queried_ai = false;
+    if (need_radar) {
+        for (const auto &w : list_tracked_windows()) {
+            wins.push_back({w.id, w.app_id, w.title, w.activated});
+        }
+        sessions = spinel::ai::reconcile_agent_sessions(0, 300, true, wins);
+        approvals = spinel::ai::list_pending_approvals();
+    }
+
+    const int64_t now_ms = now_mono_ms();
+    auto alive_tok = rt.alive;
 
     for (auto &c : rt.cards) {
         if (!c->card) continue;
@@ -252,11 +362,6 @@ void refresh_widget_cards_data(NativeShellState *ns) {
                 gtk_button_set_label(GTK_BUTTON(c->action_btn), c->timer_running ? "暂停" : "开始");
             }
         } else if (kind == "agent_radar") {
-            if (!queried_ai) {
-                sessions = spinel::ai::reconcile_agent_sessions(0, 300, true, wins);
-                approvals = spinel::ai::list_pending_approvals();
-                queried_ai = true;
-            }
             int active_cnt = 0;
             std::string top_line;
             for (const auto &s : sessions) {
@@ -274,12 +379,17 @@ void refresh_widget_cards_data(NativeShellState *ns) {
             }
         } else if (kind == "command_watch") {
             std::vector<std::string> argv;
-            if (spinel::widgets::is_safe_widget_watch_command(c->spec.command, argv)) {
+            if (spinel::widgets::is_safe_widget_watch_command(c->spec.command, argv) &&
+                !c->watch_in_flight->load() &&
+                (c->last_watch_ms == 0 || now_ms - c->last_watch_ms >= 5000)) {
+                c->last_watch_ms = now_ms;
+                c->watch_in_flight->store(true);
                 std::string wid = c->spec.id;
-                launch_async_task("widget:watch:" + wid, [ns, wid, argv]() {
+                auto in_flight = c->watch_in_flight;
+                launch_async_task("widget:watch:" + wid, [ns, wid, argv, alive_tok, in_flight]() {
                     std::string out;
                     int rc = 1;
-                    run_argv_capture(argv, out, rc);
+                    run_argv_capture_timeout(argv, out, rc, 4000);
                     std::string cleaned;
                     int line_cnt = 0;
                     for (const auto &ln : split_lines(out)) {
@@ -289,13 +399,20 @@ void refresh_widget_cards_data(NativeShellState *ns) {
                         if (++line_cnt >= 6) break;
                     }
                     if (cleaned.empty()) cleaned = "(无输出)";
-                    struct Update { NativeShellState *ns; std::string wid; std::string text; };
-                    auto *u = new Update{ns, wid, cleaned};
+                    in_flight->store(false);
+                    struct Update {
+                        std::shared_ptr<std::atomic<bool>> alive;
+                        NativeShellState *ns;
+                        std::string wid;
+                        std::string text;
+                    };
+                    auto *u = new Update{alive_tok, ns, wid, cleaned};
                     g_idle_add(+[](gpointer ptr) -> gboolean {
                         std::unique_ptr<Update> up(static_cast<Update *>(ptr));
-                        if (!up->ns) return G_SOURCE_REMOVE;
+                        if (!up->alive || !up->alive->load() || !up->ns) return G_SOURCE_REMOVE;
                         for (auto &card : widgets_rt().cards) {
                             if (card->spec.id == up->wid && card->primary_lbl) {
+                                card->last_watch_text = up->text;
                                 gtk_label_set_text(GTK_LABEL(card->primary_lbl), up->text.c_str());
                                 break;
                             }
@@ -312,38 +429,66 @@ void refresh_widget_cards_data(NativeShellState *ns) {
 
 void remove_card_with_melt(NativeShellState *ns, const std::string &wid, GtkWidget *card) {
     if (card) gtk_widget_add_css_class(card, "is-melting");
-    struct MeltCtx { NativeShellState *ns; std::string id; };
+    struct MeltCtx {
+        std::shared_ptr<std::atomic<bool>> alive;
+        NativeShellState *ns;
+        std::string id;
+    };
     g_timeout_add(180, +[](gpointer ptr) -> gboolean {
         std::unique_ptr<MeltCtx> mc(static_cast<MeltCtx *>(ptr));
+        if (!mc->alive || !mc->alive->load() || !mc->ns) return G_SOURCE_REMOVE;
+        widgets_rt().ignore_monitor_until_ms = now_mono_ms() + 600;
         spinel::widgets::remove_desktop_widget(mc->id);
         reload_desktop_widgets(mc->ns);
         return G_SOURCE_REMOVE;
-    }, new MeltCtx{ns, wid});
+    }, new MeltCtx{widgets_rt().alive, ns, wid});
 }
 
 }  // namespace
 
 void reload_desktop_widgets(NativeShellState *ns) {
-    if (!ns || !ns->desktop_widgets_fixed) return;
+    if (!ns || !ns->desktop_overlay) return;
     auto &rt = widgets_rt();
 
-    while (GtkWidget *child = gtk_widget_get_first_child(ns->desktop_widgets_fixed)) {
-        gtk_fixed_remove(GTK_FIXED(ns->desktop_widgets_fixed), child);
+    std::map<std::string, WidgetTransientState> preserved;
+    for (auto &c : rt.cards) {
+        WidgetTransientState ts;
+        ts.kind = c->spec.kind;
+        ts.timer_running = c->timer_running;
+        ts.remaining_sec = c->remaining_sec;
+        ts.drop_status = c->drop_status;
+        ts.last_watch_text = c->last_watch_text;
+        ts.last_watch_ms = c->last_watch_ms;
+        preserved[c->spec.id] = std::move(ts);
+        if (c->card) {
+            gtk_overlay_remove_overlay(GTK_OVERLAY(ns->desktop_overlay), c->card);
+        }
     }
     rt.cards.clear();
 
     auto specs = spinel::widgets::load_desktop_widgets();
     int area_w = std::max(800, ns->desktop_grid_width + 32);
     int next_y = 54;
+    auto alive_tok = rt.alive;
 
     for (const auto &spec : specs) {
         auto card_rt = std::make_unique<WidgetCardRuntime>();
         card_rt->spec = spec;
         card_rt->remaining_sec = spec.duration_sec;
+        auto pit = preserved.find(spec.id);
+        if (pit != preserved.end() && pit->second.kind == spec.kind) {
+            card_rt->timer_running = pit->second.timer_running;
+            card_rt->remaining_sec = pit->second.remaining_sec;
+            card_rt->drop_status = pit->second.drop_status;
+            card_rt->last_watch_text = pit->second.last_watch_text;
+            card_rt->last_watch_ms = pit->second.last_watch_ms;
+        }
 
         GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
         gtk_widget_add_css_class(card, "spinel-desk-widget");
         gtk_widget_set_size_request(card, std::clamp(spec.width, 220, 400), -1);
+        gtk_widget_set_halign(card, GTK_ALIGN_START);
+        gtk_widget_set_valign(card, GTK_ALIGN_START);
 
         // Header bar (drag handle + title + melt close button)
         GtkWidget *hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
@@ -404,11 +549,11 @@ void reload_desktop_widgets(NativeShellState *ns) {
             card_rt->secondary_lbl = s;
             card_rt->meter_da = da;
         } else if (spec.kind == "clock_countdown") {
-            GtkWidget *p = gtk_label_new(format_mm_ss(spec.duration_sec).c_str());
+            GtkWidget *p = gtk_label_new(format_mm_ss(card_rt->remaining_sec).c_str());
             gtk_widget_add_css_class(p, "spinel-desk-widget-big");
             gtk_widget_set_halign(p, GTK_ALIGN_START);
             GtkWidget *btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-            GtkWidget *start_btn = gtk_button_new_with_label("开始");
+            GtkWidget *start_btn = gtk_button_new_with_label(card_rt->timer_running ? "暂停" : "开始");
             gtk_widget_add_css_class(start_btn, "spinel-ai-mini-btn");
             gtk_widget_add_css_class(start_btn, "is-primary");
             GtkWidget *rst_btn = gtk_button_new_with_label("重置");
@@ -447,7 +592,8 @@ void reload_desktop_widgets(NativeShellState *ns) {
             card_rt->primary_lbl = p;
             card_rt->secondary_lbl = s;
         } else if (spec.kind == "command_watch") {
-            GtkWidget *p = gtk_label_new("正在运行观测命令...");
+            GtkWidget *p = gtk_label_new(
+                card_rt->last_watch_text.empty() ? "正在运行观测命令..." : card_rt->last_watch_text.c_str());
             gtk_widget_add_css_class(p, "spinel-desk-widget-mono");
             gtk_widget_set_halign(p, GTK_ALIGN_START);
             gtk_label_set_wrap(GTK_LABEL(p), TRUE);
@@ -460,7 +606,8 @@ void reload_desktop_widgets(NativeShellState *ns) {
             GtkWidget *p = gtk_label_new("⬇ 拖入 PNG / JPG / BMP\n自动就地转存为高质量 .webp");
             gtk_label_set_justify(GTK_LABEL(p), GTK_JUSTIFY_CENTER);
             gtk_widget_add_css_class(p, "spinel-desk-widget-body");
-            GtkWidget *s = gtk_label_new("等待文件拖入...");
+            GtkWidget *s = gtk_label_new(
+                card_rt->drop_status.empty() ? "等待文件拖入..." : card_rt->drop_status.c_str());
             gtk_widget_add_css_class(s, "spinel-desk-widget-sub");
             gtk_widget_set_halign(s, GTK_ALIGN_CENTER);
             gtk_box_append(GTK_BOX(zone), p);
@@ -479,7 +626,8 @@ void reload_desktop_widgets(NativeShellState *ns) {
                 if (paths.empty()) return FALSE;
                 if (cr->secondary_lbl) gtk_label_set_text(GTK_LABEL(cr->secondary_lbl), "正在批处理转换...");
                 std::string wid = cr->spec.id;
-                launch_async_task("widget:drop:" + wid, [wid, paths]() {
+                auto alive = widgets_rt().alive;
+                launch_async_task("widget:drop:" + wid, [wid, paths, alive]() {
                     int converted = 0;
                     for (const auto &p : paths) {
                         std::error_code ec;
@@ -498,10 +646,16 @@ void reload_desktop_widgets(NativeShellState *ns) {
                         }
                         if (rc == 0 && fs::exists(dst, ec)) ++converted;
                     }
-                    struct DoneMsg { std::string wid; int count; size_t total; };
-                    auto *msg = new DoneMsg{wid, converted, paths.size()};
+                    struct DoneMsg {
+                        std::shared_ptr<std::atomic<bool>> alive;
+                        std::string wid;
+                        int count;
+                        size_t total;
+                    };
+                    auto *msg = new DoneMsg{alive, wid, converted, paths.size()};
                     g_idle_add(+[](gpointer ptr) -> gboolean {
                         std::unique_ptr<DoneMsg> dm(static_cast<DoneMsg *>(ptr));
+                        if (!dm->alive || !dm->alive->load()) return G_SOURCE_REMOVE;
                         for (auto &c : widgets_rt().cards) {
                             if (c->spec.id == dm->wid) {
                                 c->drop_status = dm->count > 0
@@ -531,42 +685,36 @@ void reload_desktop_widgets(NativeShellState *ns) {
         int py = (spec.y >= 0) ? spec.y : next_y;
         if (spec.y < 0) next_y += 148;
 
-        // Drag widget header to reposition freely across the desktop layer
+        // Drag widget header to reposition freely across the desktop overlay
         GtkGesture *drag = gtk_gesture_drag_new();
-        g_object_set_data(G_OBJECT(drag), "shell-ns", ns);
         g_signal_connect(drag, "drag-begin", G_CALLBACK(+[](GtkGestureDrag *, double, double, gpointer d) {
             auto *cr = static_cast<WidgetCardRuntime *>(d);
             if (!cr || !cr->card) return;
-            GtkWidget *parent = gtk_widget_get_parent(cr->card);
-            if (GTK_IS_FIXED(parent)) {
-                double cx = 0.0;
-                double cy = 0.0;
-                gtk_fixed_get_child_position(GTK_FIXED(parent), cr->card, &cx, &cy);
-                cr->drag_start_x = static_cast<int>(cx);
-                cr->drag_start_y = static_cast<int>(cy);
-            }
+            cr->drag_start_x = gtk_widget_get_margin_start(cr->card);
+            cr->drag_start_y = gtk_widget_get_margin_top(cr->card);
         }), card_rt.get());
         g_signal_connect(drag, "drag-update", G_CALLBACK(+[](GtkGestureDrag *, double ox, double oy, gpointer d) {
             auto *cr = static_cast<WidgetCardRuntime *>(d);
             if (!cr || !cr->card) return;
-            GtkWidget *parent = gtk_widget_get_parent(cr->card);
-            if (GTK_IS_FIXED(parent)) {
-                int nx = std::max(8, cr->drag_start_x + static_cast<int>(ox));
-                int ny = std::max(40, cr->drag_start_y + static_cast<int>(oy));
-                gtk_fixed_move(GTK_FIXED(parent), cr->card, nx, ny);
-                cr->spec.x = nx;
-                cr->spec.y = ny;
-            }
+            int nx = std::max(8, cr->drag_start_x + static_cast<int>(ox));
+            int ny = std::max(40, cr->drag_start_y + static_cast<int>(oy));
+            gtk_widget_set_margin_start(cr->card, nx);
+            gtk_widget_set_margin_top(cr->card, ny);
+            cr->spec.x = nx;
+            cr->spec.y = ny;
         }), card_rt.get());
         g_signal_connect(drag, "drag-end", G_CALLBACK(+[](GtkGestureDrag *, double, double, gpointer d) {
             auto *cr = static_cast<WidgetCardRuntime *>(d);
             if (!cr) return;
+            widgets_rt().ignore_monitor_until_ms = now_mono_ms() + 600;
             spinel::widgets::upsert_desktop_widget(cr->spec);
         }), card_rt.get());
         gtk_widget_add_controller(hdr, GTK_EVENT_CONTROLLER(drag));
 
         card_rt->card = card;
-        gtk_fixed_put(GTK_FIXED(ns->desktop_widgets_fixed), card, px, py);
+        gtk_widget_set_margin_start(card, px);
+        gtk_widget_set_margin_top(card, py);
+        gtk_overlay_add_overlay(GTK_OVERLAY(ns->desktop_overlay), card);
         rt.cards.push_back(std::move(card_rt));
     }
 
@@ -577,14 +725,8 @@ void init_desktop_widgets(NativeShellState *ns) {
     if (!ns || !ns->desktop_overlay) return;
     if (ns->app_state && ns->app_state->sandbox_shell_mode) return;
 
-    if (!ns->desktop_widgets_fixed) {
-        ns->desktop_widgets_fixed = gtk_fixed_new();
-        gtk_widget_set_hexpand(ns->desktop_widgets_fixed, TRUE);
-        gtk_widget_set_vexpand(ns->desktop_widgets_fixed, TRUE);
-        // Empty widget layer passes pointer events down to desktop icons & wallpaper!
-        gtk_widget_set_can_target(ns->desktop_widgets_fixed, FALSE);
-        gtk_overlay_add_overlay(GTK_OVERLAY(ns->desktop_overlay), ns->desktop_widgets_fixed);
-    }
+    auto &rt = widgets_rt();
+    rt.alive = std::make_shared<std::atomic<bool>>(true);
 
     std::string wpath = spinel::widgets::desktop_widgets_config_path();
     std::error_code ec;
@@ -597,6 +739,7 @@ void init_desktop_widgets(NativeShellState *ns) {
                          G_CALLBACK(+[](GFileMonitor *, GFile *, GFile *, GFileMonitorEvent ev, gpointer d) {
                              auto *n = static_cast<NativeShellState *>(d);
                              if (!n) return;
+                             if (now_mono_ms() < widgets_rt().ignore_monitor_until_ms) return;
                              if (ev != G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT &&
                                  ev != G_FILE_MONITOR_EVENT_CREATED &&
                                  ev != G_FILE_MONITOR_EVENT_DELETED) {
@@ -617,7 +760,7 @@ void init_desktop_widgets(NativeShellState *ns) {
     if (ns->widgets_refresh_timer == 0) {
         ns->widgets_refresh_timer = g_timeout_add(1000, +[](gpointer d) -> gboolean {
             auto *n = static_cast<NativeShellState *>(d);
-            if (!n || !n->desktop_widgets_fixed) return G_SOURCE_REMOVE;
+            if (!n || !n->desktop_overlay) return G_SOURCE_REMOVE;
             refresh_widget_cards_data(n);
             return G_SOURCE_CONTINUE;
         }, ns);
@@ -625,7 +768,16 @@ void init_desktop_widgets(NativeShellState *ns) {
 }
 
 void shutdown_desktop_widgets(NativeShellState *ns) {
-    widgets_rt().cards.clear();
+    auto &rt = widgets_rt();
+    if (rt.alive) rt.alive->store(false);
+    if (ns && ns->desktop_overlay) {
+        for (auto &c : rt.cards) {
+            if (c->card) {
+                gtk_overlay_remove_overlay(GTK_OVERLAY(ns->desktop_overlay), c->card);
+            }
+        }
+    }
+    rt.cards.clear();
     if (!ns) return;
     if (ns->widgets_refresh_timer) {
         g_source_remove(ns->widgets_refresh_timer);

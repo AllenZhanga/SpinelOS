@@ -95,19 +95,12 @@ add_executable(spinel-tests
     src/temp_memory.cpp
     src/theme_manager.cpp
     src/desktop_apps.cpp
-    src/desktop_widgets_model.cpp
     src/steam_library.cpp
     src/spinel_dialog.cpp
     src/shell/sni_tray.cpp
     ${SPINEL_SYS_SOURCES}
-    src/ai/json_util.cpp
-    src/ai/agent_perms.cpp
-    src/ai/agent_tracker.cpp
-    src/ai/task_inbox.cpp
-    src/ai/surface_spec.cpp
     src/ai/intent_engine.cpp
     src/ai/os_atomics.cpp
-    src/ai/agent_bus_client.cpp
     src/ai/agent_bus.cpp
     src/ai/mcp_server.cpp
 )
@@ -125,6 +118,7 @@ target_include_directories(spinel-tests PRIVATE
 target_link_libraries(spinel-tests PRIVATE
     spinel-ime-control-client
     spinel-store-task
+    spinel-ai-http
     PkgConfig::GTK4
     PkgConfig::GIO_UNIX
     OpenSSL::SSL

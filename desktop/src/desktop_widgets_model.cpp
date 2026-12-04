@@ -104,9 +104,27 @@ bool is_safe_widget_watch_command(const std::string &cmd, std::vector<std::strin
     }
     if (out_argv.empty()) return false;
 
+    for (size_t i = 1; i < out_argv.size(); ++i) {
+        const std::string &a = out_argv[i];
+        if (a == "--watch" || a == "--follow" || a.rfind("--watch=", 0) == 0 || a.rfind("--follow=", 0) == 0) {
+            return false;
+        }
+    }
+
     const std::string &bin = out_argv[0];
-    if (bin == "nvidia-smi" || bin == "uptime" || bin == "sensors" || bin == "free" ||
+    if (bin == "uptime" || bin == "sensors" || bin == "free" ||
         bin == "df" || bin == "uname" || bin == "lsblk") {
+        return true;
+    }
+    if (bin == "nvidia-smi") {
+        for (size_t i = 1; i < out_argv.size(); ++i) {
+            const std::string &a = out_argv[i];
+            if (a == "-l" || a == "--loop" || a == "--loop-ms" || a == "dmon" || a == "pmon" ||
+                a.rfind("--loop=", 0) == 0 || a.rfind("--loop-ms=", 0) == 0 ||
+                a.rfind("-l", 0) == 0) {
+                return false;
+            }
+        }
         return true;
     }
     if (bin == "ip") {
@@ -117,10 +135,22 @@ bool is_safe_widget_watch_command(const std::string &cmd, std::vector<std::strin
         return out_argv.size() >= 2 && out_argv[1].rfind("-", 0) == 0 && out_argv[1].find('K') == std::string::npos;
     }
     if (bin == "docker") {
-        return out_argv.size() >= 2 && (out_argv[1] == "ps" || out_argv[1] == "stats");
+        if (out_argv.size() < 2) return false;
+        if (out_argv[1] == "ps") return true;
+        if (out_argv[1] == "stats") {
+            return std::find(out_argv.begin() + 2, out_argv.end(), "--no-stream") != out_argv.end();
+        }
+        return false;
     }
     if (bin == "journalctl") {
-        return out_argv.size() >= 2 && out_argv.size() <= 5;
+        if (out_argv.size() < 2 || out_argv.size() > 6) return false;
+        for (size_t i = 1; i < out_argv.size(); ++i) {
+            const std::string &a = out_argv[i];
+            if (a == "-f" || (a.rfind("-", 0) == 0 && a.rfind("--", 0) != 0 && a.find('f') != std::string::npos)) {
+                return false;
+            }
+        }
+        return true;
     }
     if (bin == "ps") {
         return out_argv.size() <= 3;

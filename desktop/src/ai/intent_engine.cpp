@@ -1,5 +1,6 @@
 #include "ai/intent_engine.hpp"
 #include "ai/json_util.hpp"
+#include "ai/llm_http.hpp"
 #include "ai/os_atomics.hpp"
 #include "common.hpp"
 
@@ -86,18 +87,7 @@ std::string read_whole_file(const std::string &path, size_t max_bytes = 256 * 10
 }
 
 std::string build_completions_url(const std::string &api_base) {
-    std::string base = trim_copy(api_base);
-    while (!base.empty() && base.back() == '/') {
-        base.pop_back();
-    }
-    if (base.empty()) base = "https://api.deepseek.com";
-    if (base.size() >= 17 && base.compare(base.size() - 17, 17, "/chat/completions") == 0) {
-        return base;
-    }
-    if (base.size() >= 3 && base.compare(base.size() - 3, 3, "/v1") == 0) {
-        return base + "/chat/completions";
-    }
-    return base + "/v1/chat/completions";
+    return build_openai_completions_url(api_base);
 }
 
 bool is_valid_http_url(const std::string &url) {
@@ -294,14 +284,14 @@ std::string ai_engine_conf_path() {
     if (const char *ov = std::getenv("SPINEL_AI_CONF_PATH"); ov && *ov) {
         return ov;
     }
-    return home_dir() + "/.config/spinelos/ai_engine.conf";
+    return spinel_ai_config_dir() + "/ai_engine.conf";
 }
 
 std::string ai_secret_conf_path() {
     if (const char *ov = std::getenv("SPINEL_AI_SECRET_PATH"); ov && *ov) {
         return ov;
     }
-    return home_dir() + "/.config/spinelos/ai_secret.conf";
+    return spinel_ai_config_dir() + "/ai_secret.conf";
 }
 
 std::string batch_undo_dir() {

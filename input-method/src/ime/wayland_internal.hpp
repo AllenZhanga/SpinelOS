@@ -94,6 +94,7 @@ struct Seat {
     Session session;
     MagicSession magic;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
+    std::shared_ptr<std::atomic<std::uint64_t>> magic_ai_gen = std::make_shared<std::atomic<std::uint64_t>>(0);
     std::unordered_map<std::uint32_t, bool> down;
     std::set<std::uint32_t> emulated_down;
     std::deque<Packet> outgoing;

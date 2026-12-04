@@ -150,7 +150,6 @@ struct NativeShellState {
     bool desktop_dragging = false;
     GtkWidget *desktop_popover = nullptr;
     GtkWidget *desktop_entry_popover = nullptr;
-    GtkWidget *desktop_widgets_fixed = nullptr;
     GFileMonitor *widgets_file_monitor = nullptr;
     guint widgets_refresh_timer = 0;
     guint widgets_reload_timer = 0;

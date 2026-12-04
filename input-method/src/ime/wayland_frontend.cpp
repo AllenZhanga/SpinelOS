@@ -24,6 +24,7 @@ Seat::Seat(Frontend &parent, wl_seat *surface_seat, std::uint32_t id)
 
 Seat::~Seat() {
     if (alive) alive->store(false);
+    if (magic_ai_gen) magic_ai_gen->fetch_add(1);
     release_grab();
     popup.reset();
     if (pointer) wl_pointer_release(pointer);
@@ -88,8 +89,10 @@ void Seat::apply_magic_action(const MagicAction &act) {
 
 void Seat::launch_magic_ai_async(const std::string &mode, const std::string &query, std::uint64_t gen) {
     auto seat_alive = alive;
+    auto seat_ai_gen = magic_ai_gen;
+    if (seat_ai_gen) seat_ai_gen->store(gen);
     Seat *seat_ptr = this;
-    std::thread([seat_alive, seat_ptr, mode, query, gen]() {
+    std::thread([seat_alive, seat_ai_gen, seat_ptr, mode, query, gen]() {
         int pipefd[2]{-1, -1};
         std::vector<std::string> lines;
         std::string err_hint;
@@ -126,7 +129,7 @@ void Seat::launch_magic_ai_async(const std::string &mode, const std::string &que
                     } else if (prc < 0 && errno != EINTR) {
                         break;
                     }
-                    if (!seat_alive->load()) break;
+                    if (!seat_alive->load() || (seat_ai_gen && seat_ai_gen->load() != gen)) break;
                 }
                 ::close(pipefd[0]);
                 int st = 0;
@@ -135,6 +138,7 @@ void Seat::launch_magic_ai_async(const std::string &mode, const std::string &que
                     ::waitpid(pid, &st, 0);
                     if (raw.empty()) err_hint = "请求 Spinel AI 超时";
                 }
+                if (!seat_alive->load() || (seat_ai_gen && seat_ai_gen->load() != gen)) return;
             } else {
                 ::close(pipefd[0]);
                 err_hint = "无法启动 spinel-agent-ctl";
@@ -388,6 +392,7 @@ int Frontend::run() {
 #endif
             for (const auto &seat : seats) {
                 seat->magic.clear();
+                if (seat->magic_ai_gen) seat->magic_ai_gen->fetch_add(1);
                 seat->publish(seat->session.set_chinese(chinese));
             }
             control_changed();

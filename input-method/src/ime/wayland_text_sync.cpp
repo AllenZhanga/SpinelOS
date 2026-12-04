@@ -41,12 +41,14 @@ void Seat::done() {
         if (session.composing() || magic.active()) focus_guard_until = g_get_monotonic_time() + 100000;
         release_grab(true);
         magic.clear();
+        if (magic_ai_gen) magic_ai_gen->fetch_add(1);
         session.focus_out();
         have_surrounding = false;
         cleared = true;
     } else if ((external_change && !own_key_change) || was_private != private_input()) {
         cancel_text();
         magic.clear();
+        if (magic_ai_gen) magic_ai_gen->fetch_add(1);
         session.focus_out();
         cleared = true;
     }

@@ -127,6 +127,7 @@ bool Seat::process_symbol(std::uint32_t code) {
     const auto modifier = [&](const char *name) { return xkb_state_mod_name_is_active(state, name, XKB_STATE_MODS_EFFECTIVE) > 0; };
     if (modifier(XKB_MOD_NAME_CTRL) && !modifier(XKB_MOD_NAME_ALT) && !modifier(XKB_MOD_NAME_LOGO) && symbol == XKB_KEY_space) {
         magic.clear();
+        if (magic_ai_gen) magic_ai_gen->fetch_add(1);
         publish(session.set_chinese(!session.chinese()));
         return true;
     }
@@ -134,6 +135,7 @@ bool Seat::process_symbol(std::uint32_t code) {
         if (magic.active()) {
             std::string raw = magic.buffer();
             magic.clear();
+            if (magic_ai_gen) magic_ai_gen->fetch_add(1);
             publish({true, std::move(raw), false});
         }
         if (session.composing()) publish(session.handle(Key::Enter));
@@ -144,7 +146,10 @@ bool Seat::process_symbol(std::uint32_t code) {
     if (magic.active()) {
         MagicAction act;
         switch (symbol) {
-            case XKB_KEY_Escape: act = magic.handle_escape(); break;
+            case XKB_KEY_Escape:
+                act = magic.handle_escape();
+                if (magic_ai_gen) magic_ai_gen->fetch_add(1);
+                break;
             case XKB_KEY_BackSpace: act = magic.handle_backspace(); break;
             case XKB_KEY_Return: case XKB_KEY_KP_Enter: act = magic.handle_enter(); break;
             case XKB_KEY_Tab: case XKB_KEY_ISO_Left_Tab: act = magic.handle_tab(); break;
@@ -231,6 +236,7 @@ void Seat::key(std::uint32_t time, std::uint32_t code, std::uint32_t pressed) {
         down.erase(code);
         if (shift && shift_tap && time - shift_time < 400 && owner.options.shift_switch) {
             magic.clear();
+            if (magic_ai_gen) magic_ai_gen->fetch_add(1);
             publish(session.set_chinese(!session.chinese()));
         }
         if (shift) shift_tap = false;
