@@ -15,6 +15,7 @@ private final class PipVideoCanvasView: NSView {
     var mapCommandToCtrl: Bool = true
     var onToggleTakeover: ((Bool) -> Void)?
     var onSendInput: ((SandboxMsgType, Data) -> Void)?
+    var onBeforePaste: (() -> Void)?
 
     private var frameWidth: Int = 0
     private var frameHeight: Int = 0
@@ -219,6 +220,32 @@ private final class PipVideoCanvasView: NSView {
         onSendInput?(.keyEvent, p)
     }
 
+    private func isPasteShortcut(_ event: NSEvent) -> Bool {
+        // kVK_ANSI_V == 9
+        guard event.keyCode == 9 else { return false }
+        let flags = event.modifierFlags
+        return (mapCommandToCtrl && flags.contains(.command)) || flags.contains(.control)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard takeover, event.type == .keyDown, window?.isKeyWindow == true else {
+            return super.performKeyEquivalent(with: event)
+        }
+        guard event.modifierFlags.contains(.command),
+              let evdev = MacToLinuxKeymap.evdevCode(for: event.keyCode, mapCommandToCtrl: mapCommandToCtrl) else {
+            return super.performKeyEquivalent(with: event)
+        }
+        if isPasteShortcut(event) {
+            onBeforePaste?()
+        }
+        let mods = MacToLinuxKeymap.xkbModifiers(from: event.modifierFlags, mapCommandToCtrl: mapCommandToCtrl)
+        // AppKit suppresses keyUp for non-modifier keys while Command is held; send press+release pair
+        // so the remote Wayland virtual keyboard never gets stuck auto-repeating.
+        sendKey(evdev: evdev, pressed: true, mods: mods)
+        sendKey(evdev: evdev, pressed: false, mods: mods)
+        return true
+    }
+
     override func keyDown(with event: NSEvent) {
         guard takeover else { return }
         if event.keyCode == 53 && event.modifierFlags.contains([.control, .shift]) { // Ctrl+Shift+Esc exits takeover cleanly
@@ -227,6 +254,9 @@ private final class PipVideoCanvasView: NSView {
         }
         guard let evdev = MacToLinuxKeymap.evdevCode(for: event.keyCode, mapCommandToCtrl: mapCommandToCtrl) else {
             return
+        }
+        if isPasteShortcut(event) {
+            onBeforePaste?()
         }
         let mods = MacToLinuxKeymap.xkbModifiers(from: event.modifierFlags, mapCommandToCtrl: mapCommandToCtrl)
         sendKey(evdev: evdev, pressed: true, mods: mods)
@@ -303,8 +333,9 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
 
     private var retryTimer: Timer?
     private var clipTimer: Timer?
-    private var lastPasteboardChangeCount: Int = NSPasteboard.general.changeCount
+    private var lastPasteboardChangeCount: Int = -1
     private var lastSyncedClip: String = ""
+    private var lastClipPushAt: Date = .distantPast
 
     init(peerName: String, hostMode: Bool, tunnel: E2eeTunnel, mapCommandToCtrl: Bool, onClosed: @escaping () -> Void) {
         self.tunnel = tunnel
@@ -361,6 +392,7 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
             NSApplication.shared.activate(ignoringOtherApps: true)
             win.makeKeyAndOrderFront(nil)
             win.makeFirstResponder(videoView)
+            syncMacClipboardIfNeeded(force: false)
         }
 
         startRxLoop()
@@ -473,6 +505,9 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
         videoView.onSendInput = { [weak self] type, data in
             self?.sendControl(type, data)
         }
+        videoView.onBeforePaste = { [weak self] in
+            self?.prepareClipboardBeforePaste()
+        }
 
         glass.addSubview(header)
         glass.addSubview(videoView)
@@ -497,16 +532,47 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    private func pollMacClipboardForAutoSync() {
-        guard takeover, !stopToken.isStopped, tunnel.isOpen else { return }
+    @discardableResult
+    private func syncMacClipboardIfNeeded(force: Bool, graceDelayMs: UInt32 = 0) -> Bool {
+        guard !stopToken.isStopped, tunnel.isOpen else { return false }
         let pb = NSPasteboard.general
         let cc = pb.changeCount
-        guard cc != lastPasteboardChangeCount else { return }
+        if !force && cc == lastPasteboardChangeCount { return false }
         lastPasteboardChangeCount = cc
-        guard let str = pb.string(forType: .string), !str.isEmpty, str.utf8.count <= 256 * 1024 else { return }
-        guard str != lastSyncedClip else { return }
+        guard let str = pb.string(forType: .string), !str.isEmpty, str.utf8.count <= 256 * 1024 else { return false }
+        if !force && str == lastSyncedClip { return false }
         lastSyncedClip = str
-        sendControl(.clipText, Data(str.utf8))
+        lastClipPushAt = Date()
+        let payload = Data(str.utf8)
+        let tun = tunnel
+        txQueue.async {
+            _ = tun.sendMsg(type: .clipText, payload: payload)
+            if graceDelayMs > 0 {
+                usleep(graceDelayMs * 1000)
+            }
+        }
+        return true
+    }
+
+    private func prepareClipboardBeforePaste() {
+        let pushed = syncMacClipboardIfNeeded(force: false, graceDelayMs: 45)
+        if !pushed && Date().timeIntervalSince(lastClipPushAt) < 0.06 {
+            // Clipboard was just pushed (e.g. on windowDidBecomeKey); give remote wl-copy a brief moment before Ctrl+V.
+            txQueue.async {
+                usleep(40_000)
+            }
+        }
+    }
+
+    private func pollMacClipboardForAutoSync() {
+        guard takeover else { return }
+        syncMacClipboardIfNeeded(force: false)
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        if takeover {
+            syncMacClipboardIfNeeded(force: false)
+        }
     }
 
     private func setFullScreen(_ enabled: Bool) {
@@ -521,6 +587,7 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
             NSApplication.shared.activate(ignoringOtherApps: true)
             win.makeKeyAndOrderFront(nil)
             win.makeFirstResponder(videoView)
+            syncMacClipboardIfNeeded(force: false)
         } else {
             win.level = hostMode ? .normal : .floating
             if let prev = preFullScreenFrame {
@@ -563,6 +630,7 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
             NSApplication.shared.activate(ignoringOtherApps: true)
             win.makeKeyAndOrderFront(nil)
             win.makeFirstResponder(videoView)
+            syncMacClipboardIfNeeded(force: false)
         } else {
             win.level = .floating
             var frame = win.frame
@@ -649,10 +717,8 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func onSyncClipboardClicked() {
-        if let str = NSPasteboard.general.string(forType: .string), !str.isEmpty {
-            lastSyncedClip = str
-            lastPasteboardChangeCount = NSPasteboard.general.changeCount
-            sendControl(.clipText, Data(str.utf8))
+        if let str = NSPasteboard.general.string(forType: .string), !str.isEmpty, str.utf8.count <= 256 * 1024 {
+            syncMacClipboardIfNeeded(force: true)
             flashStatus(hostMode ? "已同步剪贴板到远程主机" : "已同步剪贴板到远程沙箱")
         }
     }

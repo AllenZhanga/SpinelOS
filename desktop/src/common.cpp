@@ -406,6 +406,8 @@ void spawn_argv_detached(const std::vector<std::string> &args,
     }
 
     setsid();
+    std::signal(SIGCHLD, SIG_DFL);
+    std::signal(SIGPIPE, SIG_DFL);
     int devnull = open("/dev/null", O_RDWR);
     if (devnull >= 0) {
         dup2(devnull, STDIN_FILENO);

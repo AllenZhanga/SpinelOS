@@ -102,6 +102,8 @@ bool spawn_headless_compositor_attempt(const std::string &rt_dir,
     pid_t pid = ::fork();
     if (pid == 0) {
         ::setsid();
+        ::signal(SIGCHLD, SIG_DFL);
+        ::signal(SIGPIPE, SIG_DFL);
         int log_fd = ::open(log_path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0600);
         if (log_fd >= 0) {
             ::dup2(log_fd, STDOUT_FILENO);
@@ -233,6 +235,8 @@ bool start_sandbox_dbus_daemon(const SandboxConfig &cfg,
     pid_t pid = ::fork();
     if (pid == 0) {
         ::setsid();
+        ::signal(SIGCHLD, SIG_DFL);
+        ::signal(SIGPIPE, SIG_DFL);
         int log_fd = ::open(log_path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0600);
         if (log_fd >= 0) {
             ::dup2(log_fd, STDOUT_FILENO);
@@ -983,6 +987,8 @@ void ensure_sandbox_clipboard_sync(bool enabled) {
     pid_t pid = ::fork();
     if (pid == 0) {
         ::setsid();
+        ::signal(SIGCHLD, SIG_DFL);
+        ::signal(SIGPIPE, SIG_DFL);
         ::execl(bin.c_str(), bin.c_str(), "--clip-sync", nullptr);
         ::execlp("spinel-sandbox", "spinel-sandbox", "--clip-sync", nullptr);
         _exit(127);
@@ -1025,6 +1031,8 @@ void ensure_sandbox_shell_running(const SandboxConfig &cfg,
     pid_t pid = ::fork();
     if (pid == 0) {
         ::setsid();
+        ::signal(SIGCHLD, SIG_DFL);
+        ::signal(SIGPIPE, SIG_DFL);
         ::setenv("GSK_RENDERER", "cairo", 1);
         ::unsetenv("GBM_BACKEND");
         int log_fd = ::open(log_path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0600);

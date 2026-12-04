@@ -469,6 +469,8 @@ bool read_wayland_clipboard_text(const std::string &wl_rt, const std::string &wl
         return false;
     }
     if (p == 0) {
+        ::signal(SIGCHLD, SIG_DFL);
+        ::signal(SIGPIPE, SIG_DFL);
         ::close(pipefd[0]);
         ::dup2(pipefd[1], STDOUT_FILENO);
         ::close(pipefd[1]);
@@ -479,7 +481,7 @@ bool read_wayland_clipboard_text(const std::string &wl_rt, const std::string &wl
         }
         ::setenv("XDG_RUNTIME_DIR", wl_rt.c_str(), 1);
         ::setenv("WAYLAND_DISPLAY", wl_sock.c_str(), 1);
-        ::execlp("wl-paste", "wl-paste", "--no-newline", "--type", "text/plain;charset=utf-8", nullptr);
+        ::execlp("wl-paste", "wl-paste", "--no-newline", "--type", "text", nullptr);
         _exit(127);
     }
     ::close(pipefd[1]);
@@ -505,7 +507,7 @@ bool read_wayland_clipboard_text(const std::string &wl_rt, const std::string &wl
     ::close(pipefd[0]);
     if (!eof) ::kill(p, SIGKILL);
     int status = 0;
-    ::waitpid(p, &status, WNOHANG);
+    ::waitpid(p, &status, 0);
     return eof && !out_text.empty();
 }
 
@@ -752,17 +754,31 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
                         }
                         int pipefd[2]{-1, -1};
                         if (::pipe(pipefd) == 0) {
+                            // Double-fork so wl-copy runs with default SIGCHLD/SIGPIPE (required by
+                            // wl-clipboard's internal fork()+waitpid()) without leaving zombies in hostd.
                             pid_t p = ::fork();
                             if (p == 0) {
                                 ::close(pipefd[1]);
+                                pid_t grand = ::fork();
+                                if (grand != 0) _exit(0);
+                                ::setsid();
+                                ::signal(SIGCHLD, SIG_DFL);
+                                ::signal(SIGPIPE, SIG_DFL);
                                 ::dup2(pipefd[0], STDIN_FILENO);
                                 ::close(pipefd[0]);
                                 int devnull = ::open("/dev/null", O_WRONLY);
                                 if (devnull >= 0) {
                                     ::dup2(devnull, STDOUT_FILENO);
-                                    ::dup2(devnull, STDERR_FILENO);
-                                    ::close(devnull);
                                 }
+                                std::string err_log = wl_rt + "/remote-clip.err";
+                                int errfd = ::open(err_log.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0600);
+                                if (errfd >= 0) {
+                                    ::dup2(errfd, STDERR_FILENO);
+                                    if (errfd > STDERR_FILENO) ::close(errfd);
+                                } else if (devnull >= 0) {
+                                    ::dup2(devnull, STDERR_FILENO);
+                                }
+                                if (devnull > STDERR_FILENO) ::close(devnull);
                                 ::setenv("XDG_RUNTIME_DIR", wl_rt.c_str(), 1);
                                 ::setenv("WAYLAND_DISPLAY", wl_sock.c_str(), 1);
                                 ::execlp("wl-copy", "wl-copy", "--type", "text/plain;charset=utf-8", nullptr);
@@ -788,8 +804,11 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
                                     }
                                     break;
                                 }
+                                ::close(pipefd[1]);
+                                ::waitpid(p, nullptr, 0);
+                            } else {
+                                ::close(pipefd[1]);
                             }
-                            ::close(pipefd[1]);
                         }
                     }
                     break;
@@ -945,7 +964,8 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
 
 int run_sandbox_host_daemon() {
     g_stop_hostd.store(false);
-    signal(SIGCHLD, SIG_IGN);
+    // Keep default SIGCHLD so child tools (wl-copy, wl-paste, sandbox daemons) never inherit SIG_IGN.
+    signal(SIGCHLD, SIG_DFL);
     signal(SIGPIPE, SIG_IGN);
     signal(SIGTERM, +[](int) { g_stop_hostd.store(true); });
     signal(SIGINT, +[](int) { g_stop_hostd.store(true); });
