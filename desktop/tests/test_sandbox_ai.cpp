@@ -282,7 +282,8 @@ void test_relay_crypto_and_stream() {
     EXPECT(relay_state_json().find("\"allow_host_remote\":true") != std::string::npos);
 
     EXPECT(sandbox_stream::MSG_SESSION_CONFIG == 13 && sandbox_stream::MSG_SESSION_ERROR == 14 &&
-           sandbox_stream::MSG_DISPLAY_LIST == 15 && sandbox_stream::MSG_SELECT_DISPLAY == 16);
+           sandbox_stream::MSG_DISPLAY_LIST == 15 && sandbox_stream::MSG_SELECT_DISPLAY == 16 &&
+           sandbox_stream::MSG_KEEPALIVE == 17);
 
     rc.account.clear();
     rc.token.clear();

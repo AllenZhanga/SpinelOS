@@ -23,6 +23,7 @@ enum MsgType : uint8_t {
     MSG_SESSION_ERROR  = 14, // UTF-8 error message from host before close
     MSG_DISPLAY_LIST   = 15, // host -> client UTF-8 JSON array of available outputs
     MSG_SELECT_DISPLAY = 16, // client -> host payload[0]: output index (0..N-1)
+    MSG_KEEPALIVE      = 17, // bidirectional empty keepalive for UDP liveness detection
 };
 
 struct TileEncoderState {

@@ -25,6 +25,51 @@ public enum MacToLinuxKeymap {
         return mask
     }
 
+    // Determines exact pressed state for a modifier keyCode from NSEvent.ModifierFlags,
+    // using IOKit device-dependent left/right masks when present and falling back to generic flags.
+    public static func isModifierPressed(macKeyCode: UInt16, flags: NSEvent.ModifierFlags) -> Bool? {
+        let raw = flags.rawValue
+        let leftShift: UInt = 0x0000_0002   // NX_DEVICELSHIFTKEYMASK
+        let rightShift: UInt = 0x0000_0004  // NX_DEVICERSHIFTKEYMASK
+        let leftCtrl: UInt = 0x0000_0001    // NX_DEVICELCTLKEYMASK
+        let rightCtrl: UInt = 0x0000_2000   // NX_DEVICERCTLKEYMASK
+        let leftOpt: UInt = 0x0000_0020     // NX_DEVICELALTKEYMASK
+        let rightOpt: UInt = 0x0000_0040    // NX_DEVICERALTKEYMASK
+        let leftCmd: UInt = 0x0000_0008     // NX_DEVICELCMDKEYMASK
+        let rightCmd: UInt = 0x0000_0010    // NX_DEVICERCMDKEYMASK
+
+        func checkSide(_ sideMask: UInt, pairMask: UInt, generic: NSEvent.ModifierFlags) -> Bool {
+            if !flags.contains(generic) { return false }
+            if (raw & pairMask) != 0 {
+                return (raw & sideMask) != 0
+            }
+            return true
+        }
+
+        switch Int(macKeyCode) {
+        case kVK_Shift:
+            return checkSide(leftShift, pairMask: leftShift | rightShift, generic: .shift)
+        case kVK_RightShift:
+            return checkSide(rightShift, pairMask: leftShift | rightShift, generic: .shift)
+        case kVK_Control:
+            return checkSide(leftCtrl, pairMask: leftCtrl | rightCtrl, generic: .control)
+        case kVK_RightControl:
+            return checkSide(rightCtrl, pairMask: leftCtrl | rightCtrl, generic: .control)
+        case kVK_Option:
+            return checkSide(leftOpt, pairMask: leftOpt | rightOpt, generic: .option)
+        case kVK_RightOption:
+            return checkSide(rightOpt, pairMask: leftOpt | rightOpt, generic: .option)
+        case kVK_Command:
+            return checkSide(leftCmd, pairMask: leftCmd | rightCmd, generic: .command)
+        case kVK_RightCommand:
+            return checkSide(rightCmd, pairMask: leftCmd | rightCmd, generic: .command)
+        case kVK_CapsLock:
+            return flags.contains(.capsLock)
+        default:
+            return nil
+        }
+    }
+
     private static let table: [UInt16: UInt32] = [
         UInt16(kVK_Escape): 1,        // KEY_ESC
         UInt16(kVK_ANSI_1): 2,

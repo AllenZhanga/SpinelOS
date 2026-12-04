@@ -658,3 +658,63 @@ func TestRelayEarlyFrameBufferedUntilPeerJoins(t *testing.T) {
 		t.Fatalf("expected flushed early FrameRelay after join resp, err=%v ft=%d got=%q", err, ft, string(got))
 	}
 }
+
+func TestRelayDisconnectClosesPairedPeer(t *testing.T) {
+	srv, err := NewRelayServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dial := func() (net.Conn, *bufio.Reader, *bufio.Writer) {
+		a, b := net.Pipe()
+		go srv.handleConn(a)
+		return b, bufio.NewReader(b), bufio.NewWriter(b)
+	}
+
+	c1, br1, bw1 := dial()
+	defer c1.Close()
+	sendCtrl(t, bw1, ControlMsg{
+		Type: "register", ReqID: "r1", Account: "bob", Password: "password123", DeviceID: "bob-1",
+	})
+	r1 := readResp(t, br1)
+	if r1["ok"] != true {
+		t.Fatalf("register failed: %+v", r1)
+	}
+	tok1 := r1["token"].(string)
+
+	c2, br2, bw2 := dial()
+	defer c2.Close()
+	sendCtrl(t, bw2, ControlMsg{
+		Type: "login", ReqID: "l2", Account: "bob", Password: "password123", DeviceID: "bob-2",
+	})
+	r2 := readResp(t, br2)
+	if r2["ok"] != true {
+		t.Fatalf("login failed: %+v", r2)
+	}
+	tok2 := r2["token"].(string)
+
+	sidHex := "11223344556677889900aabbccddeeff"
+	t1, tbr1, tbw1 := dial()
+	defer t1.Close()
+	sendCtrl(t, tbw1, ControlMsg{Type: "relay_join", ReqID: "j1", SessionID: sidHex, DeviceID: "bob-1", Token: tok1})
+	if jr := readResp(t, tbr1); jr["ok"] != true {
+		t.Fatalf("join1 failed: %+v", jr)
+	}
+
+	t2, tbr2, tbw2 := dial()
+	defer t2.Close()
+	sendCtrl(t, tbw2, ControlMsg{Type: "relay_join", ReqID: "j2", SessionID: sidHex, DeviceID: "bob-2", Token: tok2})
+	if jr := readResp(t, tbr2); jr["ok"] != true || jr["paired"] != true {
+		t.Fatalf("join2 failed: %+v", jr)
+	}
+
+	// Closing t1 must promptly close t2 so the paired peer detects disconnect without waiting for 90s idle timeout.
+	_ = t1.Close()
+	_ = t2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _, err = readFrame(tbr2)
+	if err == nil {
+		t.Fatalf("expected t2 read to fail after paired peer t1 disconnected")
+	}
+	if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		t.Fatalf("t2 timed out instead of receiving prompt close after peer disconnect")
+	}
+}

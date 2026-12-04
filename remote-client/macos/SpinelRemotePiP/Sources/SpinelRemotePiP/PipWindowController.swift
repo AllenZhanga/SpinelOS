@@ -20,7 +20,6 @@ private final class PipVideoCanvasView: NSView {
     private var frameHeight: Int = 0
     private var lastRenderRect: NSRect = .zero
     private var trackingArea: NSTrackingArea?
-    private var currentFlags: NSEvent.ModifierFlags = []
 
     override var acceptsFirstResponder: Bool { true }
     override var mouseDownCanMoveWindow: Bool { !takeover }
@@ -243,17 +242,13 @@ private final class PipVideoCanvasView: NSView {
     }
 
     override func flagsChanged(with event: NSEvent) {
-        guard takeover else {
-            currentFlags = event.modifierFlags
-            return
-        }
+        guard takeover else { return }
         let newFlags = event.modifierFlags
         let mods = MacToLinuxKeymap.xkbModifiers(from: newFlags, mapCommandToCtrl: mapCommandToCtrl)
-        if let evdev = MacToLinuxKeymap.evdevCode(for: event.keyCode, mapCommandToCtrl: mapCommandToCtrl) {
-            let pressed = newFlags.rawValue > currentFlags.rawValue
+        if let evdev = MacToLinuxKeymap.evdevCode(for: event.keyCode, mapCommandToCtrl: mapCommandToCtrl),
+           let pressed = MacToLinuxKeymap.isModifierPressed(macKeyCode: event.keyCode, flags: newFlags) {
             sendKey(evdev: evdev, pressed: pressed, mods: mods)
         }
-        currentFlags = newFlags
     }
 }
 
@@ -279,7 +274,9 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
     private let hostMode: Bool
     private let onClosed: () -> Void
     private let rxQueue = DispatchQueue(label: "spinel.mac.pip.rx")
+    private let txQueue = DispatchQueue(label: "spinel.mac.pip.tx", qos: .userInitiated)
     private let stopToken = StopToken()
+    private var didShutdownTunnel = false
 
     private let videoView = PipVideoCanvasView(frame: .zero)
     private let modeButton = NSButton(title: "接管键鼠", target: nil, action: nil)
@@ -352,9 +349,9 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
         super.init(window: win)
         win.delegate = self
 
-        // Send session target config and initial mode strictly in order before starting frame loop.
-        _ = tunnel.sendMsg(type: .sessionConfig, payload: Data([hostMode ? 1 : 0]))
-        _ = tunnel.sendMsg(type: .setMode, payload: SandboxModePayload.encode(takeover: hostMode, maxWidth: 0))
+        // Enqueue initial session target config, mode, and keyframe request strictly in FIFO order off the main thread.
+        sendControl(.sessionConfig, Data([hostMode ? 1 : 0]))
+        sendControl(.setMode, SandboxModePayload.encode(takeover: hostMode, maxWidth: 0))
 
         setupUI(peerName: peerName, mapCommandToCtrl: mapCommandToCtrl)
         if hostMode {
@@ -495,7 +492,7 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
 
     private func sendControl(_ type: SandboxMsgType, _ data: Data) {
         let tun = tunnel
-        DispatchQueue.global(qos: .userInitiated).async {
+        txQueue.async {
             _ = tun.sendMsg(type: type, payload: data)
         }
     }
@@ -689,47 +686,70 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
         disconnectAndClose()
     }
 
-    func disconnectAndClose() {
+    private func shutdownTunnelOnce() {
         retryTimer?.invalidate()
         retryTimer = nil
         clipTimer?.invalidate()
         clipTimer = nil
         stopToken.stop()
+        guard !didShutdownTunnel else { return }
+        didShutdownTunnel = true
         let tun = tunnel
-        DispatchQueue.global(qos: .userInitiated).async {
+        txQueue.async {
             _ = tun.sendMsg(type: .bye, payload: Data())
             tun.close()
         }
+    }
+
+    func disconnectAndClose() {
+        shutdownTunnelOnce()
         window?.close()
     }
 
     func windowWillClose(_ notification: Notification) {
-        retryTimer?.invalidate()
-        retryTimer = nil
-        clipTimer?.invalidate()
-        clipTimer = nil
-        stopToken.stop()
-        let tun = tunnel
-        DispatchQueue.global(qos: .userInitiated).async {
-            _ = tun.sendMsg(type: .bye, payload: Data())
-            tun.close()
-        }
+        shutdownTunnelOnce()
         onClosed()
     }
 
     private func startRxLoop() {
         let tun = tunnel
         let stop = stopToken
+        let tx = txQueue
         rxQueue.async { [weak self] in
             let dec = TileDecoder()
             var lastKF = Date.distantPast
+            var lastRx = Date()
+            var lastKeepaliveTx = Date()
             while !stop.isStopped, tun.isOpen {
                 guard let msg = tun.recvMsg(timeoutMs: 250) else {
-                    if dec.width == 0 && Date().timeIntervalSince(lastKF) > 1.2 {
-                        lastKF = Date()
-                        _ = tun.sendMsg(type: .keyframeReq, payload: Data())
+                    let now = Date()
+                    if tun.isUDP {
+                        if now.timeIntervalSince(lastRx) > 12.0 {
+                            tun.close()
+                            break
+                        }
+                        if now.timeIntervalSince(lastKeepaliveTx) >= 3.0 {
+                            lastKeepaliveTx = now
+                            tx.async {
+                                _ = tun.sendMsg(type: .keepalive, payload: Data())
+                            }
+                        }
+                    }
+                    if dec.width == 0 && now.timeIntervalSince(lastKF) > 1.2 {
+                        lastKF = now
+                        tx.async {
+                            _ = tun.sendMsg(type: .keyframeReq, payload: Data())
+                        }
                     }
                     continue
+                }
+                lastRx = Date()
+                if msg.type == SandboxMsgType.keepalive.rawValue {
+                    continue
+                }
+                if msg.type == SandboxMsgType.bye.rawValue {
+                    tun.close()
+                    break
                 }
                 if msg.type == SandboxMsgType.sessionError.rawValue {
                     let errStr = String(data: msg.payload, encoding: .utf8) ?? "远程主机拒绝连接"
@@ -784,7 +804,9 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
                         }
                     } else if Date().timeIntervalSince(lastKF) > 0.8 {
                         lastKF = Date()
-                        _ = tun.sendMsg(type: .keyframeReq, payload: Data())
+                        tx.async {
+                            _ = tun.sendMsg(type: .keyframeReq, payload: Data())
+                        }
                     }
                 }
             }

@@ -654,8 +654,8 @@ func (s *RelayServer) forwardRelayPayload(cc *ClientConn, payload []byte) {
 }
 
 func (s *RelayServer) cleanupConn(cc *ClientConn) {
+	var peerToClose *ClientConn
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if cc.deviceID != "" && s.online[cc.deviceID] == cc {
 		delete(s.online, cc.deviceID)
 	}
@@ -668,9 +668,14 @@ func (s *RelayServer) cleanupConn(cc *ClientConn) {
 		if p, ok := s.tunnels[cc.relaySid]; ok {
 			if p.a == cc {
 				p.a = nil
-			}
-			if p.b == cc {
+				if p.b != nil {
+					peerToClose = p.b
+				}
+			} else if p.b == cc {
 				p.b = nil
+				if p.a != nil {
+					peerToClose = p.a
+				}
 			}
 			if len(p.pending) > 0 {
 				kept := p.pending[:0]
@@ -684,10 +689,14 @@ func (s *RelayServer) cleanupConn(cc *ClientConn) {
 				p.pending = kept
 				p.pendingBytes = keptBytes
 			}
-			if p.a == nil && p.b == nil {
+			if peerToClose != nil || (p.a == nil && p.b == nil) {
 				delete(s.tunnels, cc.relaySid)
 			}
 		}
+	}
+	s.mu.Unlock()
+	if peerToClose != nil {
+		_ = peerToClose.conn.Close()
 	}
 }
 

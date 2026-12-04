@@ -19,6 +19,7 @@ public enum SandboxMsgType: UInt8, Sendable {
     case sessionError = 14
     case displayList = 15
     case selectDisplay = 16
+    case keepalive = 17
 }
 
 public struct RemoteDisplayInfo: Codable, Identifiable, Equatable, Sendable {
