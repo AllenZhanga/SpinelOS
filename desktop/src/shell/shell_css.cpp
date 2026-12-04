@@ -1,5 +1,6 @@
 #include "shell_internal.hpp"
 #include "shell/agent_island.hpp"
+#include "shell/desktop_widgets.hpp"
 #include "shell/sandbox_pip.hpp"
 
 #include <string>
@@ -340,6 +341,7 @@ void apply_native_css(NativeShellState *ns) {
         "  padding: 1px 8px;\n"
         "}\n" +
         agent_island_css(ns) +
+        desktop_widgets_css(ns) +
         sandbox_pip_css(ns);
 
     GdkDisplay *display = gdk_display_get_default();

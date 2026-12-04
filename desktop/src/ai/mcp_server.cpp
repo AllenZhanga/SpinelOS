@@ -6,6 +6,7 @@
 #include "ai/surface_spec.hpp"
 #include "ai/task_inbox.hpp"
 #include "common.hpp"
+#include "desktop_widgets_model.hpp"
 
 #include <unistd.h>
 
@@ -203,6 +204,16 @@ constexpr McpToolDef kMcpTools[] = {
         R"("async":{"type":"boolean","description":"If true, pop surface non-blockingly and return surface id immediately."},)"
         R"("timeout_ms":{"type":"integer","minimum":1000,"maximum":300000})"
         R"(},"required":["title","blocks"]})"
+    },
+    {
+        "desktop_pin_widget",
+        "Pin a live glass desktop widget onto the SpinelOS wallpaper (system_hud, clock_countdown, agent_radar, sticky_note, command_watch, drop_tool).",
+        R"({"type":"object","properties":{"id":{"type":"string"},"kind":{"type":"string"},"title":{"type":"string"},"subtitle":{"type":"string"},"content":{"type":"string"},"command":{"type":"string"},"duration_sec":{"type":"integer"}}})"
+    },
+    {
+        "desktop_remove_widget",
+        "Remove a pinned SpinelOS desktop widget by id (or pass 'all' to clear all widgets).",
+        R"({"type":"object","properties":{"id":{"type":"string"}},"required":["id"]})"
     },
 };
 
@@ -692,6 +703,37 @@ std::string dispatch_mcp_jsonrpc(const std::string &req_json, McpBusCallFn bus_c
 
         std::map<std::string, std::string> args;
         json_parse_flat_object(args_raw, args);
+
+        if (tool_name == "desktop_pin_widget") {
+            spinel::widgets::DesktopWidgetSpec w;
+            w.id = arg_str(args, "id");
+            w.kind = arg_str(args, "kind", "sticky_note");
+            w.title = arg_str(args, "title", "AI 桌面微件");
+            w.subtitle = arg_str(args, "subtitle");
+            w.content = arg_str(args, "content");
+            w.command = arg_str(args, "command");
+            w.duration_sec = static_cast<int>(std::clamp<long long>(json_scalar_i64(arg_str(args, "duration_sec", "1500"), 1500), 10LL, 86400LL));
+            if (w.kind.empty() || !spinel::widgets::is_allowed_widget_kind(w.kind)) {
+                return jsonrpc_ok(id_raw, mcp_text_result("Invalid widget kind", true));
+            }
+            if (w.kind == "command_watch") {
+                std::vector<std::string> check_argv;
+                if (!spinel::widgets::is_safe_widget_watch_command(w.command, check_argv)) {
+                    return jsonrpc_ok(id_raw, mcp_text_result("Unsafe or unsupported watch command", true));
+                }
+            }
+            bool ok = spinel::widgets::upsert_desktop_widget(w);
+            append_agent_audit(mcp_client_label(), "desktop.pin_widget", ok ? PermDecision::Allow : PermDecision::Deny, w.title);
+            return jsonrpc_ok(id_raw, mcp_text_result(ok ? "{\"pinned\":true}" : "Failed to persist widget", !ok));
+        }
+
+        if (tool_name == "desktop_remove_widget") {
+            std::string wid = arg_str(args, "id");
+            bool ok = (wid == "all") ? spinel::widgets::clear_desktop_widgets() : spinel::widgets::remove_desktop_widget(wid);
+            append_agent_audit(mcp_client_label(), "desktop.remove_widget", PermDecision::Allow, wid);
+            return jsonrpc_ok(id_raw, mcp_text_result(ok ? "{\"removed\":true}" : "Widget not found", !ok));
+        }
+
         BusCallSpec spec = map_tool_to_bus(tool_name, args, args_raw);
         if (!spec.valid) {
             if (!spec.validation_err.empty()) {

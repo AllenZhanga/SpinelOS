@@ -1216,6 +1216,7 @@ void native_shell_sync_perf(AppState *) { notify_dbus_action("org.spinelos.shell
 void native_shell_toggle_cc(AppState *) {}
 void native_shell_set_cc_visible(AppState *, bool) {}
 void native_shell_toggle_launcher(AppState *) { notify_dbus_action("org.spinelos.shell", "/org/spinelos/shell", "toggle-launcher"); }
+void native_shell_open_launcher_with_prefix(AppState *, const std::string &) {}
 void native_shell_sync_sandbox(AppState *, const std::string &action) {
     notify_dbus_action("org.spinelos.shell", "/org/spinelos/shell", "sync-sandbox", false,
                        action.empty() ? "sync" : action.c_str());

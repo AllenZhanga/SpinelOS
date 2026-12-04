@@ -4,7 +4,10 @@
 #include "ai/json_util.hpp"
 #include "ai/task_inbox.hpp"
 #include "common.hpp"
+#include "desktop_widgets_model.hpp"
 
+#include <curl/curl.h>
+#include <fstream>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -46,7 +49,9 @@ void print_usage() {
         "  spinel-agent-ctl mcp-snippet [antigravity|codex|claude|gemini|deepseek|json]\n"
         "  spinel-agent-ctl mcp-install <antigravity|codex|claude|gemini|deepseek>\n"
         "  spinel-agent-ctl wrap --agent <name> [--repo <dir>] [--task <task_id>] [--title <text>] [--sandbox] -- <cmd...>\n"
-        "  spinel-agent-ctl doctor [--json]\n";
+        "  spinel-agent-ctl doctor [--json]\n"
+        "  spinel-agent-ctl ime-magic --mode <en|zh|cmd|ai> --query <text>\n"
+        "  spinel-agent-ctl widget-forge [--id <wid>] <prompt>\n";
 }
 
 bool try_bus_or_print(const std::string &req_json, std::string &resp_out, int timeout_ms = 5000) {
@@ -92,6 +97,133 @@ void report_session_hybrid(const spinel::ai::AgentSessionInfo &info, std::string
 
 void print_mcp_snippet(const std::string &target) {
     std::cout << spinel::ai::build_mcp_client_snippet(target);
+}
+
+size_t ctl_curl_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
+    auto *buf = static_cast<std::string *>(userdata);
+    size_t total = size * nmemb;
+    if (buf->size() + total > 512 * 1024) return 0;
+    buf->append(ptr, total);
+    return total;
+}
+
+std::string build_ctl_completions_url(std::string base) {
+    base = trim_copy(base);
+    while (!base.empty() && base.back() == '/') base.pop_back();
+    if (base.empty()) base = "https://api.deepseek.com";
+    if (base.size() >= 17 && base.compare(base.size() - 17, 17, "/chat/completions") == 0) return base;
+    if (base.size() >= 3 && base.compare(base.size() - 3, 3, "/v1") == 0) return base + "/chat/completions";
+    return base + "/v1/chat/completions";
+}
+
+bool call_openai_compat_simple(const std::string &sys_prompt,
+                               const std::string &user_prompt,
+                               std::string &out_content,
+                               std::string &out_err,
+                               long timeout_sec = 8) {
+    out_content.clear();
+    out_err.clear();
+    std::string conf_dir = []() {
+        const char *xdg = std::getenv("XDG_CONFIG_HOME");
+        return ((xdg && *xdg) ? std::string(xdg) : (home_dir() + "/.config")) + "/spinelos";
+    }();
+    std::string api_base = "https://api.deepseek.com";
+    std::string model = "deepseek-chat";
+    std::string api_key;
+
+    auto read_kv = [](const std::string &p, auto cb) {
+        std::ifstream ifs(p);
+        std::string line;
+        while (std::getline(ifs, line)) {
+            auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            cb(trim_copy(line.substr(0, eq)), trim_copy(line.substr(eq + 1)));
+        }
+    };
+    read_kv(conf_dir + "/ai_engine.conf", [&](const std::string &k, const std::string &v) {
+        if (k == "api_base" && !v.empty()) api_base = v;
+        else if (k == "model" && !v.empty()) model = v;
+    });
+    read_kv(conf_dir + "/ai_secret.conf", [&](const std::string &k, const std::string &v) {
+        if (k == "api_key" && !v.empty()) api_key = v;
+    });
+    if (api_key.empty()) {
+        if (const char *ek = std::getenv("DEEPSEEK_API_KEY"); ek && *ek) api_key = trim_copy(ek);
+    }
+    if (api_key.empty()) {
+        out_err = "请先在「设置 → 权限与安全」配置 DeepSeek API Key";
+        return false;
+    }
+
+    curl_global_init(CURL_GLOBAL_DEFAULT);
+    CURL *curl = curl_easy_init();
+    if (!curl) {
+        out_err = "CURL 初始化失败";
+        return false;
+    }
+    std::string url = build_ctl_completions_url(api_base);
+    std::ostringstream body;
+    body << "{\"model\":\"" << json_escape(model)
+         << "\",\"temperature\":0.2,\"max_tokens\":256,\"messages\":["
+         << "{\"role\":\"system\",\"content\":\"" << json_escape(sys_prompt) << "\"},"
+         << "{\"role\":\"user\",\"content\":\"" << json_escape(user_prompt) << "\"}"
+         << "]}";
+    std::string req_str = body.str();
+    std::string resp_str;
+
+    struct curl_slist *hdrs = nullptr;
+    hdrs = curl_slist_append(hdrs, "Content-Type: application/json");
+    std::string auth = "Authorization: Bearer " + api_key;
+    hdrs = curl_slist_append(hdrs, auth.c_str());
+
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, req_str.c_str());
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(req_str.size()));
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, ctl_curl_write_cb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &resp_str);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout_sec);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 4L);
+
+    CURLcode cc = curl_easy_perform(curl);
+    long http_code = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
+    curl_slist_free_all(hdrs);
+    curl_easy_cleanup(curl);
+
+    if (cc != CURLE_OK) {
+        out_err = std::string("网络错误: ") + curl_easy_strerror(cc);
+        return false;
+    }
+    if (http_code < 200 || http_code >= 300) {
+        out_err = "模型返回 HTTP " + std::to_string(http_code);
+        return false;
+    }
+
+    std::string choices_raw;
+    spinel::ai::json_parse_object_str(resp_str, [&](const std::string &k, const std::string &, const std::string &raw) {
+        if (k == "choices" && !raw.empty() && raw.front() == '[') choices_raw = raw;
+    });
+    bool got = false;
+    if (!choices_raw.empty()) {
+        spinel::ai::json_parse_array_str(choices_raw, [&](const std::string &el) {
+            if (got) return;
+            std::string msg_raw;
+            spinel::ai::json_parse_object_str(el, [&](const std::string &k, const std::string &, const std::string &raw) {
+                if (k == "message" && !raw.empty() && raw.front() == '{') msg_raw = raw;
+            });
+            if (!msg_raw.empty()) {
+                spinel::ai::json_parse_object_str(msg_raw, [&](const std::string &mk, const std::string &mv, const std::string &) {
+                    if (mk == "content") { out_content = mv; got = true; }
+                });
+            }
+        });
+    }
+    if (out_content.empty()) {
+        out_err = "模型响应为空";
+        return false;
+    }
+    return true;
 }
 
 }  // namespace
@@ -537,6 +669,99 @@ int main(int argc, char **argv) {
             std::cout << "结论: " << rows.size() << " 项检查 (fails=" << fails << ", warns=" << warns << ")\n";
         }
         return fails > 0 ? 1 : 0;
+    }
+
+    if (sub == "ime-magic") {
+        std::string mode = "en", query;
+        for (int i = 2; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--mode" && i + 1 < argc) mode = argv[++i];
+            else if (a == "--query" && i + 1 < argc) query = argv[++i];
+            else if (query.empty() && !a.empty() && a[0] != '-') query = a;
+        }
+        if (trim_copy(query).empty()) {
+            std::cout << "ERR:请输入查询内容\n";
+            return 1;
+        }
+        std::string sys_prompt;
+        if (mode == "en") {
+            sys_prompt = "Translate the user text into natural idiomatic English. Output ONLY 1 to 3 variations, one per line. No numbering, no quotes, no markdown.";
+        } else if (mode == "zh") {
+            sys_prompt = "Translate the user text into natural concise Chinese. Output ONLY 1 to 3 variations, one per line. No numbering, no quotes, no markdown.";
+        } else if (mode == "cmd") {
+            sys_prompt = "Output ONLY 1 to 3 concise Linux (Arch Linux / systemd / bash) commands matching the user's intent, one command per line. No explanation, no markdown, no numbering.";
+        } else {
+            sys_prompt = "Complete, polish, or answer concisely for inline text insertion. Output 1 to 3 clean candidate lines, one per line, no numbering, no markdown.";
+        }
+        std::string raw_out, err;
+        if (!call_openai_compat_simple(sys_prompt, query, raw_out, err, 8)) {
+            std::cout << "ERR:" << err << "\n";
+            return 1;
+        }
+        int emitted = 0;
+        std::istringstream iss(raw_out);
+        std::string line;
+        while (std::getline(iss, line) && emitted < 4) {
+            std::string c = trim_copy(line);
+            if (c.empty() || c.rfind("```", 0) == 0) continue;
+            if (c.size() > 3 && std::isdigit(static_cast<unsigned char>(c[0])) &&
+                (c[1] == '.' || c[1] == ')') && c[2] == ' ') {
+                c = trim_copy(c.substr(3));
+            }
+            if (!c.empty()) {
+                std::cout << c << "\n";
+                ++emitted;
+            }
+        }
+        return emitted > 0 ? 0 : 1;
+    }
+
+    if (sub == "widget-forge") {
+        std::string wid, prompt;
+        for (int i = 2; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--id" && i + 1 < argc) wid = argv[++i];
+            else {
+                if (!prompt.empty()) prompt.push_back(' ');
+                prompt += a;
+            }
+        }
+        auto spec = spinel::widgets::forge_widget_from_natural_language(prompt);
+        if (!wid.empty()) spec.id = wid;
+        std::string raw_out, err;
+        const std::string sys =
+            "Compile the user request into ONE SpinelOS desktop widget JSON object and output raw JSON ONLY: "
+            "{\"kind\":\"system_hud|clock_countdown|agent_radar|sticky_note|command_watch|drop_tool\","
+            "\"title\":\"short title\",\"subtitle\":\"short hint\",\"content\":\"note body if sticky_note\","
+            "\"command\":\"safe read-only command if command_watch (nvidia-smi/df/free/ss/docker ps/ip/sensors)\","
+            "\"duration_sec\":1500}";
+        if (!trim_copy(prompt).empty() && call_openai_compat_simple(sys, prompt, raw_out, err, 10)) {
+            size_t b = raw_out.find('{');
+            size_t e = raw_out.rfind('}');
+            if (b != std::string::npos && e != std::string::npos && e > b) {
+                spinel::widgets::DesktopWidgetSpec ai_spec = spec;
+                std::string obj = raw_out.substr(b, e - b + 1);
+                spinel::ai::json_parse_object_str(obj, [&](const std::string &k, const std::string &v, const std::string &) {
+                    if (k == "kind" && spinel::widgets::is_allowed_widget_kind(v)) ai_spec.kind = v;
+                    else if (k == "title" && !v.empty()) ai_spec.title = v;
+                    else if (k == "subtitle") ai_spec.subtitle = v;
+                    else if (k == "content") ai_spec.content = v;
+                    else if (k == "command") ai_spec.command = v;
+                    else if (k == "duration_sec") {
+                        int d = static_cast<int>(spinel::ai::json_scalar_i64(v, 1500));
+                        if (d >= 10 && d <= 86400) ai_spec.duration_sec = d;
+                    }
+                });
+                std::vector<std::string> check_argv;
+                if (ai_spec.kind != "command_watch" ||
+                    spinel::widgets::is_safe_widget_watch_command(ai_spec.command, check_argv)) {
+                    spec = std::move(ai_spec);
+                }
+            }
+        }
+        bool saved = spinel::widgets::upsert_desktop_widget(spec);
+        std::cout << (saved ? "{\"ok\":true,\"id\":\"" + json_escape(spec.id) + "\"}\n" : "{\"ok\":false}\n");
+        return saved ? 0 : 1;
     }
 
     if (sub == "wrap") {

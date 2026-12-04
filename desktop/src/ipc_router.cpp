@@ -5,6 +5,7 @@
 #include "ai/os_atomics.hpp"
 #include "common.hpp"
 #include "desktop_apps.hpp"
+#include "desktop_widgets_model.hpp"
 #include "native_shell.hpp"
 #include "sandbox_manager.hpp"
 #include "steam_library.hpp"
@@ -940,6 +941,12 @@ bool dispatch_ipc_command(AppState *state,
         {"clip:clear", +[](AppState *, const IpcRequest &, const IpcHostActions &) {
             clear_clipboard_history();
         }},
+        {"widget:clear", +[](AppState *, const IpcRequest &, const IpcHostActions &) {
+            spinel::widgets::clear_desktop_widgets();
+        }},
+        {"launcher:open-widget", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
+            native_shell_open_launcher_with_prefix(s, "微件 ");
+        }},
         {"workspace:next", +[](AppState *, const IpcRequest &, const IpcHostActions &a) {
             if (a.workspace_step) a.workspace_step(1);
         }},
@@ -1212,6 +1219,29 @@ bool dispatch_ipc_command(AppState *state,
             if (idx1 >= 1 && a.workspace_switch) {
                 a.workspace_switch(idx1);
             }
+        }},
+        {"widget:add:", +[](AppState *, const IpcRequest &r, const IpcHostActions &) {
+            std::string kind = arg_or_param(r, "widget:add:", {"kind", "id"});
+            if (kind.empty()) kind = "system_hud";
+            spinel::widgets::upsert_desktop_widget(spinel::widgets::make_preset_widget(kind));
+        }},
+        {"widget:forge:", +[](AppState *, const IpcRequest &r, const IpcHostActions &) {
+            std::string prompt = arg_or_param(r, "widget:forge:", {"prompt", "query", "text"});
+            if (prompt.empty()) return;
+            auto spec = spinel::widgets::forge_widget_from_natural_language(prompt);
+            spinel::widgets::upsert_desktop_widget(spec);
+            if (spec.kind == "sticky_note") {
+                std::string ctl = fs::exists("/usr/local/bin/spinel-agent-ctl")
+                    ? "/usr/local/bin/spinel-agent-ctl"
+                    : (has_executable("spinel-agent-ctl") ? "spinel-agent-ctl" : "");
+                if (!ctl.empty()) {
+                    spawn_argv_detached({ctl, "widget-forge", "--id", spec.id, prompt});
+                }
+            }
+        }},
+        {"widget:remove:", +[](AppState *, const IpcRequest &r, const IpcHostActions &) {
+            std::string id = arg_or_param(r, "widget:remove:", {"id"});
+            if (!id.empty()) spinel::widgets::remove_desktop_widget(id);
         }},
     };
 

@@ -15,6 +15,7 @@ void native_shell_sync_perf(AppState *) {}
 void native_shell_toggle_cc(AppState *) {}
 void native_shell_set_cc_visible(AppState *, bool) {}
 void native_shell_toggle_launcher(AppState *) {}
+void native_shell_open_launcher_with_prefix(AppState *, const std::string &) {}
 void native_shell_sync_sandbox(AppState *, const std::string &) {}
 void native_shell_show_osd(AppState *, const std::string &, int, bool) {}
 void handle_shell_command(AppState *, const std::string &) {}

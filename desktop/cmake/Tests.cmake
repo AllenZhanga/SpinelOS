@@ -95,6 +95,7 @@ add_executable(spinel-tests
     src/temp_memory.cpp
     src/theme_manager.cpp
     src/desktop_apps.cpp
+    src/desktop_widgets_model.cpp
     src/steam_library.cpp
     src/spinel_dialog.cpp
     src/shell/sni_tray.cpp

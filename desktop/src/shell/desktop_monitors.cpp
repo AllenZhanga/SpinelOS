@@ -1,4 +1,5 @@
 #include "shell_internal.hpp"
+#include "shell/desktop_widgets.hpp"
 #include "common.hpp"
 #include "desktop_icon_layout.hpp"
 #include "spinel_dialog.hpp"
@@ -233,6 +234,12 @@ void build_desktop_popover(NativeShellState *ns) {
         {"新建文件夹", "desktop:new-folder"},
         {"在文件管理中打开桌面", "desktop:open-folder"},
         {"打开终端", "launch:terminal"},
+        {nullptr, nullptr},
+        {"✦ 添加桌面微件 · 系统监控 HUD", "widget:add:system_hud"},
+        {"✦ 添加桌面微件 · 25分钟专注倒计时", "widget:add:clock_countdown"},
+        {"✦ 添加桌面微件 · 图片转 WebP 投递盒", "widget:add:drop_tool"},
+        {"✦ 一句话捏桌面微件 (Alt+Space)...", "launcher:open-widget"},
+        {"清空桌面微件", "widget:clear"},
         {nullptr, nullptr},
         {"刷新桌面", "telemetry:refresh"},
         {"更换壁纸与外观...", "settings:open:appearance"},
@@ -672,6 +679,7 @@ void build_native_desktop(GtkApplication *app, NativeShellState *ns) {
     if (ns->desktop_dir_monitor) {
         g_signal_connect(ns->desktop_dir_monitor, "changed", G_CALLBACK(on_desktop_dir_changed), ns);
     }
+    init_desktop_widgets(ns);
     gtk_window_present(win);
 }
 

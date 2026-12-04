@@ -35,7 +35,7 @@ if(SPINEL_BUILD_SHELL OR SPINEL_BUILD_WEBUI OR SPINEL_BUILD_SANDBOX OR BUILD_TES
     find_package(OpenSSL REQUIRED)
     pkg_check_modules(ZLIB REQUIRED IMPORTED_TARGET zlib)
 endif()
-if(SPINEL_BUILD_WEBUI OR BUILD_TESTING)
+if(SPINEL_BUILD_WEBUI OR SPINEL_BUILD_AGENT_TOOLS OR BUILD_TESTING)
     find_package(CURL REQUIRED)
 endif()
 if(SPINEL_BUILD_SHELL OR SPINEL_BUILD_SANDBOX)
@@ -190,6 +190,7 @@ add_executable(spinel-shell
     src/steam_library.cpp
     ${SPINEL_SYS_SOURCES}
     src/desktop_apps.cpp
+    src/desktop_widgets_model.cpp
     src/wine_launcher.cpp
     src/temp_memory.cpp
     src/theme_manager.cpp
@@ -199,6 +200,7 @@ add_executable(spinel-shell
     src/shell/sni_tray.cpp
     src/shell/xembed_tray.cpp
     src/shell/desktop_monitors.cpp
+    src/shell/desktop_widgets.cpp
     src/shell/dock.cpp
     src/shell/launcher.cpp
     src/shell/shell_css.cpp
@@ -289,6 +291,7 @@ add_executable(spinel-webui
     ${SPINEL_SYS_SOURCES}
     src/installer.cpp
     src/desktop_apps.cpp
+    src/desktop_widgets_model.cpp
     src/wine_launcher.cpp
     src/temp_memory.cpp
     src/app_store.cpp
@@ -448,6 +451,7 @@ endif()
 if(SPINEL_BUILD_AGENT_TOOLS)
 add_executable(spinel-agent-ctl
     src/ai/spinel_agent_ctl.cpp
+    src/desktop_widgets_model.cpp
     src/ai/json_util.cpp
     src/ai/agent_perms.cpp
     src/ai/agent_tracker.cpp
@@ -460,6 +464,8 @@ target_include_directories(spinel-agent-ctl PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
 
+target_link_libraries(spinel-agent-ctl PRIVATE CURL::libcurl)
+
 target_compile_options(spinel-agent-ctl PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -O2>
 )
@@ -467,6 +473,7 @@ target_compile_options(spinel-agent-ctl PRIVATE
 add_executable(spinel-os-mcp
     src/ai/spinel_os_mcp.cpp
     src/ai/mcp_server.cpp
+    src/desktop_widgets_model.cpp
     src/ai/json_util.cpp
     src/ai/agent_perms.cpp
     src/ai/agent_tracker.cpp

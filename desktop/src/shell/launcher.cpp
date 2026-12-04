@@ -182,9 +182,21 @@ void populate_launcher_results(NativeShellState *ns, const std::string &query) {
     std::string q = to_lower_copy(raw_trimmed);
 
     bool explicit_ai = false;
+    bool explicit_widget = false;
+    std::string widget_query;
     std::string ai_query = raw_trimmed;
     if (!raw_trimmed.empty()) {
-        if (raw_trimmed[0] == '?') {
+        if (raw_trimmed.rfind("微件 ", 0) == 0 || raw_trimmed.rfind("微件：", 0) == 0 || raw_trimmed.rfind("微件:", 0) == 0) {
+            explicit_widget = true;
+            widget_query = trim_copy(raw_trimmed.substr(raw_trimmed.rfind("微件 ", 0) == 0 ? 7 : 7));
+            if (widget_query.empty() && raw_trimmed.size() > 6) widget_query = trim_copy(raw_trimmed.substr(6));
+        } else if (q.rfind("widget ", 0) == 0) {
+            explicit_widget = true;
+            widget_query = trim_copy(raw_trimmed.substr(7));
+        } else if (q.rfind("w: ", 0) == 0 || q.rfind("w:", 0) == 0) {
+            explicit_widget = true;
+            widget_query = trim_copy(raw_trimmed.substr(2));
+        } else if (raw_trimmed[0] == '?') {
             explicit_ai = true;
             ai_query = trim_copy(raw_trimmed.substr(1));
         } else if (raw_trimmed.rfind("？", 0) == 0) {
@@ -262,7 +274,21 @@ void populate_launcher_results(NativeShellState *ns, const std::string &query) {
         gtk_list_box_append(GTK_LIST_BOX(ns->launcher_list), row);
     };
 
-    const bool show_ai_rows = !ai_query.empty() && (explicit_ai || matches.empty());
+    const bool show_widget_row = explicit_widget ||
+        (!q.empty() && (q.find("微件") != std::string::npos || q.find("widget") != std::string::npos));
+    if (show_widget_row) {
+        std::string wdesc = explicit_widget ? widget_query : raw_trimmed;
+        append_action_row(
+            wdesc.empty() ? "✦ 捏出桌面常驻微件（输入：GPU监控 / 25分钟倒计时 / 图片转WebP）"
+                          : ("✦ 捏出桌面常驻微件: " + wdesc),
+            "实时生成玻璃态桌面小组件，钉在壁纸右上角（支持拖拽与右击融化移除）",
+            wdesc.empty() ? "widget:add:system_hud" : ("widget:forge:" + wdesc),
+            "钉到桌面 ↵",
+            "",
+            "settings");
+    }
+
+    const bool show_ai_rows = !explicit_widget && !ai_query.empty() && (explicit_ai || matches.empty());
     if (show_ai_rows) {
         append_action_row(
             "✦ 生成 AI 瞬态操作卡: " + ai_query,
@@ -288,7 +314,7 @@ void populate_launcher_results(NativeShellState *ns, const std::string &query) {
             "settings");
     }
 
-    const bool has_rows = show_ai_rows || !matches.empty();
+    const bool has_rows = show_widget_row || show_ai_rows || !matches.empty();
     if (ns->launcher_scroll) {
         gtk_widget_set_visible(ns->launcher_scroll, has_rows ? TRUE : FALSE);
         if (GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(ns->launcher_scroll))) {
@@ -336,6 +362,14 @@ void set_launcher_visible(NativeShellState *ns, bool visible) {
         gtk_layer_set_keyboard_mode(ns->launcher_win, GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
         gtk_widget_set_visible(GTK_WIDGET(ns->launcher_win), FALSE);
     }
+}
+
+void open_launcher_with_prefix(NativeShellState *ns, const std::string &prefix) {
+    if (!ns || !ns->launcher_win || !ns->launcher_entry) return;
+    set_launcher_visible(ns, true);
+    gtk_editable_set_text(GTK_EDITABLE(ns->launcher_entry), prefix.c_str());
+    gtk_editable_set_position(GTK_EDITABLE(ns->launcher_entry), -1);
+    populate_launcher_results(ns, prefix);
 }
 
 void build_native_launcher(GtkApplication *app, NativeShellState *ns) {
@@ -397,7 +431,7 @@ void build_native_launcher(GtkApplication *app, NativeShellState *ns) {
     GtkWidget *entry = gtk_entry_new();
     gtk_widget_add_css_class(entry, "spinel-launcher-entry");
     gtk_entry_set_has_frame(GTK_ENTRY(entry), FALSE);
-    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "搜索应用、Steam 游戏、设置，或输入 ? / ai 唤起 AI 瞬态助手...");
+    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "搜索应用/设置，输入 ? 问 AI，或输入 微件 <描述> 捏桌面小组件...");
     gtk_widget_set_hexpand(entry, TRUE);
 
     GtkWidget *esc_hint = gtk_label_new("Esc");
@@ -494,4 +528,10 @@ void native_shell_toggle_launcher(AppState *state) {
     bool vis = gtk_widget_get_visible(GTK_WIDGET(state->native->launcher_win));
     if (!vis) shell_internal::close_switcher(state->native, false);
     shell_internal::set_launcher_visible(state->native, !vis);
+}
+
+void native_shell_open_launcher_with_prefix(AppState *state, const std::string &prefix) {
+    if (!state || !state->native || !state->native->launcher_win) return;
+    shell_internal::close_switcher(state->native, false);
+    shell_internal::open_launcher_with_prefix(state->native, prefix);
 }

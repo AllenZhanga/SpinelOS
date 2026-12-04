@@ -3,11 +3,13 @@
 #include "ime/user_dictionary.hpp"
 #include "ime/preferences.hpp"
 #include "ime/input_rules.hpp"
+#include "ime/magic_commands.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <iostream>
 #include <fstream>
 #include <limits>
@@ -826,6 +828,63 @@ void test_typo_fuzzy_and_partial_ranking() {
     }
 }
 
+void test_magic_commands() {
+    std::string out;
+    EXPECT(evaluate_magic_calc("(1920*1080)/4", out) && out == "518400");
+    EXPECT(evaluate_magic_calc("2^10 + 24", out) && out == "1048");
+    EXPECT(!evaluate_magic_calc("1/0", out));
+    EXPECT(!evaluate_magic_calc("abc", out));
+
+    const auto cmd8080 = search_magic_local_commands("8080");
+    EXPECT(!cmd8080.empty() && cmd8080[0].commit_text == "ss -tulpn | grep :8080");
+    EXPECT(!search_magic_local_commands("gpu").empty());
+
+    const auto clip_path = std::filesystem::temp_directory_path() /
+                           ("spinel-ime-clip-test-" + std::to_string(getpid()) + ".tsv");
+    {
+        std::ofstream ofs(clip_path);
+        ofs << "1700000001\tghp_secret_token_alpha\n"
+            << "1700000002\tmulti\\nline\\tclip\n";
+    }
+    const auto clip_hits = search_magic_clipboard("token", clip_path.string());
+    EXPECT(clip_hits.size() == 1 && clip_hits[0].commit_text == "ghp_secret_token_alpha");
+    const auto clip_ml = search_magic_clipboard("multi", clip_path.string());
+    EXPECT(clip_ml.size() == 1 && clip_ml[0].commit_text == "multi\nline\tclip");
+
+    MagicSession magic(7);
+    magic.set_clipboard_history_path(clip_path.string());
+    EXPECT(magic.try_start('/'));
+    auto sp = magic.handle_space();
+    EXPECT(sp.consumed && sp.committed == "/" && !magic.active());
+
+    // Path literal falls back cleanly on Enter
+    EXPECT(magic.try_start('/'));
+    for (char c : std::string("etc/hosts")) magic.handle_char(c);
+    auto ent = magic.handle_enter();
+    EXPECT(ent.consumed && ent.committed == "/etc/hosts" && !magic.active());
+
+    // /calc appends digits instead of picking candidate index, then Space commits evaluated result
+    EXPECT(magic.try_start('/'));
+    for (char c : std::string("calc 3+4*2")) magic.handle_char(c);
+    auto calc_commit = magic.handle_space();
+    EXPECT(calc_commit.consumed && calc_commit.committed == "11");
+
+    // /en + Tab triggers async AI; stale generation is ignored
+    EXPECT(magic.try_start('/'));
+    for (char c : std::string("en hello")) magic.handle_char(c);
+    auto ai_act = magic.handle_tab();
+    EXPECT(ai_act.consumed && ai_act.trigger_ai && ai_act.ai_mode == "en" && ai_act.ai_query == "hello");
+    magic.apply_async_ai_results(ai_act.ai_generation - 1, {"stale"});
+    EXPECT(magic.loading_ai());
+    magic.apply_async_ai_results(ai_act.ai_generation, {"Hello there!", "Hi!"});
+    EXPECT(!magic.loading_ai());
+    auto pick_ai = magic.handle_space();
+    EXPECT(pick_ai.consumed && pick_ai.committed == "Hello there!");
+
+    std::error_code ec;
+    std::filesystem::remove(clip_path, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -838,6 +897,7 @@ int main() {
     test_user_dictionary();
     test_preferences();
     test_typo_fuzzy_and_partial_ranking();
+    test_magic_commands();
     if (failures) {
         std::cerr << failures << " input method assertion(s) failed\n";
         return 1;

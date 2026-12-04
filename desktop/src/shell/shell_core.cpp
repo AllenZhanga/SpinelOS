@@ -1,5 +1,6 @@
 #include "shell_internal.hpp"
 #include "shell/agent_island.hpp"
+#include "shell/desktop_widgets.hpp"
 #include "shell/sni_tray.hpp"
 #include "shell/xembed_tray.hpp"
 #include "shell/sandbox_pip.hpp"
@@ -1266,6 +1267,7 @@ void init_native_shell(GtkApplication *app, AppState *state) {
 void shutdown_native_shell(AppState *state) {
     if (!state || !state->native) return;
     NativeShellState *ns = state->native;
+    shell_internal::shutdown_desktop_widgets(ns);
     shutdown_sandbox_pip(ns);
     shell_internal::shutdown_agent_island(ns);
     spinel::ai::stop_agent_bus_server();

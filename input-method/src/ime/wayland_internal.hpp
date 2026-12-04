@@ -5,6 +5,7 @@
 #include "text_state.hpp"
 #include "supervisor.hpp"
 #include "session.hpp"
+#include "magic_commands.hpp"
 #include "input_rules.hpp"
 #include "user_dictionary.hpp"
 #include "candidate_window.hpp"
@@ -23,6 +24,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <csignal>
 #include <cstring>
@@ -90,6 +92,8 @@ struct Seat {
     xkb_state *state = nullptr;
     Decoder decoder;
     Session session;
+    MagicSession magic;
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
     std::unordered_map<std::uint32_t, bool> down;
     std::set<std::uint32_t> emulated_down;
     std::deque<Packet> outgoing;
@@ -143,6 +147,8 @@ struct Seat {
     void queue_input(Input input);
     void key(std::uint32_t time, std::uint32_t code, std::uint32_t pressed);
     bool process_symbol(std::uint32_t code);
+    void apply_magic_action(const MagicAction &act);
+    void launch_magic_ai_async(const std::string &mode, const std::string &query, std::uint64_t gen);
     void publish(const KeyResult &result);
     void enqueue(Packet packet);
     void schedule_flush();

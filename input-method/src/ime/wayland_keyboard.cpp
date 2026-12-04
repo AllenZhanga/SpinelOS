@@ -126,15 +126,52 @@ bool Seat::process_symbol(std::uint32_t code) {
     const auto symbol = xkb_state_key_get_one_sym(state, code + 8);
     const auto modifier = [&](const char *name) { return xkb_state_mod_name_is_active(state, name, XKB_STATE_MODS_EFFECTIVE) > 0; };
     if (modifier(XKB_MOD_NAME_CTRL) && !modifier(XKB_MOD_NAME_ALT) && !modifier(XKB_MOD_NAME_LOGO) && symbol == XKB_KEY_space) {
+        magic.clear();
         publish(session.set_chinese(!session.chinese()));
         return true;
     }
     if (modifier(XKB_MOD_NAME_CTRL) || modifier(XKB_MOD_NAME_ALT) || modifier(XKB_MOD_NAME_LOGO) || modifier(XKB_MOD_NAME_CAPS)) {
+        if (magic.active()) {
+            std::string raw = magic.buffer();
+            magic.clear();
+            publish({true, std::move(raw), false});
+        }
         if (session.composing()) publish(session.handle(Key::Enter));
         return false;
     }
     if (!session.chinese()) return false;
     const auto character = xkb_state_key_get_utf32(state, code + 8);
+    if (magic.active()) {
+        MagicAction act;
+        switch (symbol) {
+            case XKB_KEY_Escape: act = magic.handle_escape(); break;
+            case XKB_KEY_BackSpace: act = magic.handle_backspace(); break;
+            case XKB_KEY_Return: case XKB_KEY_KP_Enter: act = magic.handle_enter(); break;
+            case XKB_KEY_Tab: case XKB_KEY_ISO_Left_Tab: act = magic.handle_tab(); break;
+            case XKB_KEY_space: act = magic.handle_space(); break;
+            case XKB_KEY_Up: act = magic.handle_nav(-1); break;
+            case XKB_KEY_Down: act = magic.handle_nav(+1); break;
+            case XKB_KEY_Page_Up: act = magic.handle_page(-1); break;
+            case XKB_KEY_Page_Down: act = magic.handle_page(+1); break;
+            default: {
+                char literal[16]{};
+                const int len = xkb_state_key_get_utf8(state, code + 8, literal, sizeof(literal));
+                if (len > 0 && len < static_cast<int>(sizeof(literal)) &&
+                    !(len == 1 && static_cast<unsigned char>(literal[0]) < 0x20)) {
+                    act = magic.handle_utf8(std::string(literal, static_cast<std::size_t>(len)));
+                } else {
+                    act.consumed = true;
+                }
+                break;
+            }
+        }
+        apply_magic_action(act);
+        return true;
+    }
+    if (!session.composing() && !magic.active() && character == '/' && magic.try_start('/')) {
+        publish({true, {}, false});
+        return true;
+    }
     const auto key = composition_key(symbol, character, session.composing());
     auto result = session.handle(key, static_cast<char>(character));
     if (result.consumed) { publish(result); return true; }
@@ -192,7 +229,10 @@ void Seat::key(std::uint32_t time, std::uint32_t code, std::uint32_t pressed) {
         const bool consumed = route != down.end() && route->second;
         if (!consumed) forward_key(time, code, pressed);
         down.erase(code);
-        if (shift && shift_tap && time - shift_time < 400 && owner.options.shift_switch) publish(session.set_chinese(!session.chinese()));
+        if (shift && shift_tap && time - shift_time < 400 && owner.options.shift_switch) {
+            magic.clear();
+            publish(session.set_chinese(!session.chinese()));
+        }
         if (shift) shift_tap = false;
     } else {
         stop_repeat();
