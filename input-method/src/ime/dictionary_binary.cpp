@@ -312,4 +312,35 @@ std::vector<DictionaryMatch> Dictionary::mapped_matches(const PinyinInput &input
     return result;
 }
 
+std::vector<std::size_t> Dictionary::mapped_exact_words(std::string_view letters, std::size_t limit) const {
+    const auto &map = *mapping_;
+    std::size_t node = 0;
+    for (std::size_t pos = 0; pos < letters.size();) {
+        const auto *parent = map.record(1, node, node_size);
+        std::optional<std::size_t> target;
+        std::size_t advance = 0;
+        const auto remaining = letters.substr(pos);
+        for (std::size_t i = 0; i < get32(parent + 4); ++i) {
+            const auto *edge = map.record(2, get32(parent) + i, edge_size);
+            const auto label = map.string(get32(edge), get32(edge + 4));
+            if (remaining.starts_with(label)) {
+                target = get32(edge + 8);
+                advance = label.size();
+                break;
+            }
+        }
+        if (!target) return {};
+        node = *target;
+        pos += advance;
+    }
+    const auto *entry = map.record(1, node, node_size);
+    const auto total = static_cast<std::size_t>(get32(entry + 12));
+    const auto count = std::min(limit, total);
+    std::vector<std::size_t> result;
+    result.reserve(count);
+    const auto offset = get32(entry + 8);
+    for (std::size_t i = 0; i < count; ++i) result.push_back(get32(map.record(3, offset + i, 4)));
+    return result;
+}
+
 }  // namespace spinel::ime

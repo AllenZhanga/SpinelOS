@@ -12,7 +12,7 @@ function createSettings() {
   const commands = [];
   const elements = new Map();
   for (const id of ["ime-status-chip", "ime-mode-desc", "ime-dict-status", "ime-dictionary",
-    "ime-page-size", "ime-shift-switch", "btn-ime-ice", "ime-script", "ime-maintenance"]) {
+    "ime-page-size", "ime-shift-switch", "ime-fuzzy-pinyin", "btn-ime-ice", "ime-script", "ime-maintenance"]) {
     const attributes = new Map();
     const classes = new Set();
     const events = new Map();
@@ -47,30 +47,37 @@ function createSettings() {
 test("IME settings show the self-developed dictionary and offline state", () => {
   const { window, elements } = createSettings();
   window.__spinelImeState({ installed: true, running: true, active_zh: true,
-    dictionary_entries: 65125, page_size: 5, shift_switch: false });
+    dictionary_entries: 65125, page_size: 5, shift_switch: false, fuzzy_pinyin: true });
   assert.equal(elements.get("ime-status-chip").textContent, "Spinel 输入法");
   assert.match(elements.get("ime-dict-status").textContent, /65[,\s]?125/);
   assert.equal(elements.get("ime-page-size").value, "5");
   assert.equal(elements.get("ime-shift-switch").getAttribute("aria-checked"), "false");
+  assert.equal(elements.get("ime-fuzzy-pinyin").getAttribute("aria-checked"), "true");
   assert.equal(elements.get("ime-mode-desc").textContent.includes("Shift"), false);
   window.__spinelImeState({ installed: true, running: false });
   assert.equal(elements.get("ime-status-chip").textContent, "未启动");
   assert.equal(elements.get("ime-page-size").disabled, true);
   assert.equal(elements.get("ime-shift-switch").disabled, true);
+  assert.equal(elements.get("ime-fuzzy-pinyin").disabled, true);
 });
 
 test("IME controls send preferences through the bridge and wait for confirmed state", () => {
   const { window, elements, commands } = createSettings();
-  window.__spinelImeState({ installed: true, running: true, rime_installed: true, shift_switch: true });
+  window.__spinelImeState({ installed: true, running: true, rime_installed: true, shift_switch: true, fuzzy_pinyin: false });
   const shift = elements.get("ime-shift-switch");
   shift.events.get("click")({ currentTarget: shift });
   assert.equal(commands.pop(), "ime:preferences-set\nshift_switch=false");
   assert.equal(shift.getAttribute("aria-checked"), "true");
+  const fuzzy = elements.get("ime-fuzzy-pinyin");
+  fuzzy.events.get("click")({ currentTarget: fuzzy });
+  assert.equal(commands.pop(), "ime:preferences-set\nfuzzy_pinyin=true");
+  assert.equal(fuzzy.getAttribute("aria-checked"), "false");
   const pageSize = elements.get("ime-page-size");
   pageSize.value = "9";
   pageSize.events.get("change")({ target: pageSize });
   assert.equal(commands.pop(), "ime:preferences-set\npage_size=9");
   window.__spinelImeState({ installed: false });
   assert.equal(shift.disabled, true);
+  assert.equal(fuzzy.disabled, true);
   assert.equal(pageSize.disabled, true);
 });

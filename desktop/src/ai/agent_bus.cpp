@@ -493,6 +493,22 @@ std::string dispatch_agent_bus_json_internal(const std::string &req_json,
         return make_envelope(id_raw, true, "allow", query_sandbox_status_json(), "");
     }
 
+    if (method == "action.sandbox_diff_surface") {
+        bool is_async = json_scalar_bool(param_str(p, "async", "true"), true);
+        std::string sid;
+        std::string err;
+        SandboxDiffReport rep;
+        bool ok = present_sandbox_merge_surface(is_async, &sid, &err, "", "", &rep);
+        append_agent_audit(client_id, method, ok ? PermDecision::Allow : PermDecision::Deny,
+                           ok ? sid : err);
+        std::string res_json = "{\"surface_id\":\"" + json_escape(sid) +
+                               "\",\"async\":" + std::string(is_async ? "true" : "false") +
+                               ",\"item_count\":" + std::to_string(rep.items.size()) +
+                               ",\"added_count\":" + std::to_string(rep.added_count) +
+                               ",\"modified_count\":" + std::to_string(rep.modified_count) + "}";
+        return make_envelope(id_raw, ok, ok ? "allow" : "deny", ok ? res_json : "", err);
+    }
+
     if (method == "action.proxy_status") {
         append_agent_audit(client_id, method, PermDecision::Allow, "");
         return make_envelope(id_raw, true, "allow", query_proxy_status_json(), "");

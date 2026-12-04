@@ -853,6 +853,12 @@ bool dispatch_ipc_command(AppState *state,
         {"sandbox:toggle-pip", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             sandbox_session_action(s, "toggle-pip");
         }},
+        {"sandbox:diff", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
+            if (a.run_intent) a.run_intent(s, "", "sandbox-diff");
+        }},
+        {"sandbox:diff:async", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
+            if (a.run_intent) a.run_intent(s, "async", "sandbox-diff");
+        }},
         {"sandbox:app-add", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
             add_sandbox_app_ipc(s, r.legacy_raw);
         }},

@@ -11,6 +11,7 @@ struct Preferences {
     std::size_t page_size = 7;
     bool shift_switch = true;
     bool light = true;
+    bool fuzzy_pinyin = false;
     bool operator==(const Preferences &) const = default;
 };
 

@@ -23,7 +23,7 @@ bool set_native_input_mode(bool chinese, std::string &error);
 bool stop_native_input(std::string &error);
 struct PreferencePatch {
     std::optional<std::size_t> page_size;
-    std::optional<bool> shift_switch, light;
+    std::optional<bool> shift_switch, light, fuzzy_pinyin;
 };
 bool set_native_input_preferences(const PreferencePatch &preferences, std::string &error);
 

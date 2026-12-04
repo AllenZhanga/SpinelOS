@@ -3,7 +3,9 @@
 namespace spinel::ime::wayland_detail {
 
 Seat::Seat(Frontend &parent, wl_seat *surface_seat, std::uint32_t id)
-    : owner(parent), seat(surface_seat), decoder(parent.dictionary, parent.personal, parent.options.english_lexicon), session(decoder, parent.options.page_size), registry_id(id) {
+    : owner(parent), seat(surface_seat),
+      decoder(parent.dictionary, parent.personal, parent.options.english_lexicon, parent.options.fuzzy_pinyin),
+      session(decoder, parent.options.page_size), registry_id(id) {
     recovery_pending = parent.options.recover_preedit;
     static const wl_seat_listener listener = {
         .capabilities = +[](void *data, wl_seat *, std::uint32_t capabilities) {
@@ -243,7 +245,7 @@ int Frontend::run() {
     for (auto &seat : seats) seat->setup_popup();
     if (options.xim) {
 #if SPINEL_HAS_XIM
-        xim = std::make_unique<XimFrontend>(dictionary, Preferences{options.page_size, options.shift_switch, options.light}, options.chinese, [&] { control_changed(); });
+        xim = std::make_unique<XimFrontend>(dictionary, Preferences{options.page_size, options.shift_switch, options.light, options.fuzzy_pinyin}, options.chinese, [&] { control_changed(); });
         std::string error;
         if (!xim->start(error)) { std::cerr << "Cannot start XIM: " << error << '\n'; return 1; }
 #else
@@ -260,12 +262,14 @@ int Frontend::run() {
             control_changed();
         }, [&](const Preferences &preferences, std::string &error) {
             if (!save_preferences(options.preferences_path, preferences, error)) return false;
-            options.page_size = preferences.page_size; options.shift_switch = preferences.shift_switch; options.light = preferences.light;
+            options.page_size = preferences.page_size; options.shift_switch = preferences.shift_switch;
+            options.light = preferences.light; options.fuzzy_pinyin = preferences.fuzzy_pinyin;
 #if SPINEL_HAS_XIM
             if (xim) xim->set_preferences(preferences);
 #endif
             for (const auto &seat : seats) {
                 seat->shift_tap = false;
+                seat->decoder.set_fuzzy_pinyin(preferences.fuzzy_pinyin);
                 seat->session.set_page_size(preferences.page_size);
                 seat->popup->set_light(preferences.light);
                 seat->update_popup();

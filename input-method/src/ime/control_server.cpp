@@ -39,6 +39,7 @@ struct ControlServer::Impl {
         g_variant_builder_add(&builder, "{sv}", "page_size", g_variant_new_uint32(value.preferences.page_size));
         g_variant_builder_add(&builder, "{sv}", "shift_switch", g_variant_new_boolean(value.preferences.shift_switch));
         g_variant_builder_add(&builder, "{sv}", "light", g_variant_new_boolean(value.preferences.light));
+        g_variant_builder_add(&builder, "{sv}", "fuzzy_pinyin", g_variant_new_boolean(value.preferences.fuzzy_pinyin));
         g_variant_builder_add(&builder, "{sv}", "dictionary_entries", g_variant_new_uint64(value.dictionary_entries));
         return g_variant_builder_end(&builder);
     }
@@ -57,7 +58,7 @@ struct ControlServer::Impl {
             auto next = state().preferences;
             g_autoptr(GVariant) values = g_variant_get_child_value(parameters, 0);
             const auto count = g_variant_n_children(values);
-            if (!count || count > 3) throw std::invalid_argument("expected one to three input preferences");
+            if (!count || count > 4) throw std::invalid_argument("expected one to four input preferences");
             std::set<std::string> keys;
             GVariantIter iterator; g_variant_iter_init(&iterator, values);
             const char *key; GVariant *value;
@@ -68,8 +69,12 @@ struct ControlServer::Impl {
                     const auto size = g_variant_get_uint32(value);
                     if (size < 3 || size > 9) throw std::invalid_argument("candidate page size must be between 3 and 9");
                     next.page_size = size;
-                } else if (g_variant_is_of_type(value, G_VARIANT_TYPE_BOOLEAN) && (g_str_equal(key, "shift_switch") || g_str_equal(key, "light"))) {
-                    (g_str_equal(key, "light") ? next.light : next.shift_switch) = g_variant_get_boolean(value);
+                } else if (g_variant_is_of_type(value, G_VARIANT_TYPE_BOOLEAN) &&
+                           (g_str_equal(key, "shift_switch") || g_str_equal(key, "light") || g_str_equal(key, "fuzzy_pinyin"))) {
+                    const bool flag = g_variant_get_boolean(value);
+                    if (g_str_equal(key, "light")) next.light = flag;
+                    else if (g_str_equal(key, "shift_switch")) next.shift_switch = flag;
+                    else next.fuzzy_pinyin = flag;
                 } else throw std::invalid_argument("unknown or invalid input preference");
             }
             std::string error;

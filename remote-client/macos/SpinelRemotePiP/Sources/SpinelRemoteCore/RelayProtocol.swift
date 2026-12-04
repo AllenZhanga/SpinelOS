@@ -184,6 +184,7 @@ public final class TlsRelayConnection: @unchecked Sendable {
     private var readWaiters: [(id: UInt64, count: Int, cb: (Result<Data, Error>) -> Void)] = []
     private var nextWaiterID: UInt64 = 1
     private var fatalError: Error?
+    private var pendingFrameHeader: (type: UInt8, length: Int)? = nil
 
     public private(set) var negotiatedFingerprint: String = ""
 
@@ -321,6 +322,7 @@ public final class TlsRelayConnection: @unchecked Sendable {
     private func failAll(_ err: Error) {
         readLock.lock()
         if fatalError == nil { fatalError = err }
+        pendingFrameHeader = nil
         let waiters = readWaiters
         readWaiters.removeAll()
         readLock.unlock()
@@ -355,9 +357,14 @@ public final class TlsRelayConnection: @unchecked Sendable {
 
         if sem.wait(timeout: .now() + timeout) == .timedOut {
             readLock.lock()
-            readWaiters.removeAll { $0.id == wid }
+            if let idx = readWaiters.firstIndex(where: { $0.id == wid }) {
+                readWaiters.remove(at: idx)
+                readLock.unlock()
+                throw RelayError.message("等待服务端数据超时")
+            }
             readLock.unlock()
-            throw RelayError.message("等待服务端数据超时")
+            // appendData or failAll already popped this waiter and consumed bytes; wait for callback to publish outcome.
+            sem.wait()
         }
         switch outcome.value {
         case .success(let d): return d
@@ -391,16 +398,33 @@ public final class TlsRelayConnection: @unchecked Sendable {
     }
 
     public func recvFrame(timeout: TimeInterval = 8.0) throws -> (type: UInt8, payload: Data) {
-        let hdr = try readExact(5, timeout: timeout)
-        let ftype = hdr[hdr.startIndex]
-        let length = (UInt32(hdr[hdr.startIndex + 1]) << 24) |
-                     (UInt32(hdr[hdr.startIndex + 2]) << 16) |
-                     (UInt32(hdr[hdr.startIndex + 3]) << 8) |
-                     UInt32(hdr[hdr.startIndex + 4])
-        guard length <= 8 * 1024 * 1024 else {
-            throw RelayError.message("收到异常超长帧: \(length)")
+        readLock.lock()
+        var pending = pendingFrameHeader
+        readLock.unlock()
+
+        if pending == nil {
+            let hdr = try readExact(5, timeout: timeout)
+            let ftype = hdr[hdr.startIndex]
+            let length = (UInt32(hdr[hdr.startIndex + 1]) << 24) |
+                         (UInt32(hdr[hdr.startIndex + 2]) << 16) |
+                         (UInt32(hdr[hdr.startIndex + 3]) << 8) |
+                         UInt32(hdr[hdr.startIndex + 4])
+            guard length <= 8 * 1024 * 1024 else {
+                throw RelayError.message("收到异常超长帧: \(length)")
+            }
+            let hdrTuple = (ftype, Int(length))
+            readLock.lock()
+            pendingFrameHeader = hdrTuple
+            readLock.unlock()
+            pending = hdrTuple
         }
-        let body = length > 0 ? try readExact(Int(length), timeout: timeout) : Data()
+
+        let (ftype, length) = pending!
+        // Preserve pendingFrameHeader if body read times out so the next recvFrame resumes this frame cleanly.
+        let body = length > 0 ? try readExact(length, timeout: timeout) : Data()
+        readLock.lock()
+        pendingFrameHeader = nil
+        readLock.unlock()
         return (ftype, body)
     }
 
@@ -487,7 +511,7 @@ public enum NetworkCandidates {
 
     public static func createDualStackUDPSocket() -> (fd: Int32, port: UInt16) {
         func tune(_ fd: Int32) {
-            var sz: Int32 = 4 * 1024 * 1024
+            var sz: Int32 = 8 * 1024 * 1024
             setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sz, socklen_t(MemoryLayout<Int32>.size))
             setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sz, socklen_t(MemoryLayout<Int32>.size))
         }
@@ -758,6 +782,7 @@ public enum RelayRPC {
 
 public final class E2eeTunnel: @unchecked Sendable {
     private static let udpMTUChunk = 1200
+    private static let maxUdpFrags = 8192
     private static let pktPunchPing: UInt8 = 0xFE
     private static let pktPunchPong: UInt8 = 0xFD
 
@@ -1061,7 +1086,7 @@ public final class E2eeTunnel: @unchecked Sendable {
             guard ufd >= 0 else { return false }
 
             let count = max(1, (ct.count + Self.udpMTUChunk - 1) / Self.udpMTUChunk)
-            guard count <= 4096 else { return false }
+            guard count <= Self.maxUdpFrags else { return false }
             let dstLen = socklen_t(dst.ss_len)
             for i in 0..<count {
                 let start = i * Self.udpMTUChunk
@@ -1129,7 +1154,7 @@ public final class E2eeTunnel: @unchecked Sendable {
                 let dir = buf[16]
                 let fidx = (UInt16(buf[17]) << 8) | UInt16(buf[18])
                 let fcnt = (UInt16(buf[19]) << 8) | UInt16(buf[20])
-                guard dir == 1, fcnt > 0, fidx < fcnt, fcnt <= 4096 else { continue }
+                guard dir == 1, fcnt > 0, fidx < fcnt, fcnt <= UInt16(Self.maxUdpFrags) else { continue }
                 if seq == 0 || seq == 0x8000_0000 { continue }
 
                 let ctFull: Data

@@ -142,6 +142,7 @@ struct SandboxPipState {
     GtkWidget *size_popover = nullptr;
     GtkWidget *size_popover_box = nullptr;
     GtkWidget *btn_reset = nullptr;
+    GtkWidget *btn_diff = nullptr;
     GtkWidget *btn_expand = nullptr;
     GtkWidget *expand_icon_da = nullptr;
     GtkWidget *expand_lbl = nullptr;
@@ -457,8 +458,15 @@ void send_virtual_keymap(SandboxPipState *pip) {
     xkb_context_unref(ctx);
 }
 
-void copy_bgra_to_cairo_surface(SandboxPipState *pip, const uint8_t *src, int w, int h, int src_stride, bool y_invert, bool is_bgr) {
-    if (!pip || !src || w <= 0 || h <= 0) return;
+void copy_bgra_to_cairo_surface(SandboxPipState *pip,
+                                const uint8_t *src,
+                                size_t src_buf_size,
+                                uint32_t wl_fmt,
+                                int w,
+                                int h,
+                                int src_stride,
+                                bool y_invert) {
+    if (!pip || !src || w <= 0 || h <= 0 || src_stride <= 0) return;
     if (!pip->surface || pip->surface_w != w || pip->surface_h != h) {
         if (pip->surface) cairo_surface_destroy(pip->surface);
         pip->surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h);
@@ -470,18 +478,17 @@ void copy_bgra_to_cairo_surface(SandboxPipState *pip, const uint8_t *src, int w,
     cairo_surface_flush(pip->surface);
     unsigned char *dst = cairo_image_surface_get_data(pip->surface);
     int dst_stride = cairo_image_surface_get_stride(pip->surface);
-    for (int y = 0; y < h; ++y) {
-        int sy = y_invert ? (h - 1 - y) : y;
-        const uint32_t *srow = reinterpret_cast<const uint32_t *>(src + static_cast<size_t>(sy) * src_stride);
-        uint32_t *drow = reinterpret_cast<uint32_t *>(dst + static_cast<size_t>(y) * dst_stride);
-        if (!is_bgr) {
-            std::memcpy(drow, srow, static_cast<size_t>(w) * 4);
-        } else {
-            for (int x = 0; x < w; ++x) {
-                uint32_t p = srow[x];
-                drow[x] = 0xFF000000u | ((p & 0xFFu) << 16) | (p & 0xFF00u) | ((p & 0xFF0000u) >> 16);
-            }
-        }
+    if (dst && dst_stride > 0) {
+        sandbox_stream::convert_wl_shm_to_bgra(
+            src,
+            src_buf_size,
+            wl_fmt,
+            static_cast<uint32_t>(w),
+            static_cast<uint32_t>(h),
+            static_cast<uint32_t>(src_stride),
+            y_invert,
+            dst,
+            static_cast<uint32_t>(dst_stride));
     }
     cairo_surface_mark_dirty(pip->surface);
 }
@@ -511,10 +518,10 @@ void on_frame_ready(void *data, struct zwlr_screencopy_frame_v1 *frame, uint32_t
     if (!pip || frame != pip->cur_frame) return;
     if (!pip->remote_mode && pip->shm_map) {
         bool y_inv = (pip->frame_flags & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT) != 0;
-        bool is_bgr = (pip->frame_format == WL_SHM_FORMAT_XBGR8888 || pip->frame_format == WL_SHM_FORMAT_ABGR8888);
         copy_bgra_to_cairo_surface(pip, static_cast<const uint8_t *>(pip->shm_map),
+                                   pip->shm_size, pip->frame_format,
                                    static_cast<int>(pip->frame_w), static_cast<int>(pip->frame_h),
-                                   static_cast<int>(pip->frame_stride), y_inv, is_bgr);
+                                   static_cast<int>(pip->frame_stride), y_inv);
     }
     zwlr_screencopy_frame_v1_destroy(frame);
     pip->cur_frame = nullptr;
@@ -727,6 +734,7 @@ void connect_remote_tunnel(SandboxPipState *pip, const std::string &device_id, b
         uint8_t target_byte = host_mode ? 1 : 0;
         shared_tun->send_msg(sandbox_stream::MSG_SESSION_CONFIG, &target_byte, 1);
         send_remote_mode(shared_tun, init_takeover, 0);
+        shared_tun->send_msg(sandbox_stream::MSG_KEYFRAME_REQ, nullptr, 0);
 
         g_idle_add(+[](gpointer d) -> gboolean {
             auto *p = static_cast<SandboxPipState *>(d);
@@ -741,8 +749,18 @@ void connect_remote_tunnel(SandboxPipState *pip, const std::string &device_id, b
         uint8_t mtype = 0;
         std::vector<uint8_t> data;
         bool got_session_error = false;
+        bool got_any_frame = false;
+        auto last_kf_req = std::chrono::steady_clock::now();
         while (!pip->remote_stop.load() && shared_tun->is_open()) {
-            if (!shared_tun->recv_msg(mtype, data, 400)) continue;
+            if (!shared_tun->recv_msg(mtype, data, 400)) {
+                auto now = std::chrono::steady_clock::now();
+                if (!got_any_frame &&
+                    std::chrono::duration_cast<std::chrono::milliseconds>(now - last_kf_req).count() >= 1200) {
+                    last_kf_req = now;
+                    shared_tun->send_msg(sandbox_stream::MSG_KEYFRAME_REQ, nullptr, 0);
+                }
+                continue;
+            }
             if (mtype == sandbox_stream::MSG_SESSION_ERROR) {
                 got_session_error = true;
                 std::string emsg(data.begin(), data.end());
@@ -784,6 +802,7 @@ void connect_remote_tunnel(SandboxPipState *pip, const std::string &device_id, b
             }
             if (mtype == sandbox_stream::MSG_FRAME_TILE) {
                 if (sandbox_stream::decode_tile_frame(dec, data.data(), data.size())) {
+                    got_any_frame = true;
                     {
                         std::lock_guard<std::mutex> lk(pip->remote_mu);
                         pip->remote_w = dec.width;
@@ -799,14 +818,21 @@ void connect_remote_tunnel(SandboxPipState *pip, const std::string &device_id, b
                                     std::lock_guard<std::mutex> lk(p->remote_mu);
                                     if (!p->remote_bgra.empty() && p->remote_w > 0 && p->remote_h > 0) {
                                         copy_bgra_to_cairo_surface(p, p->remote_bgra.data(),
+                                                                   p->remote_bgra.size(), 0,
                                                                    p->remote_w, p->remote_h,
-                                                                   p->remote_w * 4, false, false);
+                                                                   p->remote_w * 4, false);
                                     }
                                     if (p->video_da) gtk_widget_queue_draw(p->video_da);
                                 }
                             }
                             return G_SOURCE_REMOVE;
                         }, pip);
+                    }
+                } else {
+                    auto now = std::chrono::steady_clock::now();
+                    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_kf_req).count() >= 800) {
+                        last_kf_req = now;
+                        shared_tun->send_msg(sandbox_stream::MSG_KEYFRAME_REQ, nullptr, 0);
                     }
                 }
             }
@@ -1028,6 +1054,7 @@ void apply_pip_window_geometry(SandboxPipState *pip) {
             gtk_menu_button_set_label(GTK_MENU_BUTTON(pip->btn_size), slbl.c_str());
         }
         gtk_widget_set_visible(pip->btn_reset, !pip->remote_mode);
+        if (pip->btn_diff) gtk_widget_set_visible(pip->btn_diff, !pip->remote_mode);
         gtk_widget_set_visible(pip->net_lbl, TRUE);
         gtk_label_set_text(GTK_LABEL(pip->title_lbl),
                            pip->remote_mode
@@ -1059,6 +1086,7 @@ void apply_pip_window_geometry(SandboxPipState *pip) {
         gtk_widget_set_tooltip_text(pip->btn_expand, "放大并接管键鼠操作（拖拽标题栏或预览区可移动位置）");
         gtk_widget_set_visible(pip->btn_size, FALSE);
         gtk_widget_set_visible(pip->btn_reset, FALSE);
+        if (pip->btn_diff) gtk_widget_set_visible(pip->btn_diff, FALSE);
         gtk_widget_set_visible(pip->net_lbl, pip->remote_mode);
         gtk_label_set_text(GTK_LABEL(pip->title_lbl),
                            pip->remote_mode ? (pip->remote_host_mode ? "远程主机桌面" : "远程沙箱")
@@ -1526,6 +1554,11 @@ void init_sandbox_pip(NativeShellState *ns) {
     gtk_widget_add_css_class(btn_reset, "spinel-sandbox-btn");
     gtk_widget_set_visible(btn_reset, FALSE);
 
+    GtkWidget *btn_diff = gtk_button_new_with_label("合入");
+    gtk_widget_add_css_class(btn_diff, "spinel-sandbox-btn");
+    gtk_widget_set_tooltip_text(btn_diff, "查看沙箱产物 Diff 并选择合入宿主机");
+    gtk_widget_set_visible(btn_diff, FALSE);
+
     GtkWidget *btn_expand = gtk_button_new();
     gtk_button_set_child(GTK_BUTTON(btn_expand),
                          make_pip_btn_content(ns, PipGlyph::Expand, "接管", false, &pip->expand_icon_da, &pip->expand_lbl));
@@ -1548,6 +1581,7 @@ void init_sandbox_pip(NativeShellState *ns) {
     gtk_box_append(GTK_BOX(header), btn_launch);
     gtk_box_append(GTK_BOX(header), btn_size);
     gtk_box_append(GTK_BOX(header), btn_reset);
+    gtk_box_append(GTK_BOX(header), btn_diff);
     gtk_box_append(GTK_BOX(header), btn_expand);
     gtk_box_append(GTK_BOX(header), btn_min);
     gtk_box_append(GTK_BOX(header), btn_stop);
@@ -1573,6 +1607,7 @@ void init_sandbox_pip(NativeShellState *ns) {
     pip->btn_launch = btn_launch;
     pip->btn_size = btn_size;
     pip->btn_reset = btn_reset;
+    pip->btn_diff = btn_diff;
     pip->btn_expand = btn_expand;
     pip->btn_min = btn_min;
     pip->btn_stop = btn_stop;
@@ -1661,6 +1696,12 @@ void init_sandbox_pip(NativeShellState *ns) {
                 return G_SOURCE_REMOVE;
             }, p);
         });
+    }), pip);
+    g_signal_connect(btn_diff, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
+        auto *p = static_cast<SandboxPipState *>(d);
+        if (p && p->ns && p->ns->app_state) {
+            shell_internal::trigger_cmd(p->ns->app_state, "sandbox:diff");
+        }
     }), pip);
 
     // Mouse & Keyboard forwarding (local Wayland or remote E2EE tunnel)

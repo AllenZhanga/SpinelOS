@@ -7,9 +7,10 @@ export GDK_BACKEND=wayland
 export GTK_THEME=Adwaita
 export QT_QPA_PLATFORM=wayland
 export MOZ_ENABLE_WAYLAND=1
-export XMODIFIERS='' QT_IM_MODULE='' SDL_IM_MODULE=''
-# Let GTK choose its input context for the actual display backend. Forcing the
-# Wayland module also reaches XWayland clients such as Steam and crashes them.
+export XMODIFIERS='@im=spinel' QT_IM_MODULE='' SDL_IM_MODULE=''
+# Let GTK choose its input context for the actual display backend: native Wayland
+# clients use text-input-v3, while XWayland clients (such as Steam) connect to XIM
+# via XMODIFIERS without forcing im-wayland.so into X11 processes.
 unset GTK_IM_MODULE GTK_IM_MODULE_FILE SPINEL_IME_GTK3_DIRECT_KEYS
 export ELECTRON_OZONE_PLATFORM_HINT=wayland
 

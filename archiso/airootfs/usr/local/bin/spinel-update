@@ -811,7 +811,7 @@ apply_stage_and_restart() {
         GDK_BACKEND="wayland" \
         XDG_CURRENT_DESKTOP="SpinelOS:GNOME" \
         GTK_THEME="Adwaita" \
-        XMODIFIERS="" \
+        XMODIFIERS="@im=spinel" \
         QT_IM_MODULE="" \
         SDL_IM_MODULE="" \
         SPINEL_OTA_MODE="${MODE}" \
@@ -884,7 +884,7 @@ if [[ "${SPINEL_OTA_MODE}" == "full" ]]; then
       launch_bg sh -c "exec swayidle -w before-sleep 'spinel-lock' </dev/null >/tmp/spinel-idle.log 2>&1"
     fi
   fi
-  dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP GTK_THEME GTK_IM_MODULE= GTK_IM_MODULE_FILE= XMODIFIERS= QT_IM_MODULE= SDL_IM_MODULE= 2>/dev/null || true
+  dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP GTK_THEME GTK_IM_MODULE= GTK_IM_MODULE_FILE= XMODIFIERS=@im=spinel QT_IM_MODULE= SDL_IM_MODULE= 2>/dev/null || true
   systemctl --user restart xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr >/dev/null 2>&1 || true
 fi
 

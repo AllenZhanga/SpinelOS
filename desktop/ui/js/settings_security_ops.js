@@ -621,6 +621,7 @@
 
   document.getElementById("btn-sandbox-start")?.addEventListener("click", () => sendCommand("sandbox:start"));
   document.getElementById("btn-sandbox-stop")?.addEventListener("click", () => sendCommand("sandbox:stop"));
+  document.getElementById("btn-sandbox-diff")?.addEventListener("click", () => sendCommand("sandbox:diff"));
   document.getElementById("btn-sandbox-reset")?.addEventListener("click", () => sendCommand("sandbox:reset"));
   document.getElementById("sw-sandbox-net")?.addEventListener("click", () => {
     const next = !(lastSandboxState && lastSandboxState.allow_network);

@@ -36,7 +36,9 @@ const (
 	FrameControl byte = 0x01
 	FrameRelay   byte = 0x02
 
-	MaxFrameBytes = 8 * 1024 * 1024
+	MaxFrameBytes         = 8 * 1024 * 1024
+	maxPendingRelayFrames = 16
+	maxPendingRelayBytes  = 256 * 1024
 )
 
 type Account struct {
@@ -112,10 +114,17 @@ func (c *ClientConn) SendFrame(ftype byte, payload []byte) error {
 	return c.bw.Flush()
 }
 
+type pendingRelayFrame struct {
+	from    *ClientConn
+	payload []byte
+}
+
 type RelayPair struct {
-	account string
-	a       *ClientConn
-	b       *ClientConn
+	account      string
+	a            *ClientConn
+	b            *ClientConn
+	pending      []pendingRelayFrame
+	pendingBytes int
 }
 
 type rateLimiter struct {
@@ -621,7 +630,7 @@ func (s *RelayServer) forwardRelayPayload(cc *ClientConn, payload []byte) {
 		return
 	}
 	sid := hex.EncodeToString(payload[:16])
-	s.mu.RLock()
+	s.mu.Lock()
 	pair := s.tunnels[sid]
 	var peer *ClientConn
 	if pair != nil {
@@ -630,8 +639,15 @@ func (s *RelayServer) forwardRelayPayload(cc *ClientConn, payload []byte) {
 		} else if pair.b == cc {
 			peer = pair.a
 		}
+		if peer == nil && (pair.a == cc || pair.b == cc) {
+			if len(pair.pending) < maxPendingRelayFrames && pair.pendingBytes+len(payload) <= maxPendingRelayBytes {
+				cp := append([]byte(nil), payload...)
+				pair.pending = append(pair.pending, pendingRelayFrame{from: cc, payload: cp})
+				pair.pendingBytes += len(cp)
+			}
+		}
 	}
-	s.mu.RUnlock()
+	s.mu.Unlock()
 	if peer != nil {
 		_ = peer.SendFrame(FrameRelay, payload)
 	}
@@ -655,6 +671,18 @@ func (s *RelayServer) cleanupConn(cc *ClientConn) {
 			}
 			if p.b == cc {
 				p.b = nil
+			}
+			if len(p.pending) > 0 {
+				kept := p.pending[:0]
+				keptBytes := 0
+				for _, pf := range p.pending {
+					if pf.from != cc {
+						kept = append(kept, pf)
+						keptBytes += len(pf.payload)
+					}
+				}
+				p.pending = kept
+				p.pendingBytes = keptBytes
 			}
 			if p.a == nil && p.b == nil {
 				delete(s.tunnels, cc.relaySid)
@@ -1046,8 +1074,21 @@ func (s *RelayServer) handleControl(cc *ClientConn, msg *ControlMsg) {
 		cc.account = d.Account
 		cc.relaySid = msg.SessionID
 		paired := (pair.a != nil && pair.b != nil)
+		var flushFrames [][]byte
+		if paired && len(pair.pending) > 0 {
+			for _, pf := range pair.pending {
+				if pf.from != cc {
+					flushFrames = append(flushFrames, pf.payload)
+				}
+			}
+			pair.pending = nil
+			pair.pendingBytes = 0
+		}
 		s.mu.Unlock()
 		s.sendResp(cc, msg.ReqID, true, "", map[string]any{"paired": paired})
+		for _, pl := range flushFrames {
+			_ = cc.SendFrame(FrameRelay, pl)
+		}
 
 	default:
 		s.sendResp(cc, msg.ReqID, false, "unknown command: "+msg.Type, nil)

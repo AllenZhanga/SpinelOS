@@ -17,14 +17,14 @@ int main(int argc, char **argv) {
     std::string dictionary, personal, english_dictionary;
     bool mixed_english = true;
     std::string preferences_path;
-    bool page_override = false, shift_override = false, theme_override = false, supervised = false;
+    bool page_override = false, shift_override = false, theme_override = false, fuzzy_override = false, supervised = false;
     if (argc == 2 && std::string_view(argv[1]) == "--version") { std::cout << "Spinel Input Method " SPINEL_IME_VERSION "\n"; return 0; }
     if (argc == 2 && std::string_view(argv[1]) == "--check-environment") return spinel::ime::check_environment(std::cout);
     for (int i = 1; i < argc; ++i) {
         const std::string_view option(argv[i]);
         if (option == "--help") {
             std::cout << "Usage: spinel-ime [--dictionary FILE.spindict] [--user-dictionary FILE]\n"
-                         "                  [--english] [--dark] [--no-learning] [--no-shift-switch] [--page-size 3..9]\n"
+                         "                  [--english] [--dark] [--no-learning] [--no-shift-switch] [--fuzzy] [--page-size 3..9]\n"
                          "                  [--config FILE] [--no-control] [--xim] [--supervise] [--ready-fd FD]\n"
                          "                  [--english-dictionary WORDS.tsv] [--no-mixed-english]\n"
                          "                  [--log-file FILE] [--notify-failure] (require --supervise)\n"
@@ -43,6 +43,7 @@ int main(int argc, char **argv) {
         if (option == "--no-learning") { options.learning = false; continue; }
         if (option == "--no-mixed-english") { mixed_english = false; continue; }
         if (option == "--no-shift-switch") { options.shift_switch = false; shift_override = true; continue; }
+        if (option == "--fuzzy") { options.fuzzy_pinyin = true; fuzzy_override = true; continue; }
         if (i + 1 == argc) { std::cerr << "Missing option value\n"; return 2; }
         const std::string_view value(argv[++i]);
         if (option == "--dictionary") dictionary = value;
@@ -118,6 +119,7 @@ int main(int argc, char **argv) {
         if (!page_override) options.page_size = preferences.page_size;
         if (!shift_override) options.shift_switch = preferences.shift_switch;
         if (!theme_override) options.light = preferences.light;
+        if (!fuzzy_override) options.fuzzy_pinyin = preferences.fuzzy_pinyin;
         spinel::ime::Dictionary system;
         const auto loaded = system.load_binary(dictionary);
         if (!loaded.ok) { std::cerr << "Cannot load dictionary: " << loaded.error << '\n'; return 1; }

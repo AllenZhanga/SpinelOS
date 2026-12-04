@@ -145,6 +145,13 @@ constexpr McpToolDef kMcpTools[] = {
         R"({"type":"object","properties":{}})"
     },
     {
+        "sandbox_diff_surface",
+        "Scan artifacts produced inside spinel-sandbox against host home and push an interactive Merge-Back Diff acceptance card to the Dynamic Island inbox (Tier 2).",
+        R"({"type":"object","properties":{)"
+        R"("async":{"type":"boolean","description":"Queue non-intrusively in Dynamic Island inbox when true (default true)."})"
+        R"(}})"
+    },
+    {
         "workspace_focus",
         "Switch workspace or focus a specific window on the host desktop (Tier 3 interactive approval if configured).",
         R"({"type":"object","properties":{)"
@@ -488,6 +495,14 @@ BusCallSpec map_tool_to_bus(const std::string &tool_name,
 
     if (tool_name == "sandbox_status") {
         spec.method = "action.sandbox_status";
+        return spec;
+    }
+
+    if (tool_name == "sandbox_diff_surface") {
+        bool is_async = json_scalar_bool(arg_str(args, "async", "true"), true);
+        spec.method = "action.sandbox_diff_surface";
+        spec.timeout_ms = 15000;
+        spec.params_json = std::string("{\"async\":") + (is_async ? "true" : "false") + "}";
         return spec;
     }
 

@@ -25,6 +25,7 @@ struct PinyinInput {
 
 std::optional<PinyinInput> parse_pinyin_input(std::string_view input);
 bool valid_dictionary_text(std::string_view text);
+bool valid_pinyin_syllable(std::string_view syllable);
 
 struct Word {
     std::string text;
@@ -69,6 +70,7 @@ public:
     std::uint64_t total_frequency() const { return total_frequency_; }
     WordView word(std::size_t index) const;
     std::vector<DictionaryMatch> matches(const PinyinInput &input, std::size_t start) const;
+    std::vector<std::size_t> exact_words(std::string_view letters, std::size_t limit = 8) const;
 
 private:
     struct Node {
@@ -82,6 +84,7 @@ private:
     bool matches_boundaries(WordView word, const PinyinInput &input,
                             std::size_t start, std::size_t end) const;
     std::vector<DictionaryMatch> mapped_matches(const PinyinInput &input, std::size_t start) const;
+    std::vector<std::size_t> mapped_exact_words(std::string_view letters, std::size_t limit) const;
     void append_initial_matches(const PinyinInput &input, std::size_t start,
                                 std::vector<DictionaryMatch> &result) const;
 

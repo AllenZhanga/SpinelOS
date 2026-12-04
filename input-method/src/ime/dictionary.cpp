@@ -130,6 +130,10 @@ bool parse_pronunciation(std::string_view raw, Word &word) {
 
 bool valid_dictionary_text(std::string_view text) { return valid_utf8_word(text); }
 
+bool valid_pinyin_syllable(std::string_view syllable) {
+    return syllable.size() <= 6 && valid_syllable(std::string(syllable));
+}
+
 std::optional<PinyinInput> parse_pinyin_input(std::string_view raw) {
     if (raw.empty() || raw.size() > max_input_bytes) return std::nullopt;
     PinyinInput result;
@@ -361,6 +365,21 @@ std::vector<DictionaryMatch> Dictionary::matches(const PinyinInput &input, std::
         }
     }
     return result;
+}
+
+std::vector<std::size_t> Dictionary::exact_words(std::string_view letters, std::size_t limit) const {
+    if (letters.empty() || letters.size() > max_input_bytes || limit == 0) return {};
+    if (mapping_) return mapped_exact_words(letters, limit);
+    if (nodes_.empty()) return {};
+    std::size_t node = 0;
+    for (const char letter : letters) {
+        const auto next = child(node, letter);
+        if (!next) return {};
+        node = *next;
+    }
+    const auto &indices = nodes_[node].words;
+    const auto count = std::min(limit, indices.size());
+    return {indices.begin(), indices.begin() + static_cast<std::ptrdiff_t>(count)};
 }
 
 }  // namespace spinel::ime

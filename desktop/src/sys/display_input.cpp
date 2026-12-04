@@ -210,6 +210,7 @@ ImeStatusSnapshot query_ime_status() {
     snap.running = native.running; snap.active_zh = native.running && native.chinese;
     snap.page_size = static_cast<int>(native.preferences.page_size);
     snap.shift_switch = native.preferences.shift_switch;
+    snap.fuzzy_pinyin = native.preferences.fuzzy_pinyin;
     snap.dictionary_entries = native.dictionary_entries;
     return snap;
 }
@@ -233,6 +234,7 @@ void push_ime_state(AppState *state) {
     js << "window.__spinelImeState?.({backend:'spinel',installed:" << (snap.installed ? "true" : "false")
        << ",running:" << (snap.running ? "true" : "false") << ",active_zh:" << (snap.active_zh ? "true" : "false")
        << ",page_size:" << snap.page_size << ",shift_switch:" << (snap.shift_switch ? "true" : "false")
+       << ",fuzzy_pinyin:" << (snap.fuzzy_pinyin ? "true" : "false")
        << ",dictionary_entries:" << snap.dictionary_entries << "});";
     eval_js(state->settings_view, js.str());
 }
@@ -247,6 +249,7 @@ bool set_ime_preferences(AppState *state, const std::string &payload) {
         const auto key = line.substr(0, equal), value = line.substr(equal + 1);
         if (key == "page_size" && !update.page_size && value.size() == 1 && value[0] >= '3' && value[0] <= '9') update.page_size = value[0] - '0';
         else if (key == "shift_switch" && !update.shift_switch && (value == "true" || value == "false")) update.shift_switch = value == "true";
+        else if (key == "fuzzy_pinyin" && !update.fuzzy_pinyin && (value == "true" || value == "false")) update.fuzzy_pinyin = value == "true";
         else { valid = false; break; }
     }
     std::string error;

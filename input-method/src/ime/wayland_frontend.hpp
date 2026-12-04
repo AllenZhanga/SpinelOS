@@ -18,6 +18,7 @@ struct WaylandOptions {
     bool shift_switch = true;
     bool learning = true;
     bool light = true;
+    bool fuzzy_pinyin = false;
     unsigned exit_after_ms = 0;
 };
 

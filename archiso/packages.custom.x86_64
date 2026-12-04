@@ -118,6 +118,8 @@ ttf-dejavu
 
 wayland
 libxkbcommon
+libxkbcommon-x11
+libxcb
 glib2
 pango
 cairo

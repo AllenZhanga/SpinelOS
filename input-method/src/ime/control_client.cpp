@@ -33,9 +33,10 @@ ControlState query_native_input() {
         !g_variant_lookup(dictionary, "light", "b", &light) || !g_variant_lookup(dictionary, "page_size", "u", &page_size) ||
         !g_variant_lookup(dictionary, "dictionary_entries", "t", &state.dictionary_entries) || page_size < 3 || page_size > 9) return state;
     state.running = true; state.chinese = chinese; state.active = active; state.learning = learning;
-    gboolean xim = false;
+    gboolean xim = false, fuzzy = false;
     g_variant_lookup(dictionary, "xim", "b", &xim); state.xim = xim;
-    state.preferences = {page_size, static_cast<bool>(shift), static_cast<bool>(light)};
+    g_variant_lookup(dictionary, "fuzzy_pinyin", "b", &fuzzy);
+    state.preferences = {page_size, static_cast<bool>(shift), static_cast<bool>(light), static_cast<bool>(fuzzy)};
     return state;
 }
 
@@ -54,7 +55,7 @@ bool stop_native_input(std::string &error) {
 }
 
 bool set_native_input_preferences(const PreferencePatch &preferences, std::string &error) {
-    if ((!preferences.page_size && !preferences.shift_switch && !preferences.light) ||
+    if ((!preferences.page_size && !preferences.shift_switch && !preferences.light && !preferences.fuzzy_pinyin) ||
         (preferences.page_size && (*preferences.page_size < 3 || *preferences.page_size > 9))) {
         error = "invalid input preference update"; return false;
     }
@@ -63,6 +64,7 @@ bool set_native_input_preferences(const PreferencePatch &preferences, std::strin
     if (preferences.page_size) g_variant_builder_add(&builder, "{sv}", "page_size", g_variant_new_uint32(*preferences.page_size));
     if (preferences.shift_switch) g_variant_builder_add(&builder, "{sv}", "shift_switch", g_variant_new_boolean(*preferences.shift_switch));
     if (preferences.light) g_variant_builder_add(&builder, "{sv}", "light", g_variant_new_boolean(*preferences.light));
+    if (preferences.fuzzy_pinyin) g_variant_builder_add(&builder, "{sv}", "fuzzy_pinyin", g_variant_new_boolean(*preferences.fuzzy_pinyin));
     g_autoptr(GError) failure = nullptr;
     g_autoptr(GVariant) result = call("SetPreferences", g_variant_new("(a{sv})", &builder), G_VARIANT_TYPE("()"), &failure);
     if (!result) error = failure ? failure->message : "input control is unavailable";

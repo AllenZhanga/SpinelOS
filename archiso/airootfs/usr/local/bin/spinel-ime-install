@@ -9,7 +9,10 @@ remove_legacy_packages() {
   for package in fcitx5-rime fcitx5-gtk fcitx5-qt fcitx5-configtool fcitx5-chinese-addons fcitx5-pinyin-zhwiki rime-pinyin-simp fcitx5; do
     if pacman -Qq "$package" >/dev/null 2>&1; then old+=("$package"); fi
   done
-  if ((${#old[@]})); then pacman -Rns --noconfirm "${old[@]}"; fi
+  if ((${#old[@]})); then
+    pacman -Rns --noconfirm "${old[@]}"
+    echo 'Legacy Fcitx packages removed.'
+  fi
   # yaml-cpp may serve unrelated applications: remove it only if unrequired.
   if pacman -Qtq 2>/dev/null | grep -qx yaml-cpp; then pacman -Rns --noconfirm yaml-cpp; fi
   for package in fcitx5 fcitx5-rime fcitx5-gtk; do

@@ -13,6 +13,11 @@ DESTDIR="$stage" cmake --install "$build/app-launch" --prefix /usr/local --compo
 for name in spinel-ime spinel-ime-query spinel-ime-ctl spinel-ime-try; do
   [[ -x "$stage/usr/local/bin/$name" ]] || { echo "Incomplete IME payload: $name" >&2; exit 1; }
 done
+ime_deps="$(ldd "$stage/usr/local/bin/spinel-ime")"
+grep -Fq 'libxkbcommon-x11' <<< "$ime_deps" || {
+  echo "Incomplete IME payload: spinel-ime built without XIM support" >&2
+  exit 1
+}
 [[ -s "$stage/usr/local/share/spinel-ime/system.spindict" ]]
 [[ -s "$stage/usr/local/share/spinel-ime/english.tsv" ]]
 [[ -s "$stage/usr/local/share/spinel-ime/sources/english/LICENSE" ]]

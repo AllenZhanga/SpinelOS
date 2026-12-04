@@ -201,6 +201,7 @@ struct FilesWin {
     std::unordered_map<std::string, GdkTexture *> thumb_cache;
     std::vector<std::string> thumb_lru;
     std::unordered_set<std::string> thumb_inflight;
+    std::string last_published_ctx_key;
 };
 
 using namespace spinel::files;
@@ -1196,6 +1197,22 @@ void update_status_bar(FilesWin *fw) {
             status << " · 已选: " << fw->selected_path.filename().string();
         }
         status << " · Ctrl+A 全选 · Space 预览 · Ctrl+C/X/V · Delete 回收站";
+
+        std::string cwd_str = fw->current_dir.string();
+        std::string key = cwd_str + "|" + std::to_string(fw->selected_paths.size());
+        if (!fw->selected_paths.empty()) {
+            key += "|" + fw->selected_paths.front().string() + "|" + fw->selected_paths.back().string();
+        }
+        if (key != fw->last_published_ctx_key) {
+            fw->last_published_ctx_key = key;
+            std::vector<std::string> sel;
+            sel.reserve(std::min<size_t>(fw->selected_paths.size(), 24));
+            for (const auto &p : fw->selected_paths) {
+                if (sel.size() >= 24) break;
+                sel.push_back(p.string());
+            }
+            spinel::context::write_files_context_snapshot(cwd_str, sel);
+        }
     }
     gtk_label_set_text(GTK_LABEL(fw->status_label), status.str().c_str());
     if (fw->btn_restore_trash) {

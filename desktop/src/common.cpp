@@ -73,11 +73,12 @@ std::string home_dir() {
 void ensure_display_env() {
     // GTK selects native Wayland text input when its display is Wayland. Do not
     // force that module into XWayland children (Steam's GTK3 helper crashes).
-    // Also discard removed modules inherited from older login environments.
+    // Keep XMODIFIERS pointing at Spinel's XIM bridge so XWayland clients
+    // (such as Steam chat) can connect, while discarding removed IM modules.
     unsetenv("GTK_IM_MODULE");
     unsetenv("GTK_IM_MODULE_FILE");
     unsetenv("QT_IM_MODULE");
-    unsetenv("XMODIFIERS");
+    setenv("XMODIFIERS", "@im=spinel", 1);
     unsetenv("SDL_IM_MODULE");
     const char *xdg_cur = std::getenv("XDG_CURRENT_DESKTOP");
     if (!xdg_cur || !*xdg_cur || std::string(xdg_cur).find("GNOME") == std::string::npos) {
@@ -699,3 +700,472 @@ std::vector<std::pair<std::string, std::string>> collect_active_proxy_envs() {
         {"NO_PROXY", no_p}
     };
 }
+
+namespace {
+
+bool is_hex_pair_common(const std::string &s, size_t pos) {
+    return pos + 1 < s.size() &&
+           std::isxdigit(static_cast<unsigned char>(s[pos])) &&
+           std::isxdigit(static_cast<unsigned char>(s[pos + 1]));
+}
+
+bool is_mac_at_common(const std::string &s, size_t pos) {
+    if (pos + 17 > s.size()) return false;
+    if (pos > 0 && std::isxdigit(static_cast<unsigned char>(s[pos - 1]))) return false;
+    if (pos + 17 < s.size() && std::isxdigit(static_cast<unsigned char>(s[pos + 17]))) return false;
+    for (int g = 0; g < 6; ++g) {
+        if (!is_hex_pair_common(s, pos + g * 3)) return false;
+        if (g < 5 && s[pos + g * 3 + 2] != ':') return false;
+    }
+    return true;
+}
+
+int64_t now_epoch_ms_common() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+bool ensure_private_dir(const fs::path &dir) {
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    if (ec) return false;
+    ::chmod(dir.c_str(), 0700);
+    return true;
+}
+
+bool write_private_file_atomic(const fs::path &path, const std::string &content) {
+    if (!ensure_private_dir(path.parent_path())) return false;
+    fs::path tmp = path;
+    tmp += ".tmp." + std::to_string(static_cast<unsigned long>(::getpid()));
+    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return false;
+    ::fchmod(fd, 0600);
+    size_t written = 0;
+    while (written < content.size()) {
+        ssize_t n = ::write(fd, content.data() + written, content.size() - written);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            ::close(fd);
+            ::unlink(tmp.c_str());
+            return false;
+        }
+        written += static_cast<size_t>(n);
+    }
+    ::close(fd);
+    if (::rename(tmp.c_str(), path.c_str()) != 0) {
+        ::unlink(tmp.c_str());
+        return false;
+    }
+    return true;
+}
+
+bool read_file_capped(const fs::path &path, std::string &out, size_t max_bytes = 262144) {
+    out.clear();
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs.is_open()) return false;
+    std::ostringstream oss;
+    char buf[4096];
+    size_t total = 0;
+    while (ifs.good() && total < max_bytes) {
+        ifs.read(buf, std::min(sizeof(buf), max_bytes - total));
+        std::streamsize got = ifs.gcount();
+        if (got <= 0) break;
+        oss.write(buf, got);
+        total += static_cast<size_t>(got);
+    }
+    out = oss.str();
+    return true;
+}
+
+void skip_ws(const std::string &s, size_t &pos) {
+    while (pos < s.size() && std::isspace(static_cast<unsigned char>(s[pos]))) ++pos;
+}
+
+bool parse_json_str(const std::string &s, size_t &pos, std::string &out) {
+    out.clear();
+    skip_ws(s, pos);
+    if (pos >= s.size() || s[pos] != '"') return false;
+    ++pos;
+    while (pos < s.size()) {
+        char c = s[pos++];
+        if (c == '"') return true;
+        if (c == '\\') {
+            if (pos >= s.size()) return false;
+            char esc = s[pos++];
+            switch (esc) {
+                case '"': out += '"'; break;
+                case '\\': out += '\\'; break;
+                case '/': out += '/'; break;
+                case 'b': out += '\b'; break;
+                case 'f': out += '\f'; break;
+                case 'n': out += '\n'; break;
+                case 'r': out += '\r'; break;
+                case 't': out += '\t'; break;
+                case 'u':
+                    if (pos + 4 <= s.size()) pos += 4;
+                    break;
+                default: out += esc; break;
+            }
+        } else {
+            out += c;
+        }
+    }
+    return false;
+}
+
+bool skip_json_value(const std::string &s, size_t &pos);
+
+bool parse_json_str_array(const std::string &s, size_t &pos, std::vector<std::string> &out) {
+    out.clear();
+    skip_ws(s, pos);
+    if (pos >= s.size() || s[pos] != '[') return false;
+    ++pos;
+    skip_ws(s, pos);
+    if (pos < s.size() && s[pos] == ']') {
+        ++pos;
+        return true;
+    }
+    while (pos < s.size()) {
+        std::string item;
+        if (parse_json_str(s, pos, item)) {
+            if (!item.empty()) out.push_back(std::move(item));
+        } else if (!skip_json_value(s, pos)) {
+            return false;
+        }
+        skip_ws(s, pos);
+        if (pos < s.size() && s[pos] == ',') {
+            ++pos;
+            continue;
+        }
+        if (pos < s.size() && s[pos] == ']') {
+            ++pos;
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+bool skip_json_value(const std::string &s, size_t &pos) {
+    skip_ws(s, pos);
+    if (pos >= s.size()) return false;
+    if (s[pos] == '"') {
+        std::string tmp;
+        return parse_json_str(s, pos, tmp);
+    }
+    if (s[pos] == '{' || s[pos] == '[') {
+        char open_ch = s[pos++];
+        char close_ch = (open_ch == '{') ? '}' : ']';
+        int depth = 1;
+        while (pos < s.size() && depth > 0) {
+            if (s[pos] == '"') {
+                std::string tmp;
+                if (!parse_json_str(s, pos, tmp)) return false;
+                continue;
+            }
+            if (s[pos] == open_ch) ++depth;
+            else if (s[pos] == close_ch) --depth;
+            ++pos;
+        }
+        return depth == 0;
+    }
+    size_t start = pos;
+    while (pos < s.size() && s[pos] != ',' && s[pos] != '}' && s[pos] != ']' &&
+           !std::isspace(static_cast<unsigned char>(s[pos]))) {
+        ++pos;
+    }
+    return pos > start;
+}
+
+bool parse_json_int64(const std::string &s, size_t &pos, int64_t &out) {
+    skip_ws(s, pos);
+    size_t start = pos;
+    if (pos < s.size() && (s[pos] == '-' || s[pos] == '+')) ++pos;
+    while (pos < s.size() && std::isdigit(static_cast<unsigned char>(s[pos]))) ++pos;
+    if (pos == start) return false;
+    try {
+        out = std::stoll(s.substr(start, pos - start));
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool parse_flat_context_json(
+    const std::string &json,
+    const std::function<void(const std::string &key, const std::string &val,
+                             const std::vector<std::string> &arr, int64_t num, int kind)> &on_field) {
+    // kind: 0=string, 1=int64, 2=string_array
+    size_t pos = 0;
+    skip_ws(json, pos);
+    if (pos >= json.size() || json[pos] != '{') return false;
+    ++pos;
+    skip_ws(json, pos);
+    if (pos < json.size() && json[pos] == '}') return true;
+    while (pos < json.size()) {
+        std::string key;
+        if (!parse_json_str(json, pos, key)) return false;
+        skip_ws(json, pos);
+        if (pos >= json.size() || json[pos] != ':') return false;
+        ++pos;
+        skip_ws(json, pos);
+        if (pos >= json.size()) return false;
+        if (json[pos] == '"') {
+            std::string val;
+            if (!parse_json_str(json, pos, val)) return false;
+            on_field(key, val, {}, 0, 0);
+        } else if (json[pos] == '[') {
+            std::vector<std::string> arr;
+            if (!parse_json_str_array(json, pos, arr)) return false;
+            on_field(key, {}, arr, 0, 2);
+        } else if (std::isdigit(static_cast<unsigned char>(json[pos])) || json[pos] == '-') {
+            int64_t num = 0;
+            if (!parse_json_int64(json, pos, num)) return false;
+            on_field(key, {}, {}, num, 1);
+        } else {
+            if (!skip_json_value(json, pos)) return false;
+        }
+        skip_ws(json, pos);
+        if (pos < json.size() && json[pos] == ',') {
+            ++pos;
+            continue;
+        }
+        if (pos < json.size() && json[pos] == '}') {
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+std::string clamp_tail_lines(const std::string &raw, size_t max_lines, size_t max_bytes) {
+    std::vector<std::string> lines = split_lines(raw);
+    while (!lines.empty() && trim_copy(lines.back()).empty()) {
+        lines.pop_back();
+    }
+    size_t start = lines.size() > max_lines ? lines.size() - max_lines : 0;
+    std::string joined;
+    for (size_t i = start; i < lines.size(); ++i) {
+        if (!joined.empty()) joined += '\n';
+        joined += lines[i];
+    }
+    if (joined.size() > max_bytes) {
+        joined = joined.substr(joined.size() - max_bytes);
+    }
+    return joined;
+}
+
+}  // namespace
+
+std::string redact_sensitive_text_ex(const std::string &raw, bool mask_home_user) {
+    std::string out;
+    out.reserve(raw.size());
+
+    auto is_delim = [](char ch) {
+        return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' ||
+               ch == '"' || ch == '\'' || ch == '&' || ch == ',' || ch == ')';
+    };
+
+    std::string lower;
+    lower.resize(raw.size());
+    for (size_t i = 0; i < raw.size(); ++i) {
+        lower[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(raw[i])));
+    }
+
+    static const char *kSecretKeys[] = {
+        "password=", "password:", "passwd=", "psk=", "wifi-sec.psk:",
+        "token=", "secret=", "api_key=", "api_key:", "bearer "
+    };
+
+    for (size_t i = 0; i < raw.size();) {
+        if (mask_home_user && raw.compare(i, 6, "/home/") == 0 &&
+            (i == 0 || !std::isalnum(static_cast<unsigned char>(raw[i - 1])))) {
+            size_t end = i + 6;
+            while (end < raw.size() && raw[end] != '/' && !is_delim(raw[end]) && raw[end] != ':') {
+                ++end;
+            }
+            if (end > i + 6) {
+                out += "/home/<REDACTED>";
+                i = end;
+                continue;
+            }
+        }
+
+        if (raw.compare(i, 3, "://") == 0) {
+            out += "://";
+            i += 3;
+            size_t scan = i;
+            size_t at_pos = std::string::npos;
+            while (scan < raw.size() && raw[scan] != '/' && !is_delim(raw[scan])) {
+                if (raw[scan] == '@') {
+                    at_pos = scan;
+                    break;
+                }
+                ++scan;
+            }
+            if (at_pos != std::string::npos && at_pos > i) {
+                out += "***@";
+                i = at_pos + 1;
+            }
+            continue;
+        }
+
+        bool matched_secret = false;
+        for (const char *k : kSecretKeys) {
+            size_t klen = std::strlen(k);
+            if (lower.compare(i, klen, k) == 0 &&
+                (i == 0 || !std::isalnum(static_cast<unsigned char>(lower[i - 1])))) {
+                out.append(raw, i, klen);
+                i += klen;
+                while (i < raw.size() && (raw[i] == ' ' || raw[i] == '\t')) {
+                    out += raw[i++];
+                }
+                while (i < raw.size() && !is_delim(raw[i])) {
+                    ++i;
+                }
+                out += "<REDACTED>";
+                matched_secret = true;
+                break;
+            }
+        }
+        if (matched_secret) continue;
+
+        if (raw.compare(i, 3, "sk-") == 0 &&
+            (i == 0 || (!std::isalnum(static_cast<unsigned char>(raw[i - 1])) &&
+                        raw[i - 1] != '_' && raw[i - 1] != '-'))) {
+            size_t end = i + 3;
+            while (end < raw.size() &&
+                   (std::isalnum(static_cast<unsigned char>(raw[end])) ||
+                    raw[end] == '_' || raw[end] == '-')) {
+                ++end;
+            }
+            if (end - i >= 11) {
+                out += "sk-<REDACTED>";
+                i = end;
+                continue;
+            }
+        }
+
+        if (is_mac_at_common(raw, i)) {
+            out.append(raw, i, 8);
+            out += ":**:**:**";
+            i += 17;
+            continue;
+        }
+
+        out += raw[i++];
+    }
+    return out;
+}
+
+namespace spinel::context {
+
+std::string runtime_context_dir() {
+    const char *xdg = std::getenv("XDG_RUNTIME_DIR");
+    std::string base;
+    if (xdg && *xdg) {
+        base = xdg;
+    } else {
+        std::string run_uid = "/run/user/" + std::to_string(static_cast<unsigned long>(::getuid()));
+        struct stat st{};
+        if (::stat(run_uid.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
+            base = run_uid;
+        } else {
+            base = "/tmp/spinelos-" + std::to_string(static_cast<unsigned long>(::getuid()));
+        }
+    }
+    return (fs::path(base) / "spinelos" / "context").string();
+}
+
+bool write_files_context_snapshot(const std::string &cwd, const std::vector<std::string> &selected_paths) {
+    std::string clean_cwd = trim_copy(cwd);
+    if (clean_cwd.empty() || clean_cwd.rfind("spinel://", 0) == 0) {
+        return false;
+    }
+    std::ostringstream oss;
+    oss << "{\n"
+        << "  \"updated_at_ms\": " << now_epoch_ms_common() << ",\n"
+        << "  \"pid\": " << static_cast<int>(::getpid()) << ",\n"
+        << "  \"cwd\": \"" << json_escape(redact_sensitive_text_ex(clean_cwd, false)) << "\",\n"
+        << "  \"selected_paths\": [";
+    size_t count = 0;
+    for (const auto &p : selected_paths) {
+        std::string tp = trim_copy(p);
+        if (tp.empty() || tp.rfind("spinel://", 0) == 0) continue;
+        if (count >= 24) break;
+        if (count > 0) oss << ", ";
+        oss << "\"" << json_escape(redact_sensitive_text_ex(tp, false)) << "\"";
+        ++count;
+    }
+    oss << "]\n}\n";
+    return write_private_file_atomic(fs::path(runtime_context_dir()) / "files.json", oss.str());
+}
+
+bool read_files_context_snapshot(FilesContextSnapshot &out, int64_t max_age_ms) {
+    out = FilesContextSnapshot{};
+    std::string raw;
+    if (!read_file_capped(fs::path(runtime_context_dir()) / "files.json", raw)) {
+        return false;
+    }
+    bool ok = parse_flat_context_json(raw, [&](const std::string &k, const std::string &v,
+                                               const std::vector<std::string> &arr, int64_t num, int kind) {
+        if (k == "updated_at_ms" && kind == 1) out.updated_at_ms = num;
+        else if (k == "pid" && kind == 1) out.pid = static_cast<int>(num);
+        else if (k == "cwd" && kind == 0) out.cwd = redact_sensitive_text_ex(v, false);
+        else if (k == "selected_paths" && kind == 2) {
+            for (const auto &item : arr) {
+                if (out.selected_paths.size() >= 24) break;
+                if (!item.empty()) out.selected_paths.push_back(redact_sensitive_text_ex(item, false));
+            }
+        }
+    });
+    if (!ok || (out.cwd.empty() && out.selected_paths.empty())) return false;
+    if (max_age_ms > 0 && out.updated_at_ms > 0) {
+        int64_t age = now_epoch_ms_common() - out.updated_at_ms;
+        if (age > max_age_ms || age < -60000) return false;
+    }
+    return true;
+}
+
+bool write_terminal_context_snapshot(const std::string &cwd, const std::string &title, const std::string &tail_text) {
+    std::string clean_cwd = trim_copy(cwd);
+    std::string clean_title = trim_copy(title);
+    std::string redacted_tail = redact_sensitive_text_ex(clamp_tail_lines(tail_text, 80, 6144), false);
+    if (clean_cwd.empty() && clean_title.empty() && redacted_tail.empty()) {
+        return false;
+    }
+    std::ostringstream oss;
+    oss << "{\n"
+        << "  \"updated_at_ms\": " << now_epoch_ms_common() << ",\n"
+        << "  \"pid\": " << static_cast<int>(::getpid()) << ",\n"
+        << "  \"cwd\": \"" << json_escape(redact_sensitive_text_ex(clean_cwd, false)) << "\",\n"
+        << "  \"title\": \"" << json_escape(redact_sensitive_text_ex(clean_title, false)) << "\",\n"
+        << "  \"tail\": \"" << json_escape(redacted_tail) << "\"\n"
+        << "}\n";
+    return write_private_file_atomic(fs::path(runtime_context_dir()) / "terminal.json", oss.str());
+}
+
+bool read_terminal_context_snapshot(TerminalContextSnapshot &out, int64_t max_age_ms) {
+    out = TerminalContextSnapshot{};
+    std::string raw;
+    if (!read_file_capped(fs::path(runtime_context_dir()) / "terminal.json", raw)) {
+        return false;
+    }
+    bool ok = parse_flat_context_json(raw, [&](const std::string &k, const std::string &v,
+                                               const std::vector<std::string> &, int64_t num, int kind) {
+        if (k == "updated_at_ms" && kind == 1) out.updated_at_ms = num;
+        else if (k == "pid" && kind == 1) out.pid = static_cast<int>(num);
+        else if (k == "cwd" && kind == 0) out.cwd = redact_sensitive_text_ex(v, false);
+        else if (k == "title" && kind == 0) out.title = redact_sensitive_text_ex(v, false);
+        else if (k == "tail" && kind == 0) out.tail = redact_sensitive_text_ex(v, false);
+    });
+    if (!ok || (out.cwd.empty() && out.title.empty() && out.tail.empty())) return false;
+    if (max_age_ms > 0 && out.updated_at_ms > 0) {
+        int64_t age = now_epoch_ms_common() - out.updated_at_ms;
+        if (age > max_age_ms || age < -60000) return false;
+    }
+    return true;
+}
+
+}  // namespace spinel::context

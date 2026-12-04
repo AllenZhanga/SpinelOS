@@ -142,6 +142,9 @@ struct HostWayland {
 
     bool ensure_shm(uint32_t nw, uint32_t nh, uint32_t nstride, uint32_t nfmt) {
         if (!shm || nw == 0 || nh == 0 || nstride == 0) return false;
+        if (static_cast<size_t>(nh) > (128u * 1024u * 1024u) / std::max<uint32_t>(1, nstride)) {
+            return false;
+        }
         if (buf && sw == nw && sh == nh && sstride == nstride && sfmt == nfmt) return true;
         release_shm();
         size_t sz = static_cast<size_t>(nstride) * nh;
@@ -209,24 +212,35 @@ void on_host_frame_flags(void *d, struct zwlr_screencopy_frame_v1 *f, uint32_t f
 void on_host_frame_ready(void *d, struct zwlr_screencopy_frame_v1 *f, uint32_t, uint32_t, uint32_t) {
     auto *hw = static_cast<HostWayland *>(d);
     if (!hw || f != hw->cur_frame) return;
+    if (!hw->shm_map || hw->w == 0 || hw->h == 0) {
+        hw->frame_ok = false;
+        hw->frame_done = true;
+        return;
+    }
     hw->bgra.resize(static_cast<size_t>(hw->w) * hw->h * 4);
-    const unsigned char *src = static_cast<const unsigned char *>(hw->shm_map);
-    bool y_inv = (hw->flags & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT) != 0;
-    bool is_bgr = (hw->fmt == WL_SHM_FORMAT_XBGR8888 || hw->fmt == WL_SHM_FORMAT_ABGR8888);
-    for (uint32_t y = 0; y < hw->h; ++y) {
-        uint32_t sy = y_inv ? (hw->h - 1 - y) : y;
-        const uint32_t *srow = reinterpret_cast<const uint32_t *>(src + static_cast<size_t>(sy) * hw->stride);
-        uint32_t *drow = reinterpret_cast<uint32_t *>(hw->bgra.data() + static_cast<size_t>(y) * hw->w * 4);
-        if (!is_bgr) {
-            for (uint32_t x = 0; x < hw->w; ++x) {
-                drow[x] = 0xFF000000u | (srow[x] & 0x00FFFFFFu);
-            }
-        } else {
-            for (uint32_t x = 0; x < hw->w; ++x) {
-                uint32_t p = srow[x];
-                drow[x] = 0xFF000000u | ((p & 0xFFu) << 16) | (p & 0xFF00u) | ((p & 0xFF0000u) >> 16);
-            }
+    const bool y_inv = (hw->flags & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT) != 0;
+    const uint32_t dst_stride = hw->w * 4;
+    if (!sandbox_stream::convert_wl_shm_to_bgra(
+            static_cast<const uint8_t *>(hw->shm_map),
+            hw->shm_sz,
+            hw->fmt,
+            hw->w,
+            hw->h,
+            hw->stride,
+            y_inv,
+            hw->bgra.data(),
+            dst_stride)) {
+        static uint32_t last_bad_fmt = 0;
+        if (last_bad_fmt != hw->fmt) {
+            last_bad_fmt = hw->fmt;
+            append_app_log("[RelayHostd] unsupported or truncated screencopy SHM frame fmt=" +
+                           std::to_string(hw->fmt) + " " + std::to_string(hw->w) + "x" +
+                           std::to_string(hw->h) + " stride=" + std::to_string(hw->stride) +
+                           " shm_sz=" + std::to_string(hw->shm_sz));
         }
+        hw->frame_ok = false;
+        hw->frame_done = true;
+        return;
     }
     hw->frame_ok = true;
     hw->frame_done = true;
@@ -449,18 +463,20 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
 
     bool target_host = false;
     bool initial_takeover = false;
-    for (int i = 0; i < 6 && !g_stop_hostd.load() && tun->is_open(); ++i) {
+    for (int i = 0; i < 20 && !g_stop_hostd.load() && tun->is_open(); ++i) {
         uint8_t mtype = 0;
         std::vector<uint8_t> data;
         if (!tun->recv_msg(mtype, data, 100)) continue;
         if (mtype == sandbox_stream::MSG_SESSION_CONFIG && !data.empty()) {
             target_host = (data[0] != 0);
+            initial_takeover = target_host;
             break;
         }
         if (mtype == sandbox_stream::MSG_SET_MODE && !data.empty()) {
             initial_takeover = (data[0] != 0);
             break;
         }
+        if (mtype == sandbox_stream::MSG_KEYFRAME_REQ) continue;
         if (mtype == sandbox_stream::MSG_BYE) return;
     }
 
@@ -523,6 +539,7 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
     std::atomic<bool> sess_done{false};
     std::atomic<bool> takeover_mode{initial_takeover};
     std::atomic<int> custom_max_w{0};
+    std::atomic<int> effective_cap_w{0};
     std::atomic<bool> keyframe_req{true};
     std::atomic<bool> display_changed{false};
     std::mutex wl_mu;
@@ -618,6 +635,7 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
                             uint16_t req_w = be16(data.data() + 1);
                             custom_max_w.store(req_w == 0 ? 0 : std::clamp<int>(req_w, 640, 3840));
                         }
+                        effective_cap_w.store(0);
                         keyframe_req.store(true);
                     }
                     break;
@@ -632,6 +650,7 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
                                 hw.rebind_virtual_pointer();
                                 wl_display_flush(hw.dpy);
                                 dj = hw.displays_json();
+                                effective_cap_w.store(0);
                                 display_changed.store(true);
                                 keyframe_req.store(true);
                             }
@@ -771,18 +790,25 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
         }
 
         if (hw.frame_ok && !hw.bgra.empty()) {
-            if (display_changed.exchange(false)) enc.reset();
+            if (display_changed.exchange(false)) {
+                enc.reset();
+                effective_cap_w.store(0);
+            }
             bool kf = keyframe_req.exchange(false);
             int auto_w = target_host ? 2560 : 1920;
             int cw = custom_max_w.load();
             int max_w = takeover_mode.load() ? (cw > 0 ? cw : auto_w) : 640;
-            if (sandbox_stream::encode_tile_frame(enc, hw.bgra.data(), static_cast<int>(hw.w),
-                                                  static_cast<int>(hw.h), static_cast<int>(hw.w * 4),
-                                                  kf, max_w, pkt)) {
+            int cap_w = effective_cap_w.load();
+            bool encoded = sandbox_stream::encode_tile_frame_with_budget(
+                enc, hw.bgra.data(), static_cast<int>(hw.w), static_cast<int>(hw.h),
+                static_cast<int>(hw.w * 4), kf, max_w, tun->max_frame_bytes(), cap_w, pkt);
+            effective_cap_w.store(cap_w);
+            if (encoded) {
                 if (!logged_first_frame) {
                     logged_first_frame = true;
                     append_app_log("[RelayHostd] first frame " + std::to_string(hw.w) + "x" +
-                                   std::to_string(hw.h) + " fmt=" + std::to_string(hw.fmt) +
+                                   std::to_string(hw.h) + " encoded=" + std::to_string(enc.width) + "x" +
+                                   std::to_string(enc.height) + " fmt=" + std::to_string(hw.fmt) +
                                    " pkt=" + std::to_string(pkt.size()) + "B");
                 }
                 if (!tun->send_msg(sandbox_stream::MSG_FRAME_TILE, pkt.data(), pkt.size())) {

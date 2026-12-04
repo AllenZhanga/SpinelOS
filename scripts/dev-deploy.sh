@@ -247,7 +247,7 @@ unset XDG_SESSION_ID || true
 export XDG_SESSION_TYPE=wayland
 export GDK_BACKEND=wayland
 export GTK_THEME=Adwaita
-export XMODIFIERS='' QT_IM_MODULE='' SDL_IM_MODULE=''
+export XMODIFIERS='@im=spinel' QT_IM_MODULE='' SDL_IM_MODULE=''
 unset GTK_IM_MODULE GTK_IM_MODULE_FILE SPINEL_IME_GTK3_DIRECT_KEYS
 
 launch_bg() {
@@ -328,7 +328,7 @@ if [ "$MODE" = "full" ]; then
     fi
   fi
   if command -v systemctl >/dev/null 2>&1; then
-    dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP GTK_THEME GTK_IM_MODULE= GTK_IM_MODULE_FILE= XMODIFIERS= QT_IM_MODULE= SDL_IM_MODULE= 2>/dev/null || true
+    dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP GTK_THEME GTK_IM_MODULE= GTK_IM_MODULE_FILE= XMODIFIERS=@im=spinel QT_IM_MODULE= SDL_IM_MODULE= 2>/dev/null || true
     systemctl --user restart xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr >/dev/null 2>&1 || true
   fi
 fi

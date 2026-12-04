@@ -132,6 +132,7 @@ with tempfile.TemporaryDirectory(prefix='spinel-system-ime-') as tmp:
     assert (installed / 'etc/xdg/labwc/autostart').read_text().count('/usr/local/bin/spinel-ime-session') == 1
     assert (installed / 'etc/systemd/system-preset/00-spinel-network.preset').read_bytes() == (repo / 'archiso/airootfs/etc/systemd/system-preset/00-spinel-network.preset').read_bytes()
     dependencies = subprocess.check_output(['ldd', str(old)], text=True)
+    assert 'libxkbcommon-x11' in dependencies
     assert not any(name in dependencies for name in ['libfcitx', 'librime', 'libyaml-cpp', 'libwebkit', 'libgtk-', 'libQt'])
     # IME-only payloads must not remove an existing fallback desktop UI.
     saved_ui = root / 'saved-ui'
@@ -207,6 +208,9 @@ from pathlib import Path
 root=Path(os.environ['IME_SESSION_TEST_ROOT'])
 assert '--supervise' in sys.argv and '--dictionary' in sys.argv
 assert '--log-file' in sys.argv and '--notify-failure' in sys.argv
+if os.environ.get('DISPLAY'): assert '--xim' in sys.argv
+else: assert '--xim' not in sys.argv
+assert os.environ.get('XMODIFIERS') == '@im=spinel'
 assert not os.environ.get('GTK_IM_MODULE')
 assert not os.environ.get('QT_IM_MODULE') and not os.environ.get('GTK_IM_MODULE_FILE')
 def stop(*args):
@@ -226,7 +230,8 @@ while True: time.sleep(.01)
         path.chmod(0o755)
     env.update(SPINEL_IME_PREFIX=str(fake), IME_SESSION_TEST_ROOT=str(root),
                PATH=str(binaries) + ':/usr/bin:/bin', GTK_IM_MODULE_FILE='/no/such/old-module-cache',
-               GTK_IM_MODULE='wayland', QT_IM_MODULE='fcitx', XDG_STATE_HOME=str(root / 'state'), XDG_CONFIG_HOME=str(root / 'session-config'))
+               GTK_IM_MODULE='wayland', QT_IM_MODULE='fcitx', DISPLAY=':99',
+               XDG_STATE_HOME=str(root / 'state'), XDG_CONFIG_HOME=str(root / 'session-config'))
     first = subprocess.Popen(['bash', str(session)], env=env)
     second = None
     try:

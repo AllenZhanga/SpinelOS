@@ -23,8 +23,8 @@ namespace spinel::ai {
 namespace {
 
 bool is_allowed_block_type(const std::string &t) {
-    return t == "summary" || t == "kv_metrics" || t == "diff" ||
-           t == "table_preview" || t == "image_compare" ||
+    return t == "summary" || t == "kv_metrics" || t == "status_list" ||
+           t == "diff" || t == "table_preview" || t == "image_compare" ||
            t == "controls" || t == "note";
 }
 
@@ -34,6 +34,78 @@ std::string sanitize_tone(const std::string &t, const char *def_val) {
         return t;
     }
     return def_val;
+}
+
+bool append_validated_block(const std::string &elem, std::vector<std::string> &valid_blocks) {
+    if (valid_blocks.size() >= 24) return false;
+    std::string trimmed = trim_copy(elem);
+    if (trimmed.empty() || trimmed.front() != '{') return false;
+    std::string btype;
+    json_parse_object_str(trimmed, [&](const std::string &bk, const std::string &bv, const std::string &) {
+        if (bk == "type") btype = trim_copy(bv);
+    });
+    if (!is_allowed_block_type(btype)) return false;
+    valid_blocks.push_back(std::move(trimmed));
+    return true;
+}
+
+void append_validated_action(const std::string &elem, std::vector<SurfaceActionSpec> &actions) {
+    if (actions.size() >= 6) return;
+    std::map<std::string, std::string> amap;
+    if (!json_parse_flat_object(elem, amap)) return;
+    SurfaceActionSpec act;
+    act.id = trim_copy(amap["id"]);
+    act.label = trim_copy(amap["label"]);
+    act.tone = sanitize_tone(trim_copy(amap["tone"]), "default");
+    act.cmd = trim_copy(amap["cmd"]);
+    if (act.id.empty() || act.label.empty()) return;
+    if (!is_safe_surface_ipc_cmd(act.cmd)) {
+        act.cmd.clear();
+    }
+    actions.push_back(std::move(act));
+}
+
+std::string join_blocks_json(const std::vector<std::string> &valid_blocks) {
+    std::ostringstream bss;
+    bss << "[";
+    for (size_t i = 0; i < valid_blocks.size(); ++i) {
+        if (i > 0) bss << ",";
+        bss << valid_blocks[i];
+    }
+    bss << "]";
+    return bss.str();
+}
+
+void skip_ws(const std::string &s, size_t &pos) {
+    while (pos < s.size() && std::isspace(static_cast<unsigned char>(s[pos]))) {
+        ++pos;
+    }
+}
+
+bool scan_balanced_braces(const std::string &s, size_t &pos, char open_ch, char close_ch, std::string &slice_out) {
+    skip_ws(s, pos);
+    if (pos >= s.size() || s[pos] != open_ch) return false;
+    size_t start = pos;
+    int depth = 0;
+    bool in_str = false;
+    while (pos < s.size()) {
+        char ch = s[pos++];
+        if (in_str) {
+            if (ch == '\\' && pos < s.size()) ++pos;
+            else if (ch == '"') in_str = false;
+        } else {
+            if (ch == '"') in_str = true;
+            else if (ch == open_ch) ++depth;
+            else if (ch == close_ch) {
+                --depth;
+                if (depth == 0) {
+                    slice_out = s.substr(start, pos - start);
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
 }
 
 }  // namespace
@@ -69,7 +141,10 @@ bool is_safe_surface_ipc_cmd(const std::string &cmd) {
     if (c.find('\n') != std::string::npos || c.find('\r') != std::string::npos) return false;
     if (c == "handoff" || c == "doctor:open" || c == "store:open" ||
         c == "games:open" || c == "monitor:procs-get" ||
+        c == "monitor:memory-clean" ||
         c == "batch:apply" || c == "batch:undo" ||
+        c == "sandbox:diff" || c == "sandbox:diff:async" ||
+        c == "sandbox:merge" || c == "sandbox:undo" ||
         c == "sys:free-memory" || c == "telemetry:refresh") {
         return true;
     }
@@ -122,6 +197,7 @@ bool parse_and_validate_surface_json(const std::string &raw_json,
         else if (k == "handoff_title") spec.handoff_title = trim_copy(v);
         else if (k == "handoff_notes") spec.handoff_notes = v;
         else if (k == "batch_plan" && !raw.empty() && raw.front() == '[') spec.batch_plan_json = raw;
+        else if (k == "sandbox_merge" && !raw.empty() && raw.front() == '[') spec.sandbox_merge_json = raw;
         else if (k == "timeout_ms") {
             long long t = json_scalar_i64(v, 120000);
             spec.timeout_ms = static_cast<int>(std::clamp(t, 500LL, 300000LL));
@@ -149,19 +225,8 @@ bool parse_and_validate_surface_json(const std::string &raw_json,
     // Validate blocks array
     std::vector<std::string> valid_blocks;
     if (!blocks_raw.empty()) {
-        size_t count = 0;
         bool parse_arr_ok = json_parse_array_str(blocks_raw, [&](const std::string &elem) {
-            if (count >= 24) return;
-            std::string trimmed = trim_copy(elem);
-            if (trimmed.empty() || trimmed.front() != '{') return;
-            std::string btype;
-            json_parse_object_str(trimmed, [&](const std::string &bk, const std::string &bv, const std::string &) {
-                if (bk == "type") btype = trim_copy(bv);
-            });
-            if (is_allowed_block_type(btype)) {
-                valid_blocks.push_back(trimmed);
-                ++count;
-            }
+            append_validated_block(elem, valid_blocks);
         });
         if (!parse_arr_ok) {
             err_out = "Surface blocks 数组格式无效";
@@ -171,33 +236,12 @@ bool parse_and_validate_surface_json(const std::string &raw_json,
     if (!summary_shortcut.empty() && valid_blocks.empty()) {
         valid_blocks.push_back("{\"type\":\"summary\",\"text\":\"" + json_escape(summary_shortcut) + "\"}");
     }
-    {
-        std::ostringstream bss;
-        bss << "[";
-        for (size_t i = 0; i < valid_blocks.size(); ++i) {
-            if (i > 0) bss << ",";
-            bss << valid_blocks[i];
-        }
-        bss << "]";
-        spec.blocks_json = bss.str();
-    }
+    spec.blocks_json = join_blocks_json(valid_blocks);
 
     // Validate actions array
     if (!actions_raw.empty()) {
         json_parse_array_str(actions_raw, [&](const std::string &elem) {
-            if (spec.actions.size() >= 6) return;
-            std::map<std::string, std::string> amap;
-            if (!json_parse_flat_object(elem, amap)) return;
-            SurfaceActionSpec act;
-            act.id = trim_copy(amap["id"]);
-            act.label = trim_copy(amap["label"]);
-            act.tone = sanitize_tone(trim_copy(amap["tone"]), "default");
-            act.cmd = trim_copy(amap["cmd"]);
-            if (act.id.empty() || act.label.empty()) return;
-            if (!is_safe_surface_ipc_cmd(act.cmd)) {
-                act.cmd.clear();
-            }
-            spec.actions.push_back(std::move(act));
+            append_validated_action(elem, spec.actions);
         });
     }
     if (spec.actions.empty()) {
@@ -206,6 +250,96 @@ bool parse_and_validate_surface_json(const std::string &raw_json,
     }
 
     out_spec = std::move(spec);
+    return true;
+}
+
+bool parse_partial_surface_json(const std::string &partial_json,
+                                SurfaceSpec &out_partial,
+                                size_t &blocks_count_out) {
+    blocks_count_out = 0;
+    SurfaceSpec spec;
+    spec.id = "streaming";
+    std::vector<std::string> valid_blocks;
+
+    size_t pos = 0;
+    skip_ws(partial_json, pos);
+    if (pos >= partial_json.size() || partial_json[pos] != '{') {
+        return false;
+    }
+    ++pos;
+
+    while (pos < partial_json.size()) {
+        skip_ws(partial_json, pos);
+        if (pos >= partial_json.size() || partial_json[pos] == '}') break;
+        if (partial_json[pos] == ',') {
+            ++pos;
+            skip_ws(partial_json, pos);
+        }
+        if (pos >= partial_json.size() || partial_json[pos] != '"') break;
+
+        std::string key;
+        if (!json_parse_string(partial_json, pos, key)) break;
+        skip_ws(partial_json, pos);
+        if (pos >= partial_json.size() || partial_json[pos] != ':') break;
+        ++pos;
+        skip_ws(partial_json, pos);
+        if (pos >= partial_json.size()) break;
+
+        char vch = partial_json[pos];
+        if (vch == '"') {
+            std::string val;
+            if (!json_parse_string(partial_json, pos, val)) break;
+            if (key == "title") spec.title = trim_copy(val);
+            else if (key == "subtitle") spec.subtitle = trim_copy(val);
+            else if (key == "badge") spec.badge = trim_copy(val);
+            else if (key == "tone") spec.tone = sanitize_tone(trim_copy(val), "info");
+            else if (key == "source") spec.source = trim_copy(val);
+        } else if (vch == '[') {
+            if (key == "blocks" || key == "actions") {
+                ++pos;
+                while (pos < partial_json.size()) {
+                    skip_ws(partial_json, pos);
+                    if (pos >= partial_json.size()) break;
+                    if (partial_json[pos] == ',') {
+                        ++pos;
+                        skip_ws(partial_json, pos);
+                    }
+                    if (pos >= partial_json.size() || partial_json[pos] == ']') {
+                        if (pos < partial_json.size()) ++pos;
+                        break;
+                    }
+                    if (partial_json[pos] != '{') break;
+                    std::string elem;
+                    if (!scan_balanced_braces(partial_json, pos, '{', '}', elem)) {
+                        // Incomplete trailing object still streaming; stop loop cleanly.
+                        pos = partial_json.size();
+                        break;
+                    }
+                    if (key == "blocks") append_validated_block(elem, valid_blocks);
+                    else append_validated_action(elem, spec.actions);
+                }
+            } else {
+                std::string unused;
+                if (!scan_balanced_braces(partial_json, pos, '[', ']', unused)) break;
+            }
+        } else if (vch == '{') {
+            std::string unused;
+            if (!scan_balanced_braces(partial_json, pos, '{', '}', unused)) break;
+        } else {
+            while (pos < partial_json.size() && partial_json[pos] != ',' &&
+                   partial_json[pos] != '}' && !std::isspace(static_cast<unsigned char>(partial_json[pos]))) {
+                ++pos;
+            }
+        }
+    }
+
+    spec.blocks_json = join_blocks_json(valid_blocks);
+    blocks_count_out = valid_blocks.size();
+    if (spec.title.empty() && valid_blocks.empty()) {
+        return false;
+    }
+    if (spec.title.empty()) spec.title = "正在实时编译交互卡片...";
+    out_partial = std::move(spec);
     return true;
 }
 
@@ -236,6 +370,9 @@ std::string serialize_surface_json(const SurfaceSpec &spec) {
     }
     if (!spec.batch_plan_json.empty()) {
         oss << ",\"batch_plan\":" << spec.batch_plan_json;
+    }
+    if (!spec.sandbox_merge_json.empty()) {
+        oss << ",\"sandbox_merge\":" << spec.sandbox_merge_json;
     }
     oss << "}";
     return oss.str();

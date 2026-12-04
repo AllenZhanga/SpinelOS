@@ -46,3 +46,40 @@ bool resolve_active_proxy_fields(std::string &out_http, std::string &out_socks, 
 
 /// Build active proxy environment variables (http_proxy/https_proxy/HTTP_PROXY/HTTPS_PROXY/all_proxy/ALL_PROXY/no_proxy/NO_PROXY).
 std::vector<std::pair<std::string, std::string>> collect_active_proxy_envs();
+
+/// Redact sensitive secrets (credentials, API keys, tokens, MACs, and optionally /home/<user>).
+std::string redact_sensitive_text_ex(const std::string &raw, bool mask_home_user = true);
+
+namespace spinel::context {
+
+struct FilesContextSnapshot {
+    int64_t updated_at_ms = 0;
+    int pid = 0;
+    std::string cwd;
+    std::vector<std::string> selected_paths;
+};
+
+struct TerminalContextSnapshot {
+    int64_t updated_at_ms = 0;
+    int pid = 0;
+    std::string cwd;
+    std::string title;
+    std::string tail;
+};
+
+/// Return runtime directory for transient desktop context JSON files ($XDG_RUNTIME_DIR/spinelos/context).
+std::string runtime_context_dir();
+
+/// Atomically publish active Spinel Files directory and selection with 0600 permissions.
+bool write_files_context_snapshot(const std::string &cwd, const std::vector<std::string> &selected_paths);
+
+/// Read latest Spinel Files context snapshot if present and newer than max_age_ms (<=0 disables age check).
+bool read_files_context_snapshot(FilesContextSnapshot &out, int64_t max_age_ms = 1800000);
+
+/// Atomically publish redacted Spinel Terminal active tab cwd, title, and output tail with 0600 permissions.
+bool write_terminal_context_snapshot(const std::string &cwd, const std::string &title, const std::string &tail_text);
+
+/// Read latest Spinel Terminal context snapshot if present and newer than max_age_ms (<=0 disables age check).
+bool read_terminal_context_snapshot(TerminalContextSnapshot &out, int64_t max_age_ms = 1800000);
+
+}  // namespace spinel::context

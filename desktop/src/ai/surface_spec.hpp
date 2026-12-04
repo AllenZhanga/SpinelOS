@@ -25,6 +25,7 @@ struct SurfaceSpec {
     std::string handoff_title;
     std::string handoff_notes;
     std::string batch_plan_json;   // Optional structured batch file operations plan
+    std::string sandbox_merge_json;  // Optional JSON array of sandbox rel_paths for merge-back
     int timeout_ms = 120000;
     bool async = false;
 };
@@ -52,6 +53,12 @@ bool is_safe_surface_ipc_cmd(const std::string &cmd);
 bool parse_and_validate_surface_json(const std::string &raw_json,
                                      SurfaceSpec &out_spec,
                                      std::string &err_out);
+
+/// Progressively parse a partial / still-streaming Ephemeral Surface JSON prefix.
+/// Extracts already-complete metadata and any complete `blocks` / `actions` items.
+bool parse_partial_surface_json(const std::string &partial_json,
+                                SurfaceSpec &out_partial,
+                                size_t &blocks_count_out);
 
 /// Serialize validated SurfaceSpec back into canonical JSON for UI rendering and persistence.
 std::string serialize_surface_json(const SurfaceSpec &spec);

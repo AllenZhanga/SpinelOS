@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func sendCtrl(t *testing.T, bw *bufio.Writer, v any) {
@@ -556,5 +557,104 @@ func TestPasswordLegacyMigrationAndRateLimits(t *testing.T) {
 	rlResp := readResp(t, br1)
 	if rlResp["ok"] != false || !strings.Contains(rlResp["error"].(string), "频繁") {
 		t.Fatalf("expected rate-limit error on 7th pair_claim, got %+v", rlResp)
+	}
+}
+
+func TestRelayEarlyFrameBufferedUntilPeerJoins(t *testing.T) {
+	dir := t.TempDir()
+	srv, err := NewRelayServer(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dial := func() (net.Conn, *bufio.Reader, *bufio.Writer) {
+		a, b := net.Pipe()
+		go srv.handleConn(a)
+		return b, bufio.NewReader(b), bufio.NewWriter(b)
+	}
+
+	c1, br1, bw1 := dial()
+	defer c1.Close()
+	sendCtrl(t, bw1, ControlMsg{
+		Type: "register", ReqID: "r1", Account: "alice", Password: "password123",
+		DeviceID: "dev-client", DeviceName: "Mac",
+	})
+	resp1 := readResp(t, br1)
+	if resp1["ok"] != true {
+		t.Fatalf("register failed: %+v", resp1)
+	}
+	tok1 := resp1["token"].(string)
+
+	sendCtrl(t, bw1, ControlMsg{Type: "pair_create", ReqID: "p1"})
+	pResp := readResp(t, br1)
+	pairCode := pResp["pair_code"].(string)
+
+	c2, br2, bw2 := dial()
+	defer c2.Close()
+	sendCtrl(t, bw2, ControlMsg{
+		Type: "pair_claim", ReqID: "pc1", PairCode: pairCode, DeviceID: "dev-host", DeviceName: "Spinel",
+	})
+	claimResp := readResp(t, br2)
+	if claimResp["ok"] != true {
+		t.Fatalf("pair_claim failed: %+v", claimResp)
+	}
+	tok2 := claimResp["token"].(string)
+
+	sidBytes := make([]byte, 16)
+	for i := range sidBytes {
+		sidBytes[i] = byte(0xA0 + i)
+	}
+	sidHex := hex.EncodeToString(sidBytes)
+
+	// Peer 1 joins first (not paired yet) and immediately writes a binary FrameRelay config frame.
+	t1, tbr1, tbw1 := dial()
+	defer t1.Close()
+	sendCtrl(t, tbw1, ControlMsg{Type: "relay_join", ReqID: "j1", SessionID: sidHex, DeviceID: "dev-client", Token: tok1})
+	jr1 := readResp(t, tbr1)
+	if jr1["ok"] != true || jr1["paired"] != false {
+		t.Fatalf("expected paired=false for first join, got %+v", jr1)
+	}
+
+	earlyMsg := append(append([]byte{}, sidBytes...), []byte("session-config-early")...)
+	var hdr [5]byte
+	hdr[0] = FrameRelay
+	binary.BigEndian.PutUint32(hdr[1:5], uint32(len(earlyMsg)))
+	if _, err := tbw1.Write(hdr[:]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tbw1.Write(earlyMsg); err != nil {
+		t.Fatal(err)
+	}
+	if err := tbw1.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Ensure server processes the early FrameRelay before Peer 2 sends relay_join.
+	// Since net.Pipe is synchronous on reads inside srv.handleConn, wait briefly via an RPC on c1
+	// or short sleep; a ping/device_list on c1 doesn't sync t1, so poll pair.pending under mutex.
+	for i := 0; i < 50; i++ {
+		srv.mu.RLock()
+		pair := srv.tunnels[sidHex]
+		nPending := 0
+		if pair != nil {
+			nPending = len(pair.pending)
+		}
+		srv.mu.RUnlock()
+		if nPending > 0 {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	// Peer 2 joins second: must receive relay_join resp FIRST, then buffered FrameRelay packet.
+	t2, tbr2, tbw2 := dial()
+	defer t2.Close()
+	sendCtrl(t, tbw2, ControlMsg{Type: "relay_join", ReqID: "j2", SessionID: sidHex, DeviceID: "dev-host", Token: tok2})
+	jr2 := readResp(t, tbr2)
+	if jr2["ok"] != true || jr2["paired"] != true {
+		t.Fatalf("expected paired=true for second join, got %+v", jr2)
+	}
+	ft, got, err := readFrame(tbr2)
+	if err != nil || ft != FrameRelay || string(got[16:]) != "session-config-early" {
+		t.Fatalf("expected flushed early FrameRelay after join resp, err=%v ft=%d got=%q", err, ft, string(got))
 	}
 }

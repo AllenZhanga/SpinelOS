@@ -32,8 +32,11 @@ bool parse_preferences(std::string_view text, Preferences &preferences, std::str
         if (!keys.insert(key).second) { error = "duplicate input preference"; return false; }
         if (key == "version" && value == "1") continue;
         if (key == "page_size" && value.size() == 1 && value[0] >= '3' && value[0] <= '9') next.page_size = value[0] - '0';
-        else if ((key == "shift_switch" || key == "light") && (value == "true" || value == "false")) {
-            (key == "light" ? next.light : next.shift_switch) = value == "true";
+        else if ((key == "shift_switch" || key == "light" || key == "fuzzy_pinyin") && (value == "true" || value == "false")) {
+            const bool flag = value == "true";
+            if (key == "light") next.light = flag;
+            else if (key == "shift_switch") next.shift_switch = flag;
+            else next.fuzzy_pinyin = flag;
         } else { error = "unknown or invalid input preference: " + key; return false; }
     }
     preferences = next;
@@ -67,7 +70,9 @@ bool load_preferences(const std::filesystem::path &path, Preferences &preference
 bool save_preferences(const std::filesystem::path &path, const Preferences &preferences, std::string &error) {
     if (preferences.page_size < 3 || preferences.page_size > 9) { error = "candidate page size must be between 3 and 9"; return false; }
     const auto text = "version=1\npage_size=" + std::to_string(preferences.page_size) +
-        "\nshift_switch=" + (preferences.shift_switch ? "true" : "false") + "\nlight=" + (preferences.light ? "true\n" : "false\n");
+        "\nshift_switch=" + (preferences.shift_switch ? "true" : "false") +
+        "\nlight=" + (preferences.light ? "true" : "false") +
+        "\nfuzzy_pinyin=" + (preferences.fuzzy_pinyin ? "true\n" : "false\n");
     return storage::atomic_write(path, {reinterpret_cast<const std::uint8_t *>(text.data()), text.size()}, error);
 }
 

@@ -66,27 +66,36 @@
   let activeSpec = null;
   let controlValues = {};
   let activeUndoId = "";
+  let streamedBlockCount = 0;
 
+  const toolbarEl = document.getElementById("surface-toolbar");
   const titleEl = document.getElementById("surface-title");
   const subEl = document.getElementById("surface-subtitle");
   const badgeEl = document.getElementById("surface-badge");
   const sourceEl = document.getElementById("surface-source");
   const dotEl = document.getElementById("surface-tone-dot");
+  const streamPill = document.getElementById("surface-stream-pill");
+  const streamBar = document.getElementById("surface-stream-bar");
+  const streamBarText = document.getElementById("surface-stream-bar-text");
+  const streamBarStats = document.getElementById("surface-stream-bar-stats");
   const loadingCard = document.getElementById("surface-loading-card");
   const loadingTitle = document.getElementById("surface-loading-title");
   const loadingSub = document.getElementById("surface-loading-sub");
+  const streamMetrics = document.getElementById("surface-stream-metrics");
+  const reasoningTail = document.getElementById("surface-reasoning-tail");
   const blocksHost = document.getElementById("surface-blocks");
   const actionsBar = document.getElementById("surface-actions-bar");
   const undoBar = document.getElementById("surface-batch-undo-bar");
   const undoMsg = document.getElementById("surface-batch-undo-msg");
+  const refineWrap = document.getElementById("surface-refine-wrap");
+  const refineInput = document.getElementById("inp-surface-refine");
 
-  function setToneDot(tone) {
-    if (!dotEl) return;
-    dotEl.className = "surface-tone-dot";
-    if (tone === "ok" || tone === "warn" || tone === "danger") {
-      dotEl.classList.add(`is-${tone}`);
-    } else {
-      dotEl.classList.add("is-info");
+  function setToneVisuals(tone) {
+    const clean = (tone === "ok" || tone === "warn" || tone === "danger") ? tone : "info";
+    if (dotEl) dotEl.className = `surface-tone-dot is-${clean}`;
+    if (toolbarEl) {
+      toolbarEl.classList.remove("tone-info", "tone-ok", "tone-warn", "tone-danger");
+      toolbarEl.classList.add(`tone-${clean}`);
     }
   }
 
@@ -103,7 +112,7 @@
 
   function renderSummaryBlock(block) {
     const card = document.createElement("div");
-    card.className = "surface-card glass";
+    card.className = "surface-card surface-summary-card glass";
     if (block.title) {
       const h = document.createElement("strong");
       h.className = "surface-card-title";
@@ -123,17 +132,89 @@
     const items = Array.isArray(block.items) ? block.items : [];
     items.forEach((it) => {
       const cell = document.createElement("div");
-      cell.className = "surface-kv-item glass";
+      const tone = (it.tone === "ok" || it.tone === "warn" || it.tone === "danger" || it.tone === "info")
+        ? `tone-${it.tone}`
+        : "";
+      cell.className = `surface-kv-item glass ${tone}`.trim();
+      const top = document.createElement("div");
+      top.className = "surface-kv-top";
       const lbl = document.createElement("span");
       lbl.className = "muted-hint";
       lbl.textContent = it.label || it.key || "";
+      top.appendChild(lbl);
+      if (it.tone && it.tone !== "info") {
+        const dot = document.createElement("span");
+        dot.className = `surface-mini-dot is-${it.tone}`;
+        top.appendChild(dot);
+      }
       const val = document.createElement("strong");
+      val.className = "surface-kv-val";
       val.textContent = it.value !== undefined && it.value !== null ? String(it.value) : "--";
-      cell.appendChild(lbl);
+      cell.appendChild(top);
       cell.appendChild(val);
+
+      if (it.sub) {
+        const sub = document.createElement("span");
+        sub.className = "surface-kv-sub muted-hint";
+        sub.textContent = String(it.sub);
+        cell.appendChild(sub);
+      }
+      if (typeof it.pct === "number" && Number.isFinite(it.pct)) {
+        const clamped = Math.max(0, Math.min(100, it.pct));
+        const track = document.createElement("div");
+        track.className = "surface-meter-track";
+        const fill = document.createElement("div");
+        fill.className = `surface-meter-fill is-${it.tone || "info"}`;
+        fill.style.width = `${clamped}%`;
+        track.appendChild(fill);
+        cell.appendChild(track);
+      }
       grid.appendChild(cell);
     });
     return grid;
+  }
+
+  function renderStatusListBlock(block) {
+    const card = document.createElement("div");
+    card.className = "surface-card glass";
+    if (block.title) {
+      const h = document.createElement("strong");
+      h.className = "surface-card-title";
+      h.textContent = block.title;
+      card.appendChild(h);
+    }
+    const list = document.createElement("div");
+    list.className = "surface-status-list";
+    const items = Array.isArray(block.items) ? block.items : [];
+    items.forEach((it) => {
+      const row = document.createElement("div");
+      row.className = "surface-status-row";
+      const st = (it.status === "ok" || it.status === "warn" || it.status === "danger") ? it.status : "info";
+      const dot = document.createElement("span");
+      dot.className = `surface-status-dot is-${st}`;
+      const main = document.createElement("div");
+      main.className = "surface-status-main";
+      const title = document.createElement("strong");
+      title.textContent = it.title || it.label || "";
+      main.appendChild(title);
+      if (it.detail || it.desc) {
+        const det = document.createElement("span");
+        det.className = "muted-hint";
+        det.textContent = it.detail || it.desc;
+        main.appendChild(det);
+      }
+      row.appendChild(dot);
+      row.appendChild(main);
+      if (it.badge) {
+        const chip = document.createElement("span");
+        chip.className = `status-chip ${st === "ok" ? "ok" : (st === "warn" || st === "danger" ? "warn" : "")}`.trim();
+        chip.textContent = String(it.badge);
+        row.appendChild(chip);
+      }
+      list.appendChild(row);
+    });
+    card.appendChild(list);
+    return card;
   }
 
   function renderDiffBlock(block) {
@@ -230,7 +311,7 @@
       pane.appendChild(lbl);
       if (side.path && side.path.startsWith("/") && !side.path.includes("..")) {
         const img = document.createElement("img");
-        img.src = `file://${encodeURI(side.path)}`;
+        img.src = `file://${encodeURI(side.path).replace(/#/g, "%23")}`;
         img.alt = side.label;
         pane.appendChild(img);
       } else {
@@ -362,12 +443,60 @@
     return p;
   }
 
+  function buildBlockElement(b) {
+    if (!b || !b.type) return null;
+    if (b.type === "summary") return renderSummaryBlock(b);
+    if (b.type === "kv_metrics") return renderKvMetricsBlock(b);
+    if (b.type === "status_list") return renderStatusListBlock(b);
+    if (b.type === "diff") return renderDiffBlock(b);
+    if (b.type === "table_preview") return renderTableBlock(b);
+    if (b.type === "image_compare") return renderImageCompareBlock(b);
+    if (b.type === "controls") return renderControlsBlock(b);
+    if (b.type === "note") return renderNoteBlock(b);
+    return null;
+  }
+
+  function renderActions(actionsList) {
+    if (!actionsBar) return;
+    actionsBar.textContent = "";
+    const actions = Array.isArray(actionsList) && actionsList.length
+      ? actionsList
+      : [{ id: "confirm", label: "确认", tone: "primary" }, { id: "cancel", label: "取消", tone: "default" }];
+    actions.forEach((act) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn";
+      if (act.tone === "primary") btn.classList.add("primary");
+      else if (act.tone === "danger") btn.classList.add("danger");
+      btn.textContent = act.label || act.id;
+      btn.addEventListener("click", () => {
+        const isCancel = act.id === "cancel" && !act.cmd;
+        submitSurface(act.id, act.cmd || "", isCancel);
+      });
+      actionsBar.appendChild(btn);
+    });
+  }
+
   window.__spinelSurfaceLoading = (queryText) => {
+    activeSpec = null;
+    controlValues = {};
+    streamedBlockCount = 0;
     loadingCard?.classList.remove("hidden");
+    streamBar?.classList.add("hidden");
+    streamPill?.classList.remove("hidden");
+    if (streamPill) streamPill.textContent = "SSE 连接中";
+    refineWrap?.classList.add("hidden");
     undoBar?.classList.add("hidden");
     document.getElementById("surface-feedback")?.classList.add("hidden");
+    if (titleEl) titleEl.textContent = queryText ? `✦ ${queryText}` : "Spinel AI 瞬态助手";
+    if (subEl) subEl.textContent = "正在通过 SSE 流式生成结构化桌面卡片...";
     if (loadingTitle) loadingTitle.textContent = queryText ? `正在编译「${queryText}」...` : "正在编译瞬态交互界面...";
-    if (loadingSub) loadingSub.textContent = "匹配内建声明式技能 -> 收集精简安全上下文 -> 通过外部大模型生成卡片";
+    if (loadingSub) loadingSub.textContent = "匹配声明式技能 -> 采集系统安全上下文 -> DeepSeek SSE 实时推流";
+    if (streamMetrics) streamMetrics.textContent = "SSE 准备中";
+    if (reasoningTail) {
+      reasoningTail.textContent = "";
+      reasoningTail.classList.add("hidden");
+    }
     if (blocksHost) blocksHost.textContent = "";
     if (actionsBar) {
       actionsBar.textContent = "";
@@ -380,8 +509,57 @@
     }
   };
 
+  window.__spinelSurfaceStream = (ev) => {
+    if (!ev || typeof ev !== "object") return;
+    streamPill?.classList.remove("hidden");
+    if (streamPill) {
+      streamPill.textContent = ev.blocks_ready > 0
+        ? `SSE ${ev.blocks_ready} 积木`
+        : "SSE 实时推流";
+    }
+    if (ev.status_text && loadingSub) loadingSub.textContent = ev.status_text;
+    if (streamMetrics) {
+      streamMetrics.textContent = `${ev.bytes_received || 0} B${ev.blocks_ready ? ` · ${ev.blocks_ready} 块` : ""}`;
+    }
+    if (ev.reasoning_tail && reasoningTail) {
+      reasoningTail.textContent = ev.reasoning_tail;
+      reasoningTail.classList.remove("hidden");
+    }
+
+    const p = ev.partial;
+    if (p && typeof p === "object") {
+      if (p.title && titleEl) titleEl.textContent = p.title;
+      if (p.subtitle && subEl) subEl.textContent = p.subtitle;
+      if (p.badge && badgeEl) badgeEl.textContent = p.badge;
+      if (p.source && sourceEl) sourceEl.textContent = p.source;
+      setToneVisuals(p.tone || "info");
+
+      const blocks = Array.isArray(p.blocks) ? p.blocks : [];
+      if (blocks.length > 0 && blocksHost) {
+        loadingCard?.classList.add("hidden");
+        streamBar?.classList.remove("hidden");
+        if (streamBarText) streamBarText.textContent = ev.status_text || "SSE 逐块渲染瞬态积木中...";
+        if (streamBarStats) streamBarStats.textContent = `${ev.bytes_received || 0} B · ${blocks.length} 块`;
+
+        for (let i = streamedBlockCount; i < blocks.length; ++i) {
+          const el = buildBlockElement(blocks[i]);
+          if (el) {
+            el.classList.add("surface-block-enter");
+            blocksHost.appendChild(el);
+          }
+        }
+        streamedBlockCount = blocks.length;
+      }
+      if (Array.isArray(p.actions) && p.actions.length > 0) {
+        renderActions(p.actions);
+      }
+    }
+  };
+
   window.__spinelSurfaceFeedback = (ok, msg) => {
     loadingCard?.classList.add("hidden");
+    streamBar?.classList.add("hidden");
+    streamPill?.classList.add("hidden");
     showFeedback("surface-feedback", msg || "", !ok);
   };
 
@@ -406,6 +584,8 @@
     controlValues = {};
     activeUndoId = "";
     loadingCard?.classList.add("hidden");
+    streamBar?.classList.add("hidden");
+    streamPill?.classList.add("hidden");
     undoBar?.classList.add("hidden");
     document.getElementById("surface-feedback")?.classList.add("hidden");
 
@@ -413,45 +593,33 @@
     if (subEl) subEl.textContent = spec.subtitle || "按需编译生成 · 确认或关闭后立即销毁";
     if (badgeEl) badgeEl.textContent = spec.badge || "SURFACE";
     if (sourceEl) sourceEl.textContent = spec.source || "SpinelOS";
-    setToneDot(spec.tone || "info");
+    setToneVisuals(spec.tone || "info");
 
     if (blocksHost) {
-      blocksHost.textContent = "";
       const blocks = Array.isArray(spec.blocks) ? spec.blocks : [];
-      blocks.forEach((b) => {
-        if (!b || !b.type) return;
-        let el = null;
-        if (b.type === "summary") el = renderSummaryBlock(b);
-        else if (b.type === "kv_metrics") el = renderKvMetricsBlock(b);
-        else if (b.type === "diff") el = renderDiffBlock(b);
-        else if (b.type === "table_preview") el = renderTableBlock(b);
-        else if (b.type === "image_compare") el = renderImageCompareBlock(b);
-        else if (b.type === "controls") el = renderControlsBlock(b);
-        else if (b.type === "note") el = renderNoteBlock(b);
-        if (el) blocksHost.appendChild(el);
+      // Re-render final validated blocks cleanly (animating any blocks not yet shown during SSE).
+      blocksHost.textContent = "";
+      blocks.forEach((b, idx) => {
+        const el = buildBlockElement(b);
+        if (el) {
+          if (idx >= streamedBlockCount) el.classList.add("surface-block-enter");
+          blocksHost.appendChild(el);
+        }
       });
+      streamedBlockCount = blocks.length;
     }
 
-    if (actionsBar) {
-      actionsBar.textContent = "";
-      const actions = Array.isArray(spec.actions) && spec.actions.length
-        ? spec.actions
-        : [{ id: "confirm", label: "确认", tone: "primary" }, { id: "cancel", label: "取消", tone: "default" }];
-      actions.forEach((act) => {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "btn";
-        if (act.tone === "primary") btn.classList.add("primary");
-        else if (act.tone === "danger") btn.classList.add("danger");
-        btn.textContent = act.label || act.id;
-        btn.addEventListener("click", () => {
-          const isCancel = act.id === "cancel" && !act.cmd;
-          submitSurface(act.id, act.cmd || "", isCancel);
-        });
-        actionsBar.appendChild(btn);
-      });
-    }
+    renderActions(spec.actions);
+    refineWrap?.classList.remove("hidden");
   };
+
+  function submitRefine() {
+    const text = (refineInput?.value || "").trim();
+    if (!text) return;
+    const baseCtx = activeSpec && activeSpec.title ? `基于卡片「${activeSpec.title}」继续处理: ` : "";
+    refineInput.value = "";
+    sendCommand(`intent:ask:${baseCtx}${text}`);
+  }
 
   document.getElementById("btn-surface-close")?.addEventListener("click", () => {
     submitSurface("cancel", "", true);
@@ -460,6 +628,14 @@
     sendCommand(`batch:undo:${activeUndoId}`);
     undoBar?.classList.add("hidden");
   });
+  document.getElementById("btn-surface-refine")?.addEventListener("click", submitRefine);
+  refineInput?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      submitRefine();
+    }
+  });
+
   window.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") {
       submitSurface("cancel", "", true);

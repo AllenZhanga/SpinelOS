@@ -3,6 +3,7 @@
 #include "ai/surface_spec.hpp"
 
 #include <sys/stat.h>
+#include <cstring>
 #include <thread>
 
 namespace spinel_test {
@@ -58,6 +59,10 @@ void test_parallel_sandbox() {
     EXPECT(has_arg(argv_dbus, "NOTIFY_SOCKET"));
     EXPECT(has_arg(argv_dbus, "GTK_USE_PORTAL"));
     EXPECT(has_arg(argv_dbus, "SPINEL_SANDBOX_SHELL"));
+    auto argv_shell_detached = build_sandbox_bwrap_argv(loaded, rt_dir, fake_home, home_dir(), 1000,
+                                                        {"spinel-shell", "--sandbox"}, "", false);
+    EXPECT(has_arg(argv_shared, "--die-with-parent"));
+    EXPECT(!has_arg(argv_shell_detached, "--die-with-parent"));
     EXPECT(!is_sandbox_dbus_service_allowed("org.freedesktop.portal.Desktop.service"));
     EXPECT(!is_sandbox_dbus_service_allowed("org.freedesktop.portal.Documents.service"));
     EXPECT(!is_sandbox_dbus_service_allowed("org.freedesktop.systemd1.service"));
@@ -187,6 +192,80 @@ void test_relay_crypto_and_stream() {
     EXPECT(sandbox_stream::encode_tile_frame(enc, fb.data(), w, h, w * 4, false, 0, pkt));
     EXPECT(sandbox_stream::decode_tile_frame(dec_st, pkt.data(), pkt.size()));
     EXPECT(dec_st.bgra == fb);
+
+    // 3a-budget. High-entropy 2560x1440 frame exceeds 2 MiB budget and steps down cleanly without keyframe thrashing
+    {
+        const int bw = 2560, bh = 1440;
+        std::vector<uint8_t> noisy(static_cast<size_t>(bw) * bh * 4);
+        uint32_t rng = 0x12345678u;
+        for (size_t i = 0; i < noisy.size(); i += 4) {
+            rng = rng * 1664525u + 1013904223u;
+            noisy[i] = static_cast<uint8_t>(rng >> 24);
+            noisy[i + 1] = static_cast<uint8_t>(rng >> 16);
+            noisy[i + 2] = static_cast<uint8_t>(rng >> 8);
+            noisy[i + 3] = 0xFF;
+        }
+        sandbox_stream::TileEncoderState benc;
+        sandbox_stream::TileDecoderState bdec;
+        std::vector<uint8_t> bpkt;
+        int cap_w = 0;
+        constexpr size_t kBudget = 2u * 1024u * 1024u;
+        EXPECT(sandbox_stream::encode_tile_frame_with_budget(
+            benc, noisy.data(), bw, bh, bw * 4, true, 2560, kBudget, cap_w, bpkt));
+        EXPECT(cap_w > 0 && cap_w < 2560);
+        EXPECT(bpkt.size() <= kBudget);
+        EXPECT(sandbox_stream::decode_tile_frame(bdec, bpkt.data(), bpkt.size()));
+        EXPECT(bdec.width == cap_w && bdec.height < bh);
+
+        // Next unchanged frame must produce no packet (remains at cap_w, no resolution thrashing)
+        EXPECT(!sandbox_stream::encode_tile_frame_with_budget(
+            benc, noisy.data(), bw, bh, bw * 4, false, 2560, kBudget, cap_w, bpkt));
+
+        // Small edit must stay at cap_w and emit a tiny delta frame
+        noisy[0] ^= 0x55;
+        noisy[1] ^= 0xAA;
+        EXPECT(sandbox_stream::encode_tile_frame_with_budget(
+            benc, noisy.data(), bw, bh, bw * 4, false, 2560, kBudget, cap_w, bpkt));
+        EXPECT(bpkt.size() < 64u * 1024u);
+        EXPECT(sandbox_stream::decode_tile_frame(bdec, bpkt.data(), bpkt.size()));
+        EXPECT(bdec.width == cap_w);
+    }
+
+    // 3b. Wayland screencopy SHM conversion (24-bit BGR888 / RGB888, 30-bit XRGB2101010 & bounds checks)
+    {
+        // WL_SHM_FORMAT_BGR888 (0x34324742): LE [23:0] B:G:R => memory [R, G, B], 3 bpp!
+        const uint32_t kSw = 4, kSh = 2;
+        std::vector<uint8_t> bgr24 = {
+            10, 20, 30,  40, 50, 60,  70, 80, 90,  100, 110, 120,
+            200, 210, 220,  11, 22, 33,  44, 55, 66,  77, 88, 99
+        };
+        std::vector<uint8_t> out32(kSw * kSh * 4, 0);
+        EXPECT(sandbox_stream::convert_wl_shm_to_bgra(
+            bgr24.data(), bgr24.size(), 0x34324742u, kSw, kSh, kSw * 3, true, out32.data(), kSw * 4));
+        // Row 0 of out32 came from Row 1 of bgr24 (y_invert=true); pixel 0 is R=200, G=210, B=220 -> BGRA [220,210,200,255]
+        EXPECT(out32[0] == 220 && out32[1] == 210 && out32[2] == 200 && out32[3] == 255);
+        EXPECT(out32[kSw * 4 + 0] == 30 && out32[kSw * 4 + 1] == 20 && out32[kSw * 4 + 2] == 10 && out32[kSw * 4 + 3] == 255);
+
+        // WL_SHM_FORMAT_RGB888 (0x34324752): LE [23:0] R:G:B => memory [B, G, R], 3 bpp
+        EXPECT(sandbox_stream::convert_wl_shm_to_bgra(
+            bgr24.data(), bgr24.size(), 0x34324752u, kSw, kSh, kSw * 3, false, out32.data(), kSw * 4));
+        EXPECT(out32[0] == 10 && out32[1] == 20 && out32[2] == 30 && out32[3] == 255);
+
+        // WL_SHM_FORMAT_XRGB2101010 (0x30335258)
+        uint32_t p10 = (0x3FFu << 20) | (0x200u << 10) | 0x040u;
+        std::vector<uint8_t> row10(4);
+        std::memcpy(row10.data(), &p10, 4);
+        std::vector<uint8_t> out10(4, 0);
+        EXPECT(sandbox_stream::convert_wl_shm_to_bgra(
+            row10.data(), row10.size(), 0x30335258u, 1, 1, 4, false, out10.data(), 4));
+        EXPECT(out10[0] == 0x10 && out10[1] == 0x80 && out10[2] == 0xFF && out10[3] == 255);
+
+        // Reject truncated buffer & unsupported format cleanly without OOB read
+        EXPECT(!sandbox_stream::convert_wl_shm_to_bgra(
+            bgr24.data(), bgr24.size() - 1, 0x34324742u, kSw, kSh, kSw * 3, false, out32.data(), kSw * 4));
+        EXPECT(!sandbox_stream::convert_wl_shm_to_bgra(
+            bgr24.data(), bgr24.size(), 0xDEADBEEFu, kSw, kSh, kSw * 4, false, out32.data(), kSw * 4));
+    }
 
     // 4. Relay Config, unique device naming & IPC routing
     RelayConfig rc = load_relay_config();
@@ -990,6 +1069,28 @@ void test_ai_os_ephemeral_surface_and_intent_engine() {
     std::string extracted = extract_json_object_text("Thinking...\n```json\n{\"title\":\"OK\",\"blocks\":[]}\n```\ndone");
     EXPECT(extracted == "{\"title\":\"OK\",\"blocks\":[]}");
 
+    // 4b. SSE delta parser & progressive partial Surface JSON extraction (Bento + status_list)
+    std::string r_delta, c_delta;
+    bool sse_done = false;
+    EXPECT(parse_sse_data_line(R"({"choices":[{"delta":{"reasoning_content":"think ","content":""}}]})",
+                               r_delta, c_delta, sse_done));
+    EXPECT(!sse_done && r_delta == "think " && c_delta.empty());
+    EXPECT(parse_sse_data_line(R"({"choices":[{"delta":{"content":"{\"title\":\"GPU\""}}]})",
+                               r_delta, c_delta, sse_done));
+    EXPECT(!sse_done && c_delta == "{\"title\":\"GPU\"");
+    EXPECT(parse_sse_data_line(" [DONE] ", r_delta, c_delta, sse_done) && sse_done);
+
+    std::string half_stream = R"SURF(```json
+{"title":"硬件与驱动概览","tone":"warn","blocks":[{"type":"kv_metrics","items":[{"label":"内存","value":"22%","pct":22}]},{"type":"status_list","items":[{"title":"更新","status":"warn"}]},{"type":"summary","text":"half-cut)SURF";
+    std::string pjson = extract_partial_json_object_text(half_stream);
+    SurfaceSpec partial_spec;
+    size_t blocks_ready = 0;
+    EXPECT(parse_partial_surface_json(pjson, partial_spec, blocks_ready));
+    EXPECT(partial_spec.title == "硬件与驱动概览");
+    EXPECT(partial_spec.tone == "warn");
+    EXPECT(blocks_ready == 2);
+    EXPECT(partial_spec.blocks_json.find("status_list") != std::string::npos);
+
     // 5. Batch plan path safety + atomic execution + undo rollback
     std::vector<BatchFileOp> bad_ops;
     std::string b_err;
@@ -1030,6 +1131,253 @@ void test_ai_os_ephemeral_surface_and_intent_engine() {
     reset_os_atomics_for_tests();
 }
 
+void test_phase2_context_and_island_inbox() {
+    using namespace spinel::ai;
+
+    reset_os_atomics_for_tests();
+    reset_agent_tracker_for_tests();
+
+    std::error_code ec;
+    fs::path base = fs::temp_directory_path() / ("spinel-phase2-test-" + std::to_string(::getpid()));
+    fs::remove_all(base, ec);
+    fs::create_directories(base, ec);
+
+    const char *prev_xdg_raw = std::getenv("XDG_RUNTIME_DIR");
+    std::string prev_xdg = prev_xdg_raw ? prev_xdg_raw : "";
+    setenv("XDG_RUNTIME_DIR", base.c_str(), 1);
+    setenv("SPINEL_SURFACE_DIR", (base / "surfaces").c_str(), 1);
+    setenv("SPINEL_AGENT_RUNTIME_DIR", (base / "rt").c_str(), 1);
+    setenv("SPINEL_TASK_INBOX_FILE", (base / "tasks.json").c_str(), 1);
+    setenv("SPINEL_AGENT_PERMS_FILE", (base / "agent_perms.conf").c_str(), 1);
+
+    // 1. Live Files Context Snapshot (0600, real paths, clamp to 24, skip spinel://computer)
+    EXPECT(!spinel::context::write_files_context_snapshot("spinel://computer", {"/tmp/x"}));
+    std::vector<std::string> many_paths;
+    for (int i = 0; i < 30; ++i) {
+        many_paths.push_back("/home/tester/Work/file_" + std::to_string(i) + ".cpp");
+    }
+    EXPECT(spinel::context::write_files_context_snapshot("/home/tester/Work", many_paths));
+
+    fs::path files_json_path = fs::path(spinel::context::runtime_context_dir()) / "files.json";
+    struct stat st_f {};
+    EXPECT(::stat(files_json_path.c_str(), &st_f) == 0 && (st_f.st_mode & 0777) == 0600);
+
+    spinel::context::FilesContextSnapshot fsnap;
+    EXPECT(spinel::context::read_files_context_snapshot(fsnap));
+    EXPECT(fsnap.cwd == "/home/tester/Work");
+    EXPECT(fsnap.selected_paths.size() == 24);
+    EXPECT(fsnap.selected_paths.front() == "/home/tester/Work/file_0.cpp");
+
+    // 2. Live Terminal Context Snapshot (0600, 80-line tail clamp, secret redaction preserving /home paths)
+    std::ostringstream term_raw;
+    for (int i = 0; i < 95; ++i) {
+        term_raw << "line " << i << "\n";
+    }
+    term_raw << "cd /home/tester/Code/SpinelOS\n";
+    term_raw << "export DEEPSEEK_KEY=sk-topsecret9988776655\n";
+    term_raw << "curl https://alice:hunter2@example.com/api password=mysecretpass\n";
+    EXPECT(spinel::context::write_terminal_context_snapshot(
+        "/home/tester/Code/SpinelOS", "bash · SpinelOS", term_raw.str()));
+
+    fs::path term_json_path = fs::path(spinel::context::runtime_context_dir()) / "terminal.json";
+    struct stat st_t {};
+    EXPECT(::stat(term_json_path.c_str(), &st_t) == 0 && (st_t.st_mode & 0777) == 0600);
+
+    spinel::context::TerminalContextSnapshot tsnap;
+    EXPECT(spinel::context::read_terminal_context_snapshot(tsnap));
+    EXPECT(tsnap.cwd == "/home/tester/Code/SpinelOS");
+    EXPECT(tsnap.title == "bash · SpinelOS");
+    EXPECT(tsnap.tail.find("line 0\n") == std::string::npos);
+    EXPECT(tsnap.tail.find("/home/tester/Code/SpinelOS") != std::string::npos);
+    EXPECT(tsnap.tail.find("sk-topsecret9988776655") == std::string::npos);
+    EXPECT(tsnap.tail.find("hunter2") == std::string::npos);
+    EXPECT(tsnap.tail.find("mysecretpass") == std::string::npos);
+
+    // 3. collect_desktop_context_json & build_work_context_bundle include files + redacted terminal
+    std::string desk_ctx = collect_desktop_context_json();
+    EXPECT(desk_ctx.find("\"files\":{\"cwd\":\"/home/tester/Work\"") != std::string::npos);
+    EXPECT(desk_ctx.find("\"selected_count\":24") != std::string::npos);
+    EXPECT(desk_ctx.find("\"terminal\":{\"cwd\":\"/home/tester/Code/SpinelOS\"") != std::string::npos);
+    EXPECT(desk_ctx.find("sk-topsecret9988776655") == std::string::npos);
+
+    std::string bundle = build_work_context_bundle("");
+    EXPECT(bundle.find("活跃文件管理器现场") != std::string::npos);
+    EXPECT(bundle.find("/home/tester/Work/file_0.cpp") != std::string::npos);
+    EXPECT(bundle.find("活跃终端最近输出（已脱敏）") != std::string::npos);
+    EXPECT(bundle.find("hunter2") == std::string::npos);
+
+    // 4. Async Ephemeral Surface Inbox + Dynamic Island summary & dismissal
+    std::atomic<int> surf_changes{0};
+    set_surfaces_changed_callback([&]() { ++surf_changes; });
+
+    SurfaceSpec async_spec;
+    async_spec.id = "sf-async-1";
+    async_spec.title = "代码变更验收报告";
+    async_spec.subtitle = "3 个文件待审阅";
+    async_spec.badge = "DIFF";
+    async_spec.async = true;
+    async_spec.blocks_json = R"([{"type":"summary","text":"Async surface test"}])";
+
+    std::string sid = create_pending_surface("codex", async_spec);
+    EXPECT(sid == "sf-async-1");
+    EXPECT(surf_changes.load() >= 1);
+
+    PendingSurfaceInfo info;
+    EXPECT(get_pending_surface_info("sf-async-1", info));
+    EXPECT(info.is_async && info.client_id == "codex" && info.title == "代码变更验收报告");
+
+    auto plist = list_pending_surfaces();
+    EXPECT(plist.size() == 1);
+    EXPECT(serialize_pending_surfaces_json(plist).find("\"async\":true") != std::string::npos);
+
+    std::string cls;
+    EXPECT(format_agent_island_pill_summary({}, {}, plist, "", cls) == "1 待验收" && cls == "alert");
+    EXPECT(should_show_agent_island_pill({}, {}, plist, "", false));
+
+    ApprovalRequestInfo apr;
+    apr.id = "apr-inbox";
+    apr.client_id = "codex";
+    EXPECT(format_agent_island_pill_summary({}, {apr}, plist, "", cls) == "2 待处理" && cls == "alert");
+
+    EXPECT(resolve_pending_surface("sf-async-1", "dismiss", true, "{}"));
+    EXPECT(list_pending_surfaces().empty());
+    EXPECT(!get_pending_surface_info("sf-async-1", info));
+
+    if (prev_xdg_raw) setenv("XDG_RUNTIME_DIR", prev_xdg.c_str(), 1);
+    else unsetenv("XDG_RUNTIME_DIR");
+    unsetenv("SPINEL_SURFACE_DIR");
+    unsetenv("SPINEL_AGENT_RUNTIME_DIR");
+    unsetenv("SPINEL_TASK_INBOX_FILE");
+    unsetenv("SPINEL_AGENT_PERMS_FILE");
+    reset_agent_tracker_for_tests();
+    reset_os_atomics_for_tests();
+    fs::remove_all(base, ec);
+}
+
+void test_phase3_sandbox_diff_and_merge_back() {
+    using namespace spinel::ai;
+
+    reset_os_atomics_for_tests();
+    reset_agent_tracker_for_tests();
+
+    std::error_code ec;
+    fs::path base = fs::temp_directory_path() / ("spinel-phase3-test-" + std::to_string(::getpid()));
+    fs::remove_all(base, ec);
+    fs::path sb_root = base / "sb_home";
+    fs::path host_root = base / "host_home";
+    fs::path surf_dir = base / "surfaces";
+    fs::path merge_dir = base / "merges";
+    fs::create_directories(sb_root / "Workspace", ec);
+    fs::create_directories(sb_root / ".cache", ec);
+    fs::create_directories(sb_root / ".config/gtk-4.0", ec);
+    fs::create_directories(host_root / "Workspace", ec);
+
+    setenv("SPINEL_SURFACE_DIR", surf_dir.c_str(), 1);
+    setenv("SPINEL_SANDBOX_MERGE_DIR", merge_dir.c_str(), 1);
+    setenv("SPINEL_AGENT_RUNTIME_DIR", (base / "rt").c_str(), 1);
+    setenv("SPINEL_TASK_INBOX_FILE", (base / "tasks.json").c_str(), 1);
+    setenv("SPINEL_AGENT_PERMS_FILE", (base / "agent_perms.conf").c_str(), 1);
+
+    // 1. Seed identical, noise, added, and modified files
+    EXPECT(write_text_file((sb_root / "Workspace/same.txt").string(), "unchanged\n"));
+    EXPECT(write_text_file((host_root / "Workspace/same.txt").string(), "unchanged\n"));
+    EXPECT(write_text_file((sb_root / ".cache/temp.bin").string(), "noise"));
+    EXPECT(write_text_file((sb_root / ".config/gtk-4.0/settings.ini").string(), "noise"));
+    EXPECT(write_text_file((sb_root / "Workspace/new_tool.sh").string(),
+                           "#!/bin/bash\nKEY=sk-sbsecret12345678\necho ok\n"));
+    EXPECT(write_text_file((host_root / "Workspace/config.cfg").string(), "mode=old\nport=8080\n"));
+    EXPECT(write_text_file((sb_root / "Workspace/config.cfg").string(), "mode=new\nport=8080\n"));
+
+    std::string norm;
+    EXPECT(!is_valid_sandbox_rel_path("../etc/passwd", norm));
+    EXPECT(!is_valid_sandbox_rel_path("/etc/passwd", norm));
+    EXPECT(!is_valid_sandbox_rel_path(".cache/temp.bin", norm));
+    EXPECT(is_valid_sandbox_rel_path("./Workspace/new_tool.sh", norm) && norm == "Workspace/new_tool.sh");
+
+    // 2. Collect diff & check redaction + noise filtering
+    SandboxDiffReport rep = collect_sandbox_diff(sb_root.string(), host_root.string(), 64);
+    EXPECT(rep.items.size() == 2);
+    EXPECT(rep.added_count == 1 && rep.modified_count == 1);
+
+    bool found_added = false;
+    bool found_mod = false;
+    for (const auto &it : rep.items) {
+        if (it.rel_path == "Workspace/new_tool.sh") {
+            found_added = true;
+            EXPECT(it.change_type == "added" && it.is_text);
+            EXPECT(it.unified_diff.find("sk-sbsecret12345678") == std::string::npos);
+            EXPECT(it.unified_diff.find("sk-<REDACTED>") != std::string::npos);
+        } else if (it.rel_path == "Workspace/config.cfg") {
+            found_mod = true;
+            EXPECT(it.change_type == "modified" && it.is_text);
+            EXPECT(it.unified_diff.find("-mode=old") != std::string::npos);
+            EXPECT(it.unified_diff.find("+mode=new") != std::string::npos);
+        }
+    }
+    EXPECT(found_added && found_mod);
+
+    // 3. Build Surface spec, persist, validate round-trip & queue into Dynamic Island inbox
+    std::string sid;
+    std::string s_err;
+    EXPECT(present_sandbox_merge_surface(true, &sid, &s_err, sb_root.string(), host_root.string()));
+    EXPECT(!sid.empty());
+
+    auto pend = list_pending_surfaces();
+    EXPECT(pend.size() == 1 && pend[0].id == sid && pend[0].is_async);
+
+    std::string raw_surf, val_err;
+    SurfaceSpec parsed_surf;
+    EXPECT(read_surface_file(sid, raw_surf));
+    EXPECT(parse_and_validate_surface_json(raw_surf, parsed_surf, val_err));
+    EXPECT(parsed_surf.sandbox_merge_json.find("Workspace/new_tool.sh") != std::string::npos);
+    EXPECT(parsed_surf.sandbox_merge_json.find("Workspace/config.cfg") != std::string::npos);
+    bool has_merge_cmd = false;
+    for (const auto &a : parsed_surf.actions) {
+        if (a.cmd == "sandbox:merge") has_merge_cmd = true;
+    }
+    EXPECT(has_merge_cmd);
+
+    // 4. Reject traversal merge & verify atomic merge + reversible undo
+    SandboxMergeResult bad_m = merge_sandbox_artifacts({"../etc/passwd"}, sb_root.string(), host_root.string());
+    EXPECT(!bad_m.ok);
+
+    SandboxMergeResult mres = merge_sandbox_artifacts(
+        {"Workspace/new_tool.sh", "Workspace/config.cfg"},
+        sb_root.string(), host_root.string(), true, false);
+    EXPECT(mres.ok && mres.applied_count == 2 && mres.added_count == 1 && mres.overwritten_count == 1);
+    EXPECT(mres.merge_id.rfind("sbmerge-", 0) == 0);
+    EXPECT(fs::exists(host_root / "Workspace/new_tool.sh"));
+    {
+        std::ifstream ifs(host_root / "Workspace/config.cfg");
+        std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        EXPECT(content.find("mode=new") != std::string::npos);
+    }
+
+    // Undo restores modified host file and removes newly added host file
+    std::string undo_sum, undo_err;
+    EXPECT(undo_sandbox_merge(mres.merge_id, undo_sum, undo_err));
+    EXPECT(!fs::exists(host_root / "Workspace/new_tool.sh"));
+    {
+        std::ifstream ifs(host_root / "Workspace/config.cfg");
+        std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        EXPECT(content == "mode=old\nport=8080\n");
+    }
+
+    // 5. MCP tools/list exposes sandbox_diff_surface
+    std::string list_r = dispatch_mcp_jsonrpc(R"({"jsonrpc":"2.0","id":70,"method":"tools/list","params":{}})");
+    EXPECT(list_r.find("\"sandbox_diff_surface\"") != std::string::npos);
+
+    EXPECT(resolve_pending_surface(sid, "merge_apply", false, "{}"));
+    unsetenv("SPINEL_SURFACE_DIR");
+    unsetenv("SPINEL_SANDBOX_MERGE_DIR");
+    unsetenv("SPINEL_AGENT_RUNTIME_DIR");
+    unsetenv("SPINEL_TASK_INBOX_FILE");
+    unsetenv("SPINEL_AGENT_PERMS_FILE");
+    reset_agent_tracker_for_tests();
+    reset_os_atomics_for_tests();
+    fs::remove_all(base, ec);
+}
+
 
 }  // namespace
 
@@ -1040,6 +1388,8 @@ void run_sandbox_ai_tests() {
     test_ai_os_stage2_mcp();
     test_ai_os_stage3_integration();
     test_ai_os_ephemeral_surface_and_intent_engine();
+    test_phase2_context_and_island_inbox();
+    test_phase3_sandbox_diff_and_merge_back();
 }
 
 }  // namespace spinel_test

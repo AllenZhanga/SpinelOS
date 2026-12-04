@@ -703,9 +703,11 @@ void test_preferences() {
     Preferences preferences;
     std::string error;
     EXPECT(parse_preferences("# input\nversion=1\npage_size=3\nshift_switch=false\nlight=false\n", preferences, error));
-    EXPECT(preferences.page_size == 3 && !preferences.shift_switch && !preferences.light);
+    EXPECT(preferences.page_size == 3 && !preferences.shift_switch && !preferences.light && !preferences.fuzzy_pinyin);
+    EXPECT(parse_preferences("version=1\npage_size=6\nshift_switch=true\nlight=true\nfuzzy_pinyin=true\n", preferences, error));
+    EXPECT(preferences.page_size == 6 && preferences.shift_switch && preferences.light && preferences.fuzzy_pinyin);
     const auto original = preferences;
-    for (const auto text : {"page_size=2", "page_size=12", "page_size=5\npage_size=7", "shift_switch=yes", "version=2", "unexpected=true"}) {
+    for (const auto text : {"page_size=2", "page_size=12", "page_size=5\npage_size=7", "shift_switch=yes", "fuzzy_pinyin=1", "version=2", "unexpected=true"}) {
         EXPECT(!parse_preferences(text, preferences, error));
         EXPECT(preferences == original);
     }
@@ -740,6 +742,90 @@ void test_preferences() {
     EXPECT(session.handle(Key::Space).committed == selected);
 }
 
+void test_typo_fuzzy_and_partial_ranking() {
+    std::istringstream source(
+        "的\tde\t50000000\n"
+        "电脑\tdian nao\t33035\n"
+        "点\tdian\t137956\n"
+        "嗯\tn\t31982\n"
+        "那\tna\t269381\n"
+        "中国\tzhong guo\t106588\n"
+        "中文\tzhong wen\t90000\n"
+        "输入法\tshu ru fa\t100000\n"
+        "喜欢\txi huan\t80000\n"
+        "老师\tlao shi\t70000\n"
+        "闹事\tnao shi\t5000\n"
+        "人民\tren min\t11554\n"
+        "人名\tren ming\t3000\n"
+        "学习\txue xi\t60000\n"
+        "缺\tque\t40000\n"
+        "水\tshui\t80000\n"
+        "就\tjiu\t150000\n"
+        "顺利\tshun li\t45000\n"
+        "四\tsi\t90000\n"
+        "是\tshi\t100000\n");
+    Dictionary text_dict;
+    EXPECT(text_dict.load(source).ok);
+
+    char temporary[] = "/tmp/spinel-ime-fuzzy.XXXXXX";
+    const auto dir = mkdtemp(temporary);
+    EXPECT(dir != nullptr);
+    Dictionary binary_dict;
+    if (dir) {
+        const auto path = std::filesystem::path(dir) / "dict.spindict";
+        std::string error;
+        EXPECT(text_dict.save_binary(path, error));
+        EXPECT(binary_dict.load_binary(path).ok);
+        std::error_code ignored;
+        std::filesystem::remove_all(dir, ignored);
+    }
+
+    for (const Dictionary *dict : {&text_dict, &binary_dict}) {
+        const Decoder plain(*dict);
+        const auto diann = plain.decode("diann");
+        EXPECT(!diann.empty() && diann[0].text == "电脑" && !diann[0].completion);
+
+        const auto dianna_decode = plain.decode("dianna", max_candidates);
+        bool saw_completion = false;
+        for (const auto &c : dianna_decode) {
+            EXPECT(!saw_completion || c.completion);
+            saw_completion |= c.completion;
+        }
+        const auto dianna_cands = plain.candidates("dianna");
+        EXPECT(!dianna_cands.empty() && dianna_cands[0].text == "电脑");
+
+        for (const auto &[raw, expected] : std::vector<std::pair<std::string, std::string>>{
+                 {"zhognguo", "中国"}, {"zhognwen", "中文"}, {"xvexi", "学习"},
+                 {"qve", "缺"}, {"shuei", "水"}, {"jiou", "就"}, {"shuenli", "顺利"}}) {
+            const auto res = plain.decode(raw);
+            EXPECT(!res.empty() && res[0].text == expected);
+        }
+        for (const auto raw : {"shuraf", "sh'ur'f"}) {
+            const auto res = plain.decode(raw);
+            EXPECT(std::none_of(res.begin(), res.end(), [](const auto &c) { return c.text == "输入法"; }));
+        }
+        EXPECT(plain.decode("zongguo").empty() || plain.decode("zongguo")[0].text != "中国");
+
+        Decoder fuzzy(*dict, nullptr, nullptr, true);
+        const auto fuzz_zong = fuzzy.decode("zongguo");
+        EXPECT(!fuzz_zong.empty() && fuzz_zong[0].text == "中国");
+        const auto fuzz_suru = fuzzy.decode("surufa");
+        EXPECT(!fuzz_suru.empty() && fuzz_suru[0].text == "输入法");
+        const auto fuzz_xih = fuzzy.decode("xihuang");
+        EXPECT(!fuzz_xih.empty() && fuzz_xih[0].text == "喜欢");
+        const auto fuzz_si = fuzzy.decode("si");
+        EXPECT(!fuzz_si.empty() && fuzz_si[0].text == "四");
+
+        const auto naoshi = fuzzy.decode("naoshi", 7);
+        EXPECT(!naoshi.empty() && naoshi[0].text == "闹事");
+        EXPECT(std::any_of(naoshi.begin(), naoshi.end(), [](const auto &c) { return c.text == "老师"; }));
+
+        const auto renming = fuzzy.decode("renming", 7);
+        EXPECT(!renming.empty() && renming[0].text == "人名");
+        EXPECT(std::any_of(renming.begin(), renming.end(), [](const auto &c) { return c.text == "人民"; }));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -751,6 +837,7 @@ int main() {
     test_binary_dictionary();
     test_user_dictionary();
     test_preferences();
+    test_typo_fuzzy_and_partial_ranking();
     if (failures) {
         std::cerr << failures << " input method assertion(s) failed\n";
         return 1;

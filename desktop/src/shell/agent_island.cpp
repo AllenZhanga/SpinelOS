@@ -75,7 +75,8 @@ void schedule_island_refresh_from_any_thread(const std::string &toast_msg = "") 
 
 void rebuild_ai_popover_contents(NativeShellState *ns,
                                  const std::vector<spinel::ai::AgentSessionInfo> &sessions,
-                                 const std::vector<spinel::ai::ApprovalRequestInfo> &approvals) {
+                                 const std::vector<spinel::ai::ApprovalRequestInfo> &approvals,
+                                 const std::vector<spinel::ai::PendingSurfaceInfo> &pending_surfaces) {
     if (!ns || !ns->bar_ai_list_box) return;
     while (GtkWidget *c = gtk_widget_get_first_child(ns->bar_ai_list_box)) {
         gtk_box_remove(GTK_BOX(ns->bar_ai_list_box), c);
@@ -181,10 +182,71 @@ void rebuild_ai_popover_contents(NativeShellState *ns,
         }
     }
 
-    // Optional subheader only when both approvals & sessions are shown, or finished sessions can be cleared
-    if ((!approvals.empty() && !sessions.empty()) || has_finished) {
+    // Section 1b: Async Ephemeral Surfaces Inbox (non-intrusive pending deliverables/reviews)
+    if (!pending_surfaces.empty()) {
+        GtkWidget *sf_head = gtk_label_new("待验收界面");
+        gtk_widget_add_css_class(sf_head, "spinel-ai-sec-title");
+        gtk_widget_add_css_class(sf_head, "is-alert");
+        gtk_widget_set_halign(sf_head, GTK_ALIGN_START);
+        gtk_box_append(GTK_BOX(ns->bar_ai_list_box), sf_head);
+
+        for (const auto &ps : pending_surfaces) {
+            GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+            gtk_widget_add_css_class(card, "spinel-ai-apr-card");
+
+            std::string title_txt = (ps.client_id.empty() ? "SpinelOS" : ps.client_id) + " · " + ps.title;
+            GtkWidget *t_lbl = gtk_label_new(title_txt.c_str());
+            gtk_widget_add_css_class(t_lbl, "spinel-ai-item-title");
+            gtk_widget_set_halign(t_lbl, GTK_ALIGN_START);
+            gtk_label_set_wrap(GTK_LABEL(t_lbl), TRUE);
+            gtk_box_append(GTK_BOX(card), t_lbl);
+
+            if (!ps.subtitle.empty()) {
+                GtkWidget *sub_lbl = gtk_label_new(ps.subtitle.c_str());
+                gtk_widget_add_css_class(sub_lbl, "spinel-ai-item-sub");
+                gtk_widget_set_halign(sub_lbl, GTK_ALIGN_START);
+                gtk_label_set_ellipsize(GTK_LABEL(sub_lbl), PANGO_ELLIPSIZE_END);
+                gtk_label_set_max_width_chars(GTK_LABEL(sub_lbl), 38);
+                gtk_box_append(GTK_BOX(card), sub_lbl);
+            }
+
+            GtkWidget *btn_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+            GtkWidget *open_btn = gtk_button_new_with_label("打开验收");
+            gtk_widget_add_css_class(open_btn, "spinel-ai-mini-btn");
+            gtk_widget_add_css_class(open_btn, "is-primary");
+            g_object_set_data_full(G_OBJECT(open_btn), "surf-id", g_strdup(ps.id.c_str()), g_free);
+            g_signal_connect(open_btn, "clicked", G_CALLBACK(+[](GtkButton *btn, gpointer d) {
+                auto *n = static_cast<NativeShellState *>(d);
+                const char *sid = static_cast<const char *>(g_object_get_data(G_OBJECT(btn), "surf-id"));
+                if (!n || !sid) return;
+                std::string sid_str(sid);
+                if (n->bar_ai_popover) gtk_popover_popdown(GTK_POPOVER(n->bar_ai_popover));
+                if (n->app_state) trigger_cmd(n->app_state, "surface:open:" + sid_str);
+            }), ns);
+            gtk_box_append(GTK_BOX(btn_row), open_btn);
+
+            GtkWidget *dismiss_btn = gtk_button_new_with_label("忽略");
+            gtk_widget_add_css_class(dismiss_btn, "spinel-ai-mini-btn");
+            gtk_widget_add_css_class(dismiss_btn, "is-danger");
+            g_object_set_data_full(G_OBJECT(dismiss_btn), "surf-id", g_strdup(ps.id.c_str()), g_free);
+            g_signal_connect(dismiss_btn, "clicked", G_CALLBACK(+[](GtkButton *btn, gpointer d) {
+                auto *n = static_cast<NativeShellState *>(d);
+                const char *sid = static_cast<const char *>(g_object_get_data(G_OBJECT(btn), "surf-id"));
+                if (!n || !sid) return;
+                spinel::ai::resolve_pending_surface(sid, "dismiss", true, "{}");
+                agent_island_refresh(n);
+            }), ns);
+            gtk_box_append(GTK_BOX(btn_row), dismiss_btn);
+
+            gtk_box_append(GTK_BOX(card), btn_row);
+            gtk_box_append(GTK_BOX(ns->bar_ai_list_box), card);
+        }
+    }
+
+    // Optional subheader only when both approvals/surfaces & sessions are shown, or finished sessions can be cleared
+    if (((!approvals.empty() || !pending_surfaces.empty()) && !sessions.empty()) || has_finished) {
         GtkWidget *sec_head = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-        GtkWidget *sec_lbl = gtk_label_new(!approvals.empty() ? "会话" : "最近会话");
+        GtkWidget *sec_lbl = gtk_label_new((!approvals.empty() || !pending_surfaces.empty()) ? "会话" : "最近会话");
         gtk_widget_add_css_class(sec_lbl, "spinel-ai-sec-title");
         gtk_widget_set_hexpand(sec_lbl, TRUE);
         gtk_widget_set_halign(sec_lbl, GTK_ALIGN_START);
@@ -203,7 +265,7 @@ void rebuild_ai_popover_contents(NativeShellState *ns,
         gtk_box_append(GTK_BOX(ns->bar_ai_list_box), sec_head);
     }
 
-    if (sessions.empty() && approvals.empty()) {
+    if (sessions.empty() && approvals.empty() && pending_surfaces.empty()) {
         GtkWidget *empty = gtk_label_new("暂无活动会话");
         gtk_widget_add_css_class(empty, "spinel-clip-empty");
         gtk_label_set_justify(GTK_LABEL(empty), GTK_JUSTIFY_CENTER);
@@ -412,9 +474,11 @@ void agent_island_refresh(NativeShellState *ns) {
     }
     auto sessions = spinel::ai::reconcile_agent_sessions(0, 300, true, wins);
     auto approvals = spinel::ai::list_pending_approvals();
+    auto pending_surfaces = spinel::ai::list_pending_surfaces();
 
     std::string cls;
-    std::string text = format_island_pill_summary(sessions, approvals, ns->ai_toast_text, cls);
+    std::string text = spinel::ai::format_agent_island_pill_summary(
+        sessions, approvals, pending_surfaces, ns->ai_toast_text, cls);
     ns->ai_state_cls = cls;
     bool pop_open = (ns->bar_ai_popover && gtk_widget_get_visible(ns->bar_ai_popover));
     bool visible = pop_open || (cls != "idle");
@@ -431,7 +495,7 @@ void agent_island_refresh(NativeShellState *ns) {
     if (ns->bar_ai_dot_da) gtk_widget_queue_draw(ns->bar_ai_dot_da);
 
     if (pop_open) {
-        rebuild_ai_popover_contents(ns, sessions, approvals);
+        rebuild_ai_popover_contents(ns, sessions, approvals, pending_surfaces);
     }
 }
 
@@ -478,20 +542,29 @@ void init_agent_island(NativeShellState *ns) {
         schedule_island_refresh_from_any_thread(toast);
     });
 
+    spinel::ai::set_surfaces_changed_callback([]() {
+        schedule_island_refresh_from_any_thread();
+    });
+
     spinel::ai::set_surface_present_hook([](const std::string &surface_id,
                                              const std::string &title,
                                              const std::string &client_id) {
-        std::string *sid_ptr = new std::string(surface_id);
-        g_idle_add(+[](gpointer data) -> gboolean {
-            std::unique_ptr<std::string> sid(static_cast<std::string *>(data));
-            NativeShellState *cur = g_island_ns.load();
-            if (cur && cur->app_state && sid && !sid->empty()) {
-                trigger_cmd(cur->app_state, "surface:open:" + *sid);
-            }
-            return G_SOURCE_REMOVE;
-        }, sid_ptr);
+        spinel::ai::PendingSurfaceInfo info;
+        bool has_info = spinel::ai::get_pending_surface_info(surface_id, info);
+        bool is_async = has_info && info.is_async;
+        if (!is_async) {
+            std::string *sid_ptr = new std::string(surface_id);
+            g_idle_add(+[](gpointer data) -> gboolean {
+                std::unique_ptr<std::string> sid(static_cast<std::string *>(data));
+                NativeShellState *cur = g_island_ns.load();
+                if (cur && cur->app_state && sid && !sid->empty()) {
+                    trigger_cmd(cur->app_state, "surface:open:" + *sid);
+                }
+                return G_SOURCE_REMOVE;
+            }, sid_ptr);
+        }
         std::string src = client_id.empty() ? "SpinelOS" : client_id;
-        schedule_island_refresh_from_any_thread("✦ " + src + " · " + title);
+        schedule_island_refresh_from_any_thread("✦ " + src + " · " + title + (is_async ? "（待验收）" : ""));
     });
 
     ns->ai_refresh_timer = g_timeout_add(2500, +[](gpointer d) -> gboolean {
@@ -508,6 +581,7 @@ void shutdown_agent_island(NativeShellState *ns) {
     g_island_ns.store(nullptr);
     spinel::ai::set_agent_transition_callback(nullptr);
     spinel::ai::set_approval_changed_callback(nullptr);
+    spinel::ai::set_surfaces_changed_callback(nullptr);
     spinel::ai::set_surface_present_hook(nullptr);
     if (!ns) return;
     if (ns->ai_refresh_timer) {
