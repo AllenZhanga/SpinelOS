@@ -1,4 +1,7 @@
 #include "test_harness.hpp"
+#include "ai/agent_tracker.hpp"
+#include "ai/llm_http.hpp"
+#include "desktop_widgets_model.hpp"
 #include "ime/control.hpp"
 
 namespace spinel_test {
@@ -574,6 +577,109 @@ void test_temp_memory_cleanup() {
 }
 
 
+void test_login_and_ssh_validators() {
+    EXPECT(is_valid_login_username("alice"));
+    EXPECT(is_valid_login_username("gamer_01"));
+    EXPECT(is_valid_login_username("dev-user"));
+    EXPECT(!is_valid_login_username(""));
+    EXPECT(!is_valid_login_username("root"));
+    EXPECT(!is_valid_login_username("Alice"));
+    EXPECT(!is_valid_login_username("../etc"));
+    EXPECT(!is_valid_login_username("a;id"));
+
+    std::string mode;
+    EXPECT(parse_login_mode_value("autologin", mode) && mode == "autologin");
+    EXPECT(parse_login_mode_value(" password ", mode) && mode == "password");
+    EXPECT(!parse_login_mode_value("tty", mode));
+    EXPECT(!parse_login_mode_value("", mode));
+
+    AppState dummy;
+    IpcHostActions mock_actions;
+    EXPECT(dispatch_ipc_command(&dummy, "settings:login-mode-set\nmode=invalid", mock_actions));
+    EXPECT(dispatch_ipc_command(&dummy, "settings:ssh-set\nenable=true", mock_actions));
+}
+
+void test_desktop_widgets_and_island_mood() {
+    using namespace spinel::widgets;
+
+    std::vector<std::string> argv;
+    EXPECT(is_safe_widget_watch_command("nvidia-smi --query-gpu=temperature.gpu --format=csv,noheader", argv));
+    EXPECT(is_safe_widget_watch_command("df -hT", argv));
+    EXPECT(is_safe_widget_watch_command("docker ps", argv));
+    EXPECT(is_safe_widget_watch_command("docker ps -f status=running", argv));
+    EXPECT(is_safe_widget_watch_command("docker stats --no-stream", argv));
+    EXPECT(is_safe_widget_watch_command("journalctl -n 5 --no-pager", argv));
+    EXPECT(!is_safe_widget_watch_command("docker rm foo", argv));
+    EXPECT(!is_safe_widget_watch_command("docker stats", argv));
+    EXPECT(!is_safe_widget_watch_command("journalctl -f", argv));
+    EXPECT(!is_safe_widget_watch_command("journalctl --follow", argv));
+    EXPECT(!is_safe_widget_watch_command("nvidia-smi -l 1", argv));
+    EXPECT(!is_safe_widget_watch_command("nvidia-smi --loop=10", argv));
+    EXPECT(!is_safe_widget_watch_command("nvidia-smi dmon", argv));
+    EXPECT(!is_safe_widget_watch_command("df -h; id", argv));
+    EXPECT(!is_safe_widget_watch_command("sh -c ls", argv));
+
+    // Shared proxy-aware LLM HTTP helper config & URL normalization
+    EXPECT(spinel::ai::build_openai_completions_url("https://api.deepseek.com") ==
+           "https://api.deepseek.com/v1/chat/completions");
+    EXPECT(spinel::ai::build_openai_completions_url("https://api.example.com/v1/") ==
+           "https://api.example.com/v1/chat/completions");
+    EXPECT(spinel::ai::build_openai_completions_url("https://api.example.com/v1/chat/completions") ==
+           "https://api.example.com/v1/chat/completions");
+    {
+        fs::path llm_dir = fs::temp_directory_path() / ("spinel-llm-test-" + std::to_string(getpid()));
+        std::error_code lec;
+        fs::create_directories(llm_dir, lec);
+        fs::path conf_f = llm_dir / "ai_engine.conf";
+        fs::path sec_f = llm_dir / "ai_secret.conf";
+        EXPECT(write_text_file(conf_f.string(), "api_base=https://custom.local/v1\nmodel=custom-m\ntimeout_ms=9000\n"));
+        EXPECT(write_text_file(sec_f.string(), "api_key=sk-test-123\n"));
+        setenv("SPINEL_AI_CONF_PATH", conf_f.c_str(), 1);
+        setenv("SPINEL_AI_SECRET_PATH", sec_f.c_str(), 1);
+        auto cfg = spinel::ai::load_llm_client_config();
+        EXPECT(cfg.api_base == "https://custom.local/v1");
+        EXPECT(cfg.model == "custom-m");
+        EXPECT(cfg.timeout_ms == 9000);
+        EXPECT(cfg.api_key == "sk-test-123");
+        unsetenv("SPINEL_AI_CONF_PATH");
+        unsetenv("SPINEL_AI_SECRET_PATH");
+        fs::remove_all(llm_dir, lec);
+    }
+
+    auto hud = forge_widget_from_natural_language("给我捏一个 GPU 温度监控");
+    EXPECT(hud.kind == "system_hud");
+    auto timer = forge_widget_from_natural_language("15分钟番茄倒计时");
+    EXPECT(timer.kind == "clock_countdown" && timer.duration_sec == 15 * 60);
+    auto drop = forge_widget_from_natural_language("PNG 转 WebP 投递盒");
+    EXPECT(drop.kind == "drop_tool");
+    auto radar = forge_widget_from_natural_language("AI 任务雷达");
+    EXPECT(radar.kind == "agent_radar");
+    auto note = forge_widget_from_natural_language("今天记得买牛奶");
+    EXPECT(note.kind == "sticky_note" && note.content == "今天记得买牛奶");
+
+    fs::path tmp_w = fs::temp_directory_path() / ("spinel-widgets-test-" + std::to_string(getpid()) + ".json");
+    EXPECT(upsert_desktop_widget(hud, tmp_w.string()));
+    EXPECT(upsert_desktop_widget(timer, tmp_w.string()));
+    auto loaded = load_desktop_widgets(tmp_w.string());
+    EXPECT(loaded.size() == 2);
+    EXPECT(remove_desktop_widget(hud.id, tmp_w.string()));
+    EXPECT(load_desktop_widgets(tmp_w.string()).size() == 1);
+    EXPECT(clear_desktop_widgets(tmp_w.string()));
+    EXPECT(load_desktop_widgets(tmp_w.string()).empty());
+    std::error_code ec;
+    fs::remove(tmp_w, ec);
+
+    // Cyber-Copilot Dynamic Island mood classification
+    EXPECT(spinel::ai::determine_island_companion_mood("alert", "code", "", false, false, false) == "alert");
+    EXPECT(spinel::ai::determine_island_companion_mood("idle", "code", "", false, true, false) == "alert");
+    EXPECT(spinel::ai::determine_island_companion_mood("idle", "code", "", false, false, true) == "celebrate");
+    EXPECT(spinel::ai::determine_island_companion_mood("running", "firefox", "", false, false, false) == "working");
+    EXPECT(spinel::ai::determine_island_companion_mood("idle", "firefox", "", true, false, false) == "gaming");
+    EXPECT(spinel::ai::determine_island_companion_mood("idle", "gamescope", "", false, false, false) == "gaming");
+    EXPECT(spinel::ai::determine_island_companion_mood("idle", "code", "", false, false, false) == "coding");
+    EXPECT(spinel::ai::determine_island_companion_mood("idle", "spinel-files", "", false, false, false) == "idle");
+}
+
 }  // namespace
 
 void run_sys_tests() {
@@ -582,6 +688,8 @@ void run_sys_tests() {
     test_ipc_router();
     test_dock_quit_and_store_helpers();
     test_temp_memory_cleanup();
+    test_login_and_ssh_validators();
+    test_desktop_widgets_and_island_mood();
 }
 
 void run_native_ime_controls() {

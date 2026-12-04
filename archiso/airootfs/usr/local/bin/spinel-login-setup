@@ -3,19 +3,31 @@
 set -euo pipefail
 root=/
 password_login=false
+autologin_user=''
 allow_tty_fallback=false
 while (($#)); do
   case "$1" in
     --root) root=${2:?}; shift 2 ;;
     --integrate) shift ;;
     --password-login) password_login=true; shift ;;
+    --autologin) autologin_user=${2:?}; shift 2 ;;
     --allow-tty-fallback) allow_tty_fallback=true; shift ;;
-    --help) echo 'Usage: spinel-login-setup [--root OFFLINE_ROOT] [--integrate | --password-login] [--allow-tty-fallback]'
-      echo 'Integrate PAM while preserving login mode; --password-login enables greetd graphical login (or TTY with --allow-tty-fallback).'
+    --help) echo 'Usage: spinel-login-setup [--root OFFLINE_ROOT] [--integrate | --password-login | --autologin USER] [--allow-tty-fallback]'
+      echo 'Integrate PAM while preserving login mode; --password-login enables greetd graphical login; --autologin USER enables tty1 autologin.'
       exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+if [[ $password_login == true && -n $autologin_user ]]; then
+  echo 'Cannot combine --password-login and --autologin.' >&2
+  exit 2
+fi
+if [[ -n $autologin_user ]]; then
+  if [[ ! $autologin_user =~ ^[a-z_][a-z0-9_-]{0,31}$ || $autologin_user == root ]]; then
+    echo "Invalid autologin username: $autologin_user" >&2
+    exit 2
+  fi
+fi
 root=$(realpath "$root")
 [[ $root != / || $EUID == 0 ]] || { echo 'Run with sudo to configure system login.' >&2; exit 1; }
 if [[ $root == / && ! -f /usr/lib/security/pam_gnome_keyring.so ]]; then
@@ -26,13 +38,18 @@ base=${root%/}
 pam="$base/etc/pam.d"
 backup="$base/etc/spinelos/login-backup"
 getty="$base/etc/systemd/system/getty@tty1.service.d"
+profiled="$base/etc/profile.d"
 if [[ $root != / ]]; then
-  for path in "$pam" "$backup" "$getty"; do
+  for path in "$pam" "$backup" "$getty" "$profiled"; do
     case $(realpath -m "$path") in
       "$root"/*) ;;
       *) echo "Configuration escapes offline root: $path" >&2; exit 1 ;;
     esac
   done
+fi
+if [[ -n $autologin_user && $root == / ]] && ! id -u "$autologin_user" >/dev/null 2>&1; then
+  echo "Autologin user does not exist: $autologin_user" >&2
+  exit 1
 fi
 
 if [[ $password_login == true && $root == / && $allow_tty_fallback == false ]]; then
@@ -135,5 +152,36 @@ if [[ $password_login == true ]]; then
   fi
   if [[ $root == / ]]; then systemctl daemon-reload >/dev/null 2>&1 || true; fi
   echo 'Password login configured for the next login. The current session was not restarted.'
+elif [[ -n $autologin_user ]]; then
+  [[ ! -L "$getty" && ! -L "$profiled" ]] || { echo 'Refusing a symlinked getty or profile.d directory.' >&2; exit 1; }
+  mkdir -p "$getty" "$profiled"
+  [[ ! -L "$getty/autologin.conf" && ! -L "$profiled/spinel-autostart.sh" ]] || { echo 'Refusing a symlinked login target file.' >&2; exit 1; }
+  temporary=$(mktemp "$getty/.spinel-autologin.XXXXXX")
+  printf '[Service]\nEnvironment=XDG_SESSION_CLASS=user\nExecStart=\nExecStart=-/sbin/agetty -o '\''-p -f -- %s'\'' --noclear --autologin %s %%I $TERM\n' "$autologin_user" "$autologin_user" > "$temporary"
+  chmod 644 "$temporary"
+  mv -fT "$temporary" "$getty/autologin.conf"
+  temporary=''
+  rm -f -- "$getty/session-class.conf"
+  temporary=$(mktemp "$profiled/.spinel-autostart.XXXXXX")
+  cat > "$temporary" <<EOF
+# Auto-launch SpinelOS Wayland desktop on tty1 for ${autologin_user}
+if [ -z "\${DISPLAY:-}" ] && [ -z "\${WAYLAND_DISPLAY:-}" ] && [ "\$(tty 2>/dev/null)" = "/dev/tty1" ] && [ "\$(id -un)" = "${autologin_user}" ]; then
+  exec /usr/local/bin/start-spinel-desktop
+fi
+EOF
+  chmod 644 "$temporary"
+  mv -fT "$temporary" "$profiled/spinel-autostart.sh"
+  temporary=''
+  if command -v systemctl >/dev/null 2>&1; then
+    if [[ $root == / ]]; then
+      systemctl disable greetd.service >/dev/null 2>&1 || true
+      systemctl enable getty@tty1.service >/dev/null 2>&1 || true
+      systemctl daemon-reload >/dev/null 2>&1 || true
+    else
+      systemctl --root="$root" disable greetd.service >/dev/null 2>&1 || true
+      systemctl --root="$root" enable getty@tty1.service >/dev/null 2>&1 || true
+    fi
+  fi
+  echo "Autologin configured for ${autologin_user} on the next boot. The current session was not restarted."
 fi
 echo 'PAM keyring integration ready. Existing keyrings and login credentials were not modified.'

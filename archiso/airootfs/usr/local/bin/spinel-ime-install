@@ -74,7 +74,16 @@ if [[ $root == / && -x $source_prefix/bin/spinel-login-setup ]]; then
   for package in "${needed_pkgs[@]}"; do
     if ! pacman -Qq "$package" >/dev/null 2>&1; then missing+=("$package"); fi
   done
-  if ((${#missing[@]})); then pacman -S --noconfirm --needed "${missing[@]}"; fi
+  if ((${#missing[@]})); then
+    if [[ -f /var/lib/pacman/db.lck ]] && ! pgrep -x pacman >/dev/null 2>&1; then
+      rm -f /var/lib/pacman/db.lck
+    fi
+    if command -v timeout >/dev/null 2>&1; then
+      timeout --kill-after=15 "${SPINEL_PACMAN_TIMEOUT:-180}" pacman -Sy --noconfirm --needed "${missing[@]}"
+    else
+      pacman -Sy --noconfirm --needed "${missing[@]}"
+    fi
+  fi
 fi
 # Replace each owned file by rename: an executing old ELF must not cause ETXTBSY.
 while IFS= read -r -d '' file; do

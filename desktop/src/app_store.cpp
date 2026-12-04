@@ -10,8 +10,10 @@
 #include <pwd.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -417,7 +419,9 @@ void emit_store_done(AppState *state, int code, const std::string &id, const std
         ",\"" + json_escape(id) + "\",\"" + json_escape(action) + "\");");
 }
 void emit_store_line(StoreTask *task, const std::string &line) { task->log(line); }
-void emit_store_progress(StoreTask *task, int percent, const std::string &label) { task->progress(percent, label); }
+void emit_store_progress(StoreTask *task, int percent, const std::string &label, bool structured = false) {
+    task->progress(percent, label, structured);
+}
 void emit_store_done(StoreTask *task, int code, const std::string &, const std::string &action) { task->result(code, action); }
 void render_store_task(AppState *state, const spinel::store::Snapshot &task) {
     std::ostringstream js;
@@ -500,24 +504,6 @@ bool is_multilib_enabled() {
     return false;
 }
 
-bool extract_percent_hint(const std::string &line, int &pct_out) {
-    for (size_t i = 0; i < line.size(); ++i) {
-        if (line[i] != '%' || i == 0) continue;
-        size_t j = i;
-        while (j > 0 && std::isdigit(static_cast<unsigned char>(line[j - 1]))) {
-            --j;
-        }
-        if (j < i) {
-            int v = std::atoi(line.substr(j, i - j).c_str());
-            if (v >= 0 && v <= 100) {
-                pct_out = v;
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
 void dispatch_stream_segment(StoreTask *state, const std::string &raw, bool from_cr) {
     std::string line = trim_copy(raw);
     if (line.empty()) return;
@@ -529,18 +515,20 @@ void dispatch_stream_segment(StoreTask *state, const std::string &raw, bool from
         if (sep != std::string::npos) {
             int pct = std::atoi(rest.substr(0, sep).c_str());
             std::string label = trim_copy(rest.substr(sep + 1));
-            emit_store_progress(state, pct, label);
+            emit_store_progress(state, pct, label, true);
         }
         return;
     }
 
-    int pct = -1;
-    if (extract_percent_hint(line, pct)) {
-        emit_store_progress(state, pct, from_cr ? "正在下载/处理软件包..." : line);
+    const bool redraw_bar = is_progress_bar_redraw(line);
+    if (!state->has_structured_progress()) {
+        int pct = -1;
+        if (extract_percent_hint(line, pct)) {
+            emit_store_progress(state, pct, (from_cr || redraw_bar) ? "正在下载/处理软件包..." : line);
+        }
     }
-    // Suppress raw carriage-return progress redraws (curl/pacman/flatpak) from spamming the log box
-    if (from_cr) return;
-    if (line.find("% Total") != std::string::npos || line.find("Dload  Upload") != std::string::npos) return;
+    // Suppress raw carriage-return progress redraws and curl/pacman ASCII bar lines from spamming the log box.
+    if (from_cr || redraw_bar) return;
 
     emit_store_line(state, line);
 }
@@ -881,7 +869,7 @@ void start_store_action(AppState *state, const std::string &action, const std::s
                 if (start_flag && svc_unit == "docker") {
                     std::string uname = current_username_safe();
                     if (!uname.empty()) {
-                        cmd.insert(cmd.end(), {"sh", "-c", "usermod -aG docker '" + uname + "' >/dev/null 2>&1 || true; systemctl enable --now docker.service"});
+                        cmd.insert(cmd.end(), {"sh", "-c", "usermod -aG docker \"$1\" >/dev/null 2>&1 || true; systemctl enable --now docker.service", "_", uname});
                     } else {
                         cmd.insert(cmd.end(), {"systemctl", "enable", "--now", unit_full});
                     }

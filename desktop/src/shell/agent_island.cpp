@@ -17,8 +17,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -32,6 +34,47 @@ namespace shell_internal {
 namespace {
 
 std::atomic<NativeShellState *> g_island_ns{nullptr};
+
+std::string island_conf_path() {
+    const char *xdg = std::getenv("XDG_CONFIG_HOME");
+    std::string base = (xdg && *xdg) ? std::string(xdg) : (home_dir() + "/.config");
+    return base + "/spinelos/island.conf";
+}
+
+bool load_companion_always_visible() {
+    std::ifstream in(island_conf_path());
+    if (!in.is_open()) return true;
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    if (ss.str().find("companion_idle=false") != std::string::npos) return false;
+    return true;
+}
+
+void save_companion_always_visible(bool on) {
+    std::string p = island_conf_path();
+    std::error_code ec;
+    fs::create_directories(fs::path(p).parent_path(), ec);
+    write_text_file(p, std::string("companion_idle=") + (on ? "true\n" : "false\n"));
+}
+
+int64_t monotonic_ms() {
+    return g_get_monotonic_time() / 1000;
+}
+
+void draw_cairo_pill_eye(cairo_t *cr, double cx, double cy, double w, double h, double r) {
+    double x = cx - w * 0.5;
+    double y = cy - h * 0.5;
+    double rad = std::min({r, w * 0.5, h * 0.5});
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + w - rad, y + rad, rad, -M_PI_2, 0.0);
+    cairo_arc(cr, x + w - rad, y + h - rad, rad, 0.0, M_PI_2);
+    cairo_arc(cr, x + rad, y + h - rad, rad, M_PI_2, M_PI);
+    cairo_arc(cr, x + rad, y + rad, rad, M_PI, 1.5 * M_PI);
+    cairo_close_path(cr);
+    cairo_fill(cr);
+}
+
+void ensure_island_anim_timer(NativeShellState *ns, bool visible);
 
 void show_island_toast(NativeShellState *ns, const std::string &msg, guint duration_ms = 3800) {
     if (!ns || msg.empty()) return;
@@ -122,6 +165,99 @@ void rebuild_ai_popover_contents(NativeShellState *ns,
         gtk_box_append(GTK_BOX(top_hdr), set_btn);
 
         gtk_box_append(GTK_BOX(ns->bar_ai_list_box), top_hdr);
+    }
+
+    // Quick Cyber-Copilot strip: Forge Widget / Parallel Sandbox / Companion Pin
+    {
+        GtkWidget *strip = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+        gtk_widget_set_margin_bottom(strip, 2);
+
+        GtkWidget *w_btn = gtk_button_new_with_label("✦ 捏微件");
+        gtk_widget_add_css_class(w_btn, "spinel-ai-mini-btn");
+        g_signal_connect(w_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
+            auto *n = static_cast<NativeShellState *>(d);
+            if (n->bar_ai_popover) gtk_popover_popdown(GTK_POPOVER(n->bar_ai_popover));
+            trigger_cmd(n->app_state, "launcher:open-widget");
+        }), ns);
+
+        GtkWidget *sb_btn = gtk_button_new_with_label("🧪 沙箱");
+        gtk_widget_add_css_class(sb_btn, "spinel-ai-mini-btn");
+        g_signal_connect(sb_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
+            auto *n = static_cast<NativeShellState *>(d);
+            if (n->bar_ai_popover) gtk_popover_popdown(GTK_POPOVER(n->bar_ai_popover));
+            sandbox_pip_sync_action(n, "toggle");
+        }), ns);
+
+        GtkWidget *pin_btn = gtk_button_new_with_label(ns->ai_companion_always_visible ? "副驾:常驻" : "副驾:自动");
+        gtk_widget_add_css_class(pin_btn, "spinel-ai-mini-btn");
+        if (ns->ai_companion_always_visible) gtk_widget_add_css_class(pin_btn, "is-primary");
+        gtk_widget_set_hexpand(pin_btn, TRUE);
+        gtk_widget_set_halign(pin_btn, GTK_ALIGN_END);
+        g_signal_connect(pin_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
+            auto *n = static_cast<NativeShellState *>(d);
+            if (!n) return;
+            n->ai_companion_always_visible = !n->ai_companion_always_visible;
+            save_companion_always_visible(n->ai_companion_always_visible);
+            agent_island_refresh(n);
+        }), ns);
+
+        gtk_box_append(GTK_BOX(strip), w_btn);
+        gtk_box_append(GTK_BOX(strip), sb_btn);
+        gtk_box_append(GTK_BOX(strip), pin_btn);
+        gtk_box_append(GTK_BOX(ns->bar_ai_list_box), strip);
+    }
+
+    // Contextual error-rescue card when an agent/build fails
+    if (ns->ai_has_recent_error) {
+        GtkWidget *err_card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+        gtk_widget_add_css_class(err_card, "spinel-ai-apr-card");
+
+        std::string msg = ns->ai_recent_error_summary.empty()
+            ? "检测到后台任务异常，是否进平行沙箱排查？"
+            : ("异常排查建议: " + ns->ai_recent_error_summary);
+        GtkWidget *elbl = gtk_label_new(msg.c_str());
+        gtk_widget_add_css_class(elbl, "spinel-ai-item-title");
+        gtk_widget_set_halign(elbl, GTK_ALIGN_START);
+        gtk_label_set_wrap(GTK_LABEL(elbl), TRUE);
+        gtk_label_set_max_width_chars(GTK_LABEL(elbl), 34);
+        gtk_box_append(GTK_BOX(err_card), elbl);
+
+        GtkWidget *erow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        GtkWidget *sb_fix = gtk_button_new_with_label("进平行沙箱排查");
+        gtk_widget_add_css_class(sb_fix, "spinel-ai-mini-btn");
+        gtk_widget_add_css_class(sb_fix, "is-primary");
+        g_signal_connect(sb_fix, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
+            auto *n = static_cast<NativeShellState *>(d);
+            if (!n) return;
+            n->ai_has_recent_error = false;
+            if (n->bar_ai_popover) gtk_popover_popdown(GTK_POPOVER(n->bar_ai_popover));
+            sandbox_pip_sync_action(n, "show");
+        }), ns);
+
+        GtkWidget *doc_btn = gtk_button_new_with_label("系统体检");
+        gtk_widget_add_css_class(doc_btn, "spinel-ai-mini-btn");
+        g_signal_connect(doc_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
+            auto *n = static_cast<NativeShellState *>(d);
+            if (!n) return;
+            n->ai_has_recent_error = false;
+            if (n->bar_ai_popover) gtk_popover_popdown(GTK_POPOVER(n->bar_ai_popover));
+            trigger_cmd(n->app_state, "doctor:open");
+        }), ns);
+
+        GtkWidget *ign_btn = gtk_button_new_with_label("忽略");
+        gtk_widget_add_css_class(ign_btn, "spinel-ai-mini-btn");
+        g_signal_connect(ign_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
+            auto *n = static_cast<NativeShellState *>(d);
+            if (!n) return;
+            n->ai_has_recent_error = false;
+            agent_island_refresh(n);
+        }), ns);
+
+        gtk_box_append(GTK_BOX(erow), sb_fix);
+        gtk_box_append(GTK_BOX(erow), doc_btn);
+        gtk_box_append(GTK_BOX(erow), ign_btn);
+        gtk_box_append(GTK_BOX(err_card), erow);
+        gtk_box_append(GTK_BOX(ns->bar_ai_list_box), err_card);
     }
 
     // Section 1: Pending Approvals (concise plain-language cards)
@@ -351,49 +487,127 @@ void rebuild_ai_popover_contents(NativeShellState *ns,
 void draw_island_dot_cb(GtkDrawingArea *, cairo_t *cr, int w, int h, gpointer user_data) {
     auto *ns = static_cast<NativeShellState *>(user_data);
     std::string cls = ns ? ns->ai_state_cls : "idle";
+    std::string mood = ns ? ns->ai_mood : "idle";
+    double phase = ns ? ns->ai_anim_phase : 0.0;
+    bool blinking = ns && (monotonic_ms() < ns->ai_blink_until_ms);
     double cx = w * 0.5;
     double cy = h * 0.5;
 
     if (cls == "toast") {
-        // Luminous mint core on emerald toast
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.25);
-        cairo_arc(cr, cx, cy, 5.5, 0, 2 * G_PI);
+        double pulse = 0.22 + 0.16 * std::sin(phase * 2.2);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, pulse);
+        cairo_arc(cr, cx, cy, 6.2, 0, 2 * G_PI);
         cairo_fill(cr);
         cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.96);
-        cairo_arc(cr, cx, cy, 3.0, 0, 2 * G_PI);
-        cairo_fill(cr);
-        return;
-    }
-    if (cls == "alert") {
-        cairo_set_source_rgba(cr, 0.96, 0.62, 0.04, 0.28);
-        cairo_arc(cr, cx, cy, 6.0, 0, 2 * G_PI);
-        cairo_fill(cr);
-        cairo_set_source_rgba(cr, 0.98, 0.75, 0.14, 0.98);
         cairo_arc(cr, cx, cy, 3.2, 0, 2 * G_PI);
         cairo_fill(cr);
         return;
     }
-    if (cls == "running") {
-        cairo_set_source_rgba(cr, 0.22, 0.74, 0.97, 0.26);
-        cairo_arc(cr, cx, cy, 6.0, 0, 2 * G_PI);
-        cairo_fill(cr);
-        cairo_set_source_rgba(cr, 0.22, 0.74, 0.97, 0.98);
-        cairo_arc(cr, cx, cy, 3.1, 0, 2 * G_PI);
+    if (mood == "gaming") {
+        // Ultra-quiet stealth dot during fullscreen / GameMode sessions
+        cairo_set_source_rgba(cr, 0.55, 0.90, 0.68, 0.70);
+        cairo_arc(cr, cx, cy, 2.8, 0, 2 * G_PI);
         cairo_fill(cr);
         return;
     }
-    // Idle: crisp 4-point Spinel AI spark
-    cairo_set_source_rgba(cr, 0.56, 0.78, 1.0, 0.92);
-    cairo_move_to(cr, cx, cy - 5.2);
-    cairo_curve_to(cr, cx + 0.9, cy - 1.4, cx + 1.4, cy - 0.9, cx + 5.2, cy);
-    cairo_curve_to(cr, cx + 1.4, cy + 0.9, cx + 0.9, cy + 1.4, cx, cy + 5.2);
-    cairo_curve_to(cr, cx - 0.9, cy + 1.4, cx - 1.4, cy + 0.9, cx - 5.2, cy);
-    cairo_curve_to(cr, cx - 1.4, cy - 0.9, cx - 0.9, cy - 1.4, cx, cy - 5.2);
-    cairo_close_path(cr);
-    cairo_fill(cr);
+    if (mood == "celebrate") {
+        // Happy ^ ^ emerald eyes
+        cairo_set_source_rgba(cr, 0.29, 0.87, 0.50, 0.28);
+        cairo_arc(cr, cx, cy, 8.5, 0, 2 * G_PI);
+        cairo_fill(cr);
+        cairo_set_source_rgba(cr, 0.29, 0.87, 0.50, 0.98);
+        cairo_set_line_width(cr, 1.9);
+        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+        double bounce = std::sin(phase * 3.0) * 1.1;
+        for (double dx : {-4.2, 4.2}) {
+            cairo_move_to(cr, cx + dx - 2.3, cy + 1.2 - bounce);
+            cairo_curve_to(cr, cx + dx - 0.8, cy - 2.2 - bounce, cx + dx + 0.8, cy - 2.2 - bounce, cx + dx + 2.3, cy + 1.2 - bounce);
+            cairo_stroke(cr);
+        }
+        return;
+    }
+    if (cls == "alert" || mood == "alert") {
+        double pulse = 0.18 + 0.16 * (0.5 + 0.5 * std::sin(phase * 2.8));
+        cairo_set_source_rgba(cr, 0.96, 0.62, 0.04, pulse);
+        cairo_arc(cr, cx, cy, 8.5, 0, 2 * G_PI);
+        cairo_fill(cr);
+        cairo_set_source_rgba(cr, 0.98, 0.78, 0.18, 0.98);
+        draw_cairo_pill_eye(cr, cx - 4.0, cy + 0.5, 3.2, 5.2, 1.5);
+        draw_cairo_pill_eye(cr, cx + 4.0, cy + 0.5, 3.2, 5.2, 1.5);
+        return;
+    }
+    if (cls == "running" || mood == "working") {
+        // Lively 3-bar fluid cyber-waveform while Agents work in background
+        cairo_set_source_rgba(cr, 0.22, 0.74, 0.97, 0.22);
+        cairo_arc(cr, cx, cy, 9.0, 0, 2 * G_PI);
+        cairo_fill(cr);
+        cairo_set_source_rgba(cr, 0.32, 0.82, 1.0, 0.98);
+        for (int i = -1; i <= 1; ++i) {
+            double h_bar = 4.2 + 3.8 * (0.5 + 0.5 * std::sin(phase * 3.1 + i * 1.25));
+            draw_cairo_pill_eye(cr, cx + i * 4.5, cy, 2.5, h_bar, 1.2);
+        }
+        return;
+    }
+    // Companion "idle" or "coding": expressive animated pill eyes with gentle glance & natural blink
+    double glance = (mood == "coding") ? (1.1 * std::sin(phase * 0.7)) : (0.65 * std::sin(phase * 0.45));
+    double eye_h = blinking ? 1.4 : (mood == "coding" ? 4.8 : 5.6);
+    double eye_w = (mood == "coding") ? 3.8 : 3.2;
+    if (mood == "coding") {
+        cairo_set_source_rgba(cr, 0.34, 0.85, 0.98, 0.96);
+    } else {
+        cairo_set_source_rgba(cr, 0.62, 0.82, 1.0, 0.94);
+    }
+    draw_cairo_pill_eye(cr, cx - 4.0 + glance, cy, eye_w, eye_h, 1.5);
+    draw_cairo_pill_eye(cr, cx + 4.0 + glance, cy, eye_w, eye_h, 1.5);
+}
+
+void ensure_island_anim_timer(NativeShellState *ns, bool visible) {
+    if (!ns) return;
+    if (ns->ai_anim_timer) {
+        g_source_remove(ns->ai_anim_timer);
+        ns->ai_anim_timer = 0;
+    }
+    if (!visible || ns->ai_mood == "gaming") return;
+    bool fast = (ns->ai_mood == "working" || ns->ai_mood == "alert" ||
+                 ns->ai_mood == "celebrate" || ns->ai_state_cls == "toast");
+    guint interval = fast ? 65 : 220;
+    ns->ai_anim_timer = g_timeout_add(interval, +[](gpointer d) -> gboolean {
+        auto *n = static_cast<NativeShellState *>(d);
+        if (!n || !n->bar_ai_dot_da) return G_SOURCE_REMOVE;
+        bool is_fast = (n->ai_mood == "working" || n->ai_mood == "alert" ||
+                        n->ai_mood == "celebrate" || n->ai_state_cls == "toast");
+        n->ai_anim_phase += is_fast ? 0.24 : 0.12;
+        if (n->ai_anim_phase > 628.0) n->ai_anim_phase = 0.0;
+
+        int64_t now = monotonic_ms();
+        if (n->ai_next_blink_ms == 0) n->ai_next_blink_ms = now + 3400;
+        if (now >= n->ai_next_blink_ms) {
+            n->ai_blink_until_ms = now + 150;
+            n->ai_next_blink_ms = now + 4200 + ((now % 2100));
+        }
+        if (n->ai_celebrate_until_ms > 0 && now >= n->ai_celebrate_until_ms) {
+            n->ai_celebrate_until_ms = 0;
+            agent_island_refresh(n);
+            return G_SOURCE_CONTINUE;
+        }
+        if (n->bar_ai_btn && gtk_widget_get_visible(n->bar_ai_btn)) {
+            gtk_widget_queue_draw(n->bar_ai_dot_da);
+        }
+        return G_SOURCE_CONTINUE;
+    }, ns);
 }
 
 }  // namespace
+
+std::string determine_island_companion_mood(const std::string &state_cls,
+                                            const std::string &active_app_id,
+                                            const std::string &active_title,
+                                            bool gamemode_active,
+                                            bool has_error,
+                                            bool celebrating) {
+    return spinel::ai::determine_island_companion_mood(
+        state_cls, active_app_id, active_title, gamemode_active, has_error, celebrating);
+}
 
 std::string format_island_pill_summary(const std::vector<spinel::ai::AgentSessionInfo> &sessions,
                                        const std::vector<spinel::ai::ApprovalRequestInfo> &approvals,
@@ -414,7 +628,7 @@ GtkWidget *build_agent_island_widget(NativeShellState *ns) {
     gtk_widget_set_valign(row, GTK_ALIGN_CENTER);
 
     GtkWidget *dot = gtk_drawing_area_new();
-    gtk_widget_set_size_request(dot, 13, 13);
+    gtk_widget_set_size_request(dot, 22, 14);
     gtk_widget_set_halign(dot, GTK_ALIGN_CENTER);
     gtk_widget_set_valign(dot, GTK_ALIGN_CENTER);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(dot), draw_island_dot_cb, ns, nullptr);
@@ -480,18 +694,59 @@ void agent_island_refresh(NativeShellState *ns) {
     std::string text = spinel::ai::format_agent_island_pill_summary(
         sessions, approvals, pending_surfaces, ns->ai_toast_text, cls);
     ns->ai_state_cls = cls;
-    bool pop_open = (ns->bar_ai_popover && gtk_widget_get_visible(ns->bar_ai_popover));
-    bool visible = pop_open || (cls != "idle");
-    gtk_label_set_text(GTK_LABEL(ns->bar_ai_lbl), text.c_str());
 
-    for (const char *c : {"is-running", "is-alert", "is-toast"}) {
+    std::string active_app, active_title;
+    for (const auto &w : wins) {
+        if (w.activated) {
+            active_app = w.app_id;
+            active_title = w.title;
+            break;
+        }
+    }
+    bool gm_active = false;
+    for (const auto &w : wins) {
+        if (w.activated && (w.app_id == "gamescope" || w.app_id.rfind("steam_app_", 0) == 0)) {
+            gm_active = true;
+            break;
+        }
+    }
+    bool celebrating = (ns->ai_celebrate_until_ms > 0 && monotonic_ms() < ns->ai_celebrate_until_ms);
+    if (!celebrating) ns->ai_celebrate_until_ms = 0;
+
+    std::string prev_mood = ns->ai_mood;
+    ns->ai_mood = determine_island_companion_mood(
+        cls, active_app, active_title, gm_active, ns->ai_has_recent_error, celebrating);
+
+    bool pop_open = (ns->bar_ai_popover && gtk_widget_get_visible(ns->bar_ai_popover));
+    bool companion_idle = (cls == "idle" && ns->ai_companion_always_visible);
+    bool visible = pop_open || (cls != "idle") || companion_idle;
+
+    bool show_label = !companion_idle || ns->ai_mood == "celebrate" || ns->ai_mood == "alert";
+    if (ns->ai_mood == "celebrate" && cls == "idle") text = "已完成";
+    else if (ns->ai_has_recent_error && cls == "idle") text = "需排查";
+    gtk_widget_set_visible(ns->bar_ai_lbl, show_label);
+    if (show_label) gtk_label_set_text(GTK_LABEL(ns->bar_ai_lbl), text.c_str());
+
+    if (ns->ai_mood == "gaming" && cls == "idle") {
+        gtk_widget_set_tooltip_text(ns->bar_ai_btn, "Spinel AI 副驾 · 游戏静默模式（点击展开控制）");
+    } else {
+        gtk_widget_set_tooltip_text(ns->bar_ai_btn, "Spinel AI 灵动岛：点击查看活动会话、捏桌面微件或进入平行沙箱");
+    }
+
+    for (const char *c : {"is-running", "is-alert", "is-toast", "is-companion", "is-gaming", "is-celebrate"}) {
         gtk_widget_remove_css_class(ns->bar_ai_btn, c);
     }
     if (cls == "running") gtk_widget_add_css_class(ns->bar_ai_btn, "is-running");
     else if (cls == "alert") gtk_widget_add_css_class(ns->bar_ai_btn, "is-alert");
     else if (cls == "toast") gtk_widget_add_css_class(ns->bar_ai_btn, "is-toast");
+    else if (ns->ai_mood == "celebrate") gtk_widget_add_css_class(ns->bar_ai_btn, "is-celebrate");
+    else if (ns->ai_mood == "gaming") gtk_widget_add_css_class(ns->bar_ai_btn, "is-gaming");
+    else if (companion_idle) gtk_widget_add_css_class(ns->bar_ai_btn, "is-companion");
 
     gtk_widget_set_visible(ns->bar_ai_btn, visible);
+    if (ns->ai_anim_timer == 0 || prev_mood != ns->ai_mood || !visible) {
+        ensure_island_anim_timer(ns, visible);
+    }
     if (ns->bar_ai_dot_da) gtk_widget_queue_draw(ns->bar_ai_dot_da);
 
     if (pop_open) {
@@ -502,6 +757,7 @@ void agent_island_refresh(NativeShellState *ns) {
 void init_agent_island(NativeShellState *ns) {
     if (!ns || !ns->bar_ai_btn) return;
     g_island_ns.store(ns);
+    ns->ai_companion_always_visible = load_companion_always_visible();
 
     std::error_code ec;
     std::string rt_dir = spinel::ai::agent_sessions_runtime_dir();
@@ -520,15 +776,26 @@ void init_agent_island(NativeShellState *ns) {
 
     spinel::ai::set_agent_transition_callback([](const spinel::ai::AgentTransitionEvent &ev) {
         spinel::ai::sync_task_with_agent_transition(ev);
+        NativeShellState *cur_ns = g_island_ns.load();
         std::string toast;
         if (ev.new_status == spinel::ai::AgentSessionStatus::Done) {
+            if (cur_ns) {
+                cur_ns->ai_celebrate_until_ms = monotonic_ms() + 4500;
+                cur_ns->ai_has_recent_error = false;
+            }
             toast = "✓ " + ev.session.agent + " · " +
                     (ev.session.summary.empty() ? "任务已完成" : ev.session.summary);
         } else if (ev.new_status == spinel::ai::AgentSessionStatus::Error) {
-            toast = "✕ " + ev.session.agent + " · " +
-                    (ev.session.summary.empty() ? "执行异常" : ev.session.summary);
+            std::string sum = ev.session.summary.empty() ? "执行异常" : ev.session.summary;
+            if (cur_ns) {
+                cur_ns->ai_has_recent_error = true;
+                cur_ns->ai_recent_error_summary = ev.session.agent + " · " + sum;
+            }
+            toast = "✕ " + ev.session.agent + " · " + sum;
         } else if (ev.new_status == spinel::ai::AgentSessionStatus::WaitingUser) {
             toast = "⚠ " + ev.session.agent + " 等待确认";
+        } else if (ev.new_status == spinel::ai::AgentSessionStatus::Running) {
+            if (cur_ns) cur_ns->ai_has_recent_error = false;
         }
         schedule_island_refresh_from_any_thread(toast);
     });
@@ -584,6 +851,10 @@ void shutdown_agent_island(NativeShellState *ns) {
     spinel::ai::set_surfaces_changed_callback(nullptr);
     spinel::ai::set_surface_present_hook(nullptr);
     if (!ns) return;
+    if (ns->ai_anim_timer) {
+        g_source_remove(ns->ai_anim_timer);
+        ns->ai_anim_timer = 0;
+    }
     if (ns->ai_refresh_timer) {
         g_source_remove(ns->ai_refresh_timer);
         ns->ai_refresh_timer = 0;
@@ -642,6 +913,25 @@ std::string agent_island_css(const NativeShellState *ns) {
         "  border-color: rgba(255, 255, 255, 0.34);\n"
         "  box-shadow: 0 3px 14px rgba(37, 99, 235, 0.38);\n"
         "  padding: 1px 16px 1px 11px;\n"
+        "}\n"
+        ".spinel-ai-pill.is-companion > button {\n"
+        "  background-color: rgba(15, 20, 32, 0.82);\n"
+        "  border-color: rgba(96, 165, 250, 0.30);\n"
+        "  padding: 1px 8px;\n"
+        "  min-width: 34px;\n"
+        "}\n"
+        ".spinel-ai-pill.is-celebrate > button {\n"
+        "  background-color: rgba(12, 34, 24, 0.94);\n"
+        "  border-color: rgba(74, 222, 128, 0.65);\n"
+        "  box-shadow: 0 2px 12px rgba(74, 222, 128, 0.28);\n"
+        "  padding: 1px 12px 1px 9px;\n"
+        "}\n"
+        ".spinel-ai-pill.is-gaming > button {\n"
+        "  background-color: rgba(15, 20, 32, 0.45);\n"
+        "  border-color: rgba(255, 255, 255, 0.10);\n"
+        "  box-shadow: none;\n"
+        "  padding: 1px 6px;\n"
+        "  min-width: 24px;\n"
         "}\n"
         ".spinel-ai-pill-lbl { font-size: 11.5px; font-weight: 600; color: #f8fafc; letter-spacing: 0.01em; }\n"
         ".spinel-ai-pop-hdr { padding: 2px 2px 4px 4px; }\n"

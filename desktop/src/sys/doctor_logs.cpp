@@ -33,6 +33,7 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <pwd.h>
 #include <gio/gio.h>
 #include <gtk/gtk.h>
 #if SPINEL_HAS_WEBKIT
@@ -766,6 +767,30 @@ void push_perms_state(AppState *state) {
     bool portal_conf = fs::exists("/etc/xdg/xdg-desktop-portal/spinelos-portals.conf", ec) ||
                        fs::exists("/etc/xdg/xdg-desktop-portal/portals.conf", ec);
 
+    std::string login_user;
+    if (struct passwd *pw = ::getpwuid(::getuid()); pw && pw->pw_name) {
+        login_user = pw->pw_name;
+    } else if (const char *u = std::getenv("USER"); u && *u) {
+        login_user = u;
+    }
+    bool autologin_enabled = fs::exists("/etc/systemd/system/getty@tty1.service.d/autologin.conf", ec);
+    bool greetd_installed = fs::exists("/usr/lib/systemd/system/greetd.service", ec) ||
+                            fs::exists("/etc/systemd/system/greetd.service", ec);
+    std::string st_out;
+    int st_rc = 1;
+    bool greetd_enabled = greetd_installed &&
+                          run_argv_capture({"systemctl", "is-enabled", "greetd.service"}, st_out, st_rc) &&
+                          st_rc == 0 && trim_copy(st_out) == "enabled";
+    bool sshd_installed = fs::exists("/usr/lib/systemd/system/sshd.service", ec) ||
+                          fs::exists("/etc/systemd/system/sshd.service", ec);
+    bool sshd_active = sshd_installed &&
+                       run_argv_capture({"systemctl", "is-active", "sshd.service"}, st_out, st_rc) &&
+                       st_rc == 0 && trim_copy(st_out) == "active";
+    bool sshd_enabled = sshd_installed &&
+                        run_argv_capture({"systemctl", "is-enabled", "sshd.service"}, st_out, st_rc) &&
+                        st_rc == 0 && trim_copy(st_out) == "enabled";
+    bool sudo_nopass = run_argv_capture({"sudo", "-n", "true"}, st_out, st_rc) && st_rc == 0;
+
     std::vector<FlatpakPermEntry> apps;
     if (has_executable("flatpak")) {
         std::string list_out;
@@ -821,6 +846,14 @@ void push_perms_state(AppState *state) {
        << "\"portal_gtk\":" << (portal_gtk ? "true" : "false") << ","
        << "\"portal_wlr\":" << (portal_wlr ? "true" : "false") << ","
        << "\"portal_conf\":" << (portal_conf ? "true" : "false") << ","
+       << "\"login_user\":\"" << json_escape(login_user) << "\","
+       << "\"autologin_enabled\":" << (autologin_enabled ? "true" : "false") << ","
+       << "\"greetd_installed\":" << (greetd_installed ? "true" : "false") << ","
+       << "\"greetd_enabled\":" << (greetd_enabled ? "true" : "false") << ","
+       << "\"sshd_installed\":" << (sshd_installed ? "true" : "false") << ","
+       << "\"sshd_active\":" << (sshd_active ? "true" : "false") << ","
+       << "\"sshd_enabled\":" << (sshd_enabled ? "true" : "false") << ","
+       << "\"sudo_nopass\":" << (sudo_nopass ? "true" : "false") << ","
        << "\"apps\":[";
     for (size_t i = 0; i < apps.size(); ++i) {
         if (i > 0) js << ",";
@@ -980,6 +1013,163 @@ void reload_desktop_portals(AppState *state) {
             return G_SOURCE_REMOVE;
         }, state);
     }
+}
+
+namespace {
+
+bool run_perms_sudo_cmd(const std::vector<std::string> &args,
+                        const std::string &password,
+                        std::string &out,
+                        int &rc) {
+    std::string probe_out;
+    int probe_rc = 1;
+    bool nopass = run_argv_capture({"sudo", "-n", "true"}, probe_out, probe_rc) && probe_rc == 0;
+    if (!nopass && password.empty()) {
+        out = "需要当前用户管理员密码（sudo）才能修改系统登录或 SSH 配置。";
+        rc = 2;
+        return false;
+    }
+    std::vector<std::string> cmd = nopass
+        ? std::vector<std::string>{"sudo", "-n"}
+        : std::vector<std::string>{"sudo", "-S", "-p", ""};
+    cmd.insert(cmd.end(), args.begin(), args.end());
+    return run_argv_stdin_capture(cmd, nopass ? "" : password, out, rc) && rc == 0;
+}
+
+void post_perms_feedback_and_refresh(AppState *state, bool ok, const std::string &msg) {
+    append_app_log(std::string("[Perms] ") + (ok ? "" : "[ERR] ") + msg);
+    if (!state) return;
+    struct RefreshCtx {
+        AppState *state;
+        bool ok;
+        std::string msg;
+    };
+    auto *ctx = new RefreshCtx{state, ok, msg};
+    g_idle_add(+[](gpointer d) -> gboolean {
+        std::unique_ptr<RefreshCtx> c(static_cast<RefreshCtx *>(d));
+        if (c->state && !c->state->shutting_down.load() && c->state->settings_view) {
+            eval_js(c->state->settings_view,
+                    "window.__spinelPermsFeedback && window.__spinelPermsFeedback(" +
+                        std::string(c->ok ? "true" : "false") + ",\"" + json_escape(c->msg) + "\");");
+            push_perms_state(c->state);
+        }
+        return G_SOURCE_REMOVE;
+    }, ctx);
+}
+
+}  // namespace
+
+bool is_valid_login_username(const std::string &user) {
+    if (user.empty() || user.size() > 32 || user == "root") return false;
+    unsigned char first = static_cast<unsigned char>(user[0]);
+    if (!(first >= 'a' && first <= 'z') && first != '_') return false;
+    for (unsigned char c : user) {
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') continue;
+        return false;
+    }
+    return true;
+}
+
+bool parse_login_mode_value(const std::string &raw, std::string &out_mode) {
+    std::string m = trim_copy(raw);
+    if (m == "autologin" || m == "password") {
+        out_mode = m;
+        return true;
+    }
+    return false;
+}
+
+void set_login_mode(AppState *state, const std::string &payload) {
+    std::string raw_mode, password;
+    std::istringstream iss(payload);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("mode=", 0) == 0) raw_mode = trim_copy(line.substr(5));
+        else if (line.rfind("password=", 0) == 0) password = line.substr(9);
+    }
+    std::string mode;
+    if (!parse_login_mode_value(raw_mode, mode)) {
+        post_perms_feedback_and_refresh(state, false, "无效的登录方式参数（仅支持 autologin / password）。");
+        return;
+    }
+    std::string user;
+    if (struct passwd *pw = ::getpwuid(::getuid()); pw && pw->pw_name) {
+        user = pw->pw_name;
+    } else if (const char *u = std::getenv("USER"); u && *u) {
+        user = u;
+    }
+    if (mode == "autologin" && !is_valid_login_username(user)) {
+        post_perms_feedback_and_refresh(state, false, "无法识别当前普通用户名，已拒绝修改自动登录配置。");
+        return;
+    }
+
+    launch_async_task("perms:login-mode", [state, mode, user, password]() {
+        std::vector<std::string> args = {"/usr/local/bin/spinel-login-setup"};
+        if (mode == "autologin") {
+            args.push_back("--autologin");
+            args.push_back(user);
+        } else {
+            args.push_back("--password-login");
+        }
+        std::string out;
+        int rc = 1;
+        bool ok = run_perms_sudo_cmd(args, password, out, rc);
+        if (ok) {
+            std::string msg = (mode == "autologin")
+                ? ("已开启「开机自动登录（" + user + "）」，下次重启将直接进入桌面，无需输入密码。")
+                : "已切换为「开机账号密码登录（greetd）」，下次重启或注销后生效。";
+            post_perms_feedback_and_refresh(state, true, msg);
+        } else {
+            std::string detail = trim_copy(out);
+            if (detail.find("incorrect password") != std::string::npos || detail.find("Sorry") != std::string::npos) {
+                detail = "管理员密码验证失败，请重试。";
+            } else if (detail.empty()) {
+                detail = "执行 spinel-login-setup 失败 (exit=" + std::to_string(rc) + ")";
+            }
+            post_perms_feedback_and_refresh(state, false, "修改登录方式失败: " + detail);
+        }
+    });
+}
+
+void set_ssh_service(AppState *state, const std::string &payload) {
+    std::string enable_str, password;
+    std::istringstream iss(payload);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("enable=", 0) == 0) enable_str = trim_copy(line.substr(7));
+        else if (line.rfind("password=", 0) == 0) password = line.substr(9);
+    }
+    bool enable = (enable_str == "true" || enable_str == "1");
+    std::error_code ec;
+    bool sshd_installed = fs::exists("/usr/lib/systemd/system/sshd.service", ec) ||
+                          fs::exists("/etc/systemd/system/sshd.service", ec);
+    if (enable && !sshd_installed) {
+        post_perms_feedback_and_refresh(state, false, "系统未安装 OpenSSH，请先在终端执行：sudo pacman -S --needed openssh");
+        return;
+    }
+
+    launch_async_task("perms:ssh", [state, enable, password]() {
+        std::vector<std::string> args = {"systemctl", enable ? "enable" : "disable", "--now", "sshd.service"};
+        std::string out;
+        int rc = 1;
+        bool ok = run_perms_sudo_cmd(args, password, out, rc);
+        if (ok) {
+            post_perms_feedback_and_refresh(
+                state, true,
+                enable ? "已启动并设置开机自启 SSH 远程维护服务 (sshd)。"
+                       : "已停止并关闭开机自启 SSH 远程维护服务 (sshd)。");
+        } else {
+            std::string detail = trim_copy(out);
+            if (detail.find("incorrect password") != std::string::npos || detail.find("Sorry") != std::string::npos) {
+                detail = "管理员密码验证失败，请重试。";
+            } else if (detail.empty()) {
+                detail = "systemctl 操作失败 (exit=" + std::to_string(rc) + ")";
+            }
+            post_perms_feedback_and_refresh(state, false, "修改 SSH 服务失败: " + detail);
+        }
+    });
 }
 
 void push_process_list(AppState *state) {

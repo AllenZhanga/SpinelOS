@@ -1220,4 +1220,29 @@ std::string serialize_agent_sessions_json(const std::vector<AgentSessionInfo> &s
     return oss.str();
 }
 
+std::string determine_island_companion_mood(const std::string &state_cls,
+                                            const std::string &active_app_id,
+                                            const std::string &active_title,
+                                            bool gamemode_active,
+                                            bool has_error,
+                                            bool celebrating) {
+    if (state_cls == "alert" || has_error) return "alert";
+    if (celebrating) return "celebrate";
+    if (state_cls == "running") return "working";
+
+    std::string app_low = to_lower_ascii(active_app_id + " " + active_title);
+    if (gamemode_active || app_low.find("gamescope") != std::string::npos ||
+        app_low.find("steam_app_") != std::string::npos || app_low.find("wine") != std::string::npos) {
+        return "gaming";
+    }
+    if (app_low.find("code") != std::string::npos || app_low.find("cursor") != std::string::npos ||
+        app_low.find("zed") != std::string::npos || app_low.find("spinel-terminal") != std::string::npos ||
+        app_low.find("antigravity") != std::string::npos || app_low.find("nvim") != std::string::npos ||
+        app_low.find("neovim") != std::string::npos || app_low.find("kitty") != std::string::npos ||
+        app_low.find("alacritty") != std::string::npos) {
+        return "coding";
+    }
+    return "idle";
+}
+
 }  // namespace spinel::ai

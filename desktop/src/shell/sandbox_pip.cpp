@@ -751,14 +751,31 @@ void connect_remote_tunnel(SandboxPipState *pip, const std::string &device_id, b
         bool got_session_error = false;
         bool got_any_frame = false;
         auto last_kf_req = std::chrono::steady_clock::now();
+        auto last_rx_time = std::chrono::steady_clock::now();
+        auto last_ka_tx = std::chrono::steady_clock::now();
         while (!pip->remote_stop.load() && shared_tun->is_open()) {
+            auto now_loop = std::chrono::steady_clock::now();
+            if (shared_tun->is_udp() &&
+                std::chrono::duration_cast<std::chrono::milliseconds>(now_loop - last_ka_tx).count() >= 3000) {
+                last_ka_tx = now_loop;
+                shared_tun->send_msg(sandbox_stream::MSG_KEEPALIVE, nullptr, 0);
+            }
             if (!shared_tun->recv_msg(mtype, data, 400)) {
                 auto now = std::chrono::steady_clock::now();
+                if (shared_tun->is_udp() &&
+                    std::chrono::duration_cast<std::chrono::milliseconds>(now - last_rx_time).count() >= 12000) {
+                    shared_tun->close();
+                    break;
+                }
                 if (!got_any_frame &&
                     std::chrono::duration_cast<std::chrono::milliseconds>(now - last_kf_req).count() >= 1200) {
                     last_kf_req = now;
                     shared_tun->send_msg(sandbox_stream::MSG_KEYFRAME_REQ, nullptr, 0);
                 }
+                continue;
+            }
+            last_rx_time = std::chrono::steady_clock::now();
+            if (mtype == sandbox_stream::MSG_KEEPALIVE) {
                 continue;
             }
             if (mtype == sandbox_stream::MSG_SESSION_ERROR) {

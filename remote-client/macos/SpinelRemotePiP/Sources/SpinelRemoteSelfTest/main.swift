@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Foundation
 import SpinelRemoteCore
@@ -88,6 +89,20 @@ enum SpinelRemoteSelfTest {
         check(SandboxMsgType.sessionError.rawValue == 14, "sessionError id")
         check(SandboxMsgType.displayList.rawValue == 15, "displayList id")
         check(SandboxMsgType.selectDisplay.rawValue == 16, "selectDisplay id")
+        check(SandboxMsgType.keepalive.rawValue == 17, "keepalive id")
+
+        // 5b. Exact modifier key press/release detection (including simultaneous Left+Right modifiers)
+        let leftShiftOnly = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.shift.rawValue | 0x0000_0002)
+        let bothShifts = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.shift.rawValue | 0x0000_0002 | 0x0000_0004)
+        check(MacToLinuxKeymap.isModifierPressed(macKeyCode: 56, flags: leftShiftOnly) == true, "left shift pressed")
+        check(MacToLinuxKeymap.isModifierPressed(macKeyCode: 60, flags: leftShiftOnly) == false, "right shift released while left shift held")
+        check(MacToLinuxKeymap.isModifierPressed(macKeyCode: 60, flags: bothShifts) == true, "right shift pressed while left shift held")
+        check(MacToLinuxKeymap.isModifierPressed(macKeyCode: 56, flags: []) == false, "left shift released")
+        check(MacToLinuxKeymap.isModifierPressed(macKeyCode: 57, flags: [.capsLock]) == true, "capslock on")
+        check(MacToLinuxKeymap.isModifierPressed(macKeyCode: 57, flags: []) == false, "capslock off")
+        check(MacToLinuxKeymap.isModifierPressed(macKeyCode: 55, flags: [.command, .shift]) == true, "cmd pressed with shift")
+        check(MacToLinuxKeymap.isModifierPressed(macKeyCode: 55, flags: [.shift]) == false, "cmd released while shift held")
+        check(MacToLinuxKeymap.isModifierPressed(macKeyCode: 0, flags: [.shift]) == nil, "non-modifier returns nil")
 
         let modePayload = SandboxModePayload.encode(takeover: true, maxWidth: 2560)
         check(modePayload == Data([1, 0x0A, 0x00]), "mode payload 2560")

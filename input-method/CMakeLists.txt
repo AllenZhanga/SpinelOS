@@ -68,7 +68,7 @@ set(IME_PROTOCOLS "${input-method-unstable-v2_HEADER}" "${input-method-unstable-
 
 add_library(spinel-ime-core STATIC src/ime/preferences.cpp src/ime/dictionary.cpp
     src/ime/dictionary_binary.cpp src/ime/storage.cpp src/ime/user_dictionary.cpp src/ime/decoder.cpp src/ime/session.cpp
-    src/ime/english_lexicon.cpp src/ime/mixed_candidates.cpp)
+    src/ime/english_lexicon.cpp src/ime/mixed_candidates.cpp src/ime/magic_commands.cpp)
 file(MAKE_DIRECTORY "${SPINEL_IME_OUTPUT_DIRECTORY}/data")
 configure_file(data/english/words.tsv "${SPINEL_IME_OUTPUT_DIRECTORY}/data/english.tsv" COPYONLY)
 if(SPINEL_IME_INSTALL)

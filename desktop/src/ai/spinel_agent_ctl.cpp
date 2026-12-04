@@ -2,8 +2,10 @@
 #include "ai/agent_perms.hpp"
 #include "ai/agent_tracker.hpp"
 #include "ai/json_util.hpp"
+#include "ai/llm_http.hpp"
 #include "ai/task_inbox.hpp"
 #include "common.hpp"
+#include "desktop_widgets_model.hpp"
 
 #include <sys/wait.h>
 #include <unistd.h>
@@ -46,7 +48,9 @@ void print_usage() {
         "  spinel-agent-ctl mcp-snippet [antigravity|codex|claude|gemini|deepseek|json]\n"
         "  spinel-agent-ctl mcp-install <antigravity|codex|claude|gemini|deepseek>\n"
         "  spinel-agent-ctl wrap --agent <name> [--repo <dir>] [--task <task_id>] [--title <text>] [--sandbox] -- <cmd...>\n"
-        "  spinel-agent-ctl doctor [--json]\n";
+        "  spinel-agent-ctl doctor [--json]\n"
+        "  spinel-agent-ctl ime-magic --mode <en|zh|cmd|ai> --query <text>\n"
+        "  spinel-agent-ctl widget-forge [--id <wid>] <prompt>\n";
 }
 
 bool try_bus_or_print(const std::string &req_json, std::string &resp_out, int timeout_ms = 5000) {
@@ -92,6 +96,17 @@ void report_session_hybrid(const spinel::ai::AgentSessionInfo &info, std::string
 
 void print_mcp_snippet(const std::string &target) {
     std::cout << spinel::ai::build_mcp_client_snippet(target);
+}
+
+bool run_ctl_llm_prompt(const std::string &sys_prompt,
+                        const std::string &user_prompt,
+                        int max_tokens,
+                        int timeout_ms,
+                        std::string &out_content,
+                        std::string &out_err) {
+    spinel::ai::LlmClientConfig cfg = spinel::ai::load_llm_client_config();
+    cfg.timeout_ms = timeout_ms;
+    return spinel::ai::call_openai_chat_simple(cfg, sys_prompt, user_prompt, max_tokens, out_content, out_err);
 }
 
 }  // namespace
@@ -537,6 +552,99 @@ int main(int argc, char **argv) {
             std::cout << "结论: " << rows.size() << " 项检查 (fails=" << fails << ", warns=" << warns << ")\n";
         }
         return fails > 0 ? 1 : 0;
+    }
+
+    if (sub == "ime-magic") {
+        std::string mode = "en", query;
+        for (int i = 2; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--mode" && i + 1 < argc) mode = argv[++i];
+            else if (a == "--query" && i + 1 < argc) query = argv[++i];
+            else if (query.empty() && !a.empty() && a[0] != '-') query = a;
+        }
+        if (trim_copy(query).empty()) {
+            std::cout << "ERR:请输入查询内容\n";
+            return 1;
+        }
+        std::string sys_prompt;
+        if (mode == "en") {
+            sys_prompt = "Translate the user text into natural idiomatic English. Output ONLY 1 to 3 variations, one per line. No numbering, no quotes, no markdown.";
+        } else if (mode == "zh") {
+            sys_prompt = "Translate the user text into natural concise Chinese. Output ONLY 1 to 3 variations, one per line. No numbering, no quotes, no markdown.";
+        } else if (mode == "cmd") {
+            sys_prompt = "Output ONLY 1 to 3 concise Linux (Arch Linux / systemd / bash) commands matching the user's intent, one command per line. No explanation, no markdown, no numbering.";
+        } else {
+            sys_prompt = "Complete, polish, or answer concisely for inline text insertion. Output 1 to 3 clean candidate lines, one per line, no numbering, no markdown.";
+        }
+        std::string raw_out, err;
+        if (!run_ctl_llm_prompt(sys_prompt, query, 256, 8000, raw_out, err)) {
+            std::cout << "ERR:" << err << "\n";
+            return 1;
+        }
+        int emitted = 0;
+        std::istringstream iss(raw_out);
+        std::string line;
+        while (std::getline(iss, line) && emitted < 4) {
+            std::string c = trim_copy(line);
+            if (c.empty() || c.rfind("```", 0) == 0) continue;
+            if (c.size() > 3 && std::isdigit(static_cast<unsigned char>(c[0])) &&
+                (c[1] == '.' || c[1] == ')') && c[2] == ' ') {
+                c = trim_copy(c.substr(3));
+            }
+            if (!c.empty()) {
+                std::cout << c << "\n";
+                ++emitted;
+            }
+        }
+        return emitted > 0 ? 0 : 1;
+    }
+
+    if (sub == "widget-forge") {
+        std::string wid, prompt;
+        for (int i = 2; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--id" && i + 1 < argc) wid = argv[++i];
+            else {
+                if (!prompt.empty()) prompt.push_back(' ');
+                prompt += a;
+            }
+        }
+        auto spec = spinel::widgets::forge_widget_from_natural_language(prompt);
+        if (!wid.empty()) spec.id = wid;
+        std::string raw_out, err;
+        const std::string sys =
+            "Compile the user request into ONE SpinelOS desktop widget JSON object and output raw JSON ONLY: "
+            "{\"kind\":\"system_hud|clock_countdown|agent_radar|sticky_note|command_watch|drop_tool\","
+            "\"title\":\"short title\",\"subtitle\":\"short hint\",\"content\":\"note body if sticky_note\","
+            "\"command\":\"safe read-only command if command_watch (nvidia-smi/df/free/ss/docker ps/ip/sensors)\","
+            "\"duration_sec\":1500}";
+        if (!trim_copy(prompt).empty() && run_ctl_llm_prompt(sys, prompt, 256, 10000, raw_out, err)) {
+            size_t b = raw_out.find('{');
+            size_t e = raw_out.rfind('}');
+            if (b != std::string::npos && e != std::string::npos && e > b) {
+                spinel::widgets::DesktopWidgetSpec ai_spec = spec;
+                std::string obj = raw_out.substr(b, e - b + 1);
+                spinel::ai::json_parse_object_str(obj, [&](const std::string &k, const std::string &v, const std::string &) {
+                    if (k == "kind" && spinel::widgets::is_allowed_widget_kind(v)) ai_spec.kind = v;
+                    else if (k == "title" && !v.empty()) ai_spec.title = v;
+                    else if (k == "subtitle") ai_spec.subtitle = v;
+                    else if (k == "content") ai_spec.content = v;
+                    else if (k == "command") ai_spec.command = v;
+                    else if (k == "duration_sec") {
+                        int d = static_cast<int>(spinel::ai::json_scalar_i64(v, 1500));
+                        if (d >= 10 && d <= 86400) ai_spec.duration_sec = d;
+                    }
+                });
+                std::vector<std::string> check_argv;
+                if (ai_spec.kind != "command_watch" ||
+                    spinel::widgets::is_safe_widget_watch_command(ai_spec.command, check_argv)) {
+                    spec = std::move(ai_spec);
+                }
+            }
+        }
+        bool saved = spinel::widgets::upsert_desktop_widget(spec);
+        std::cout << (saved ? "{\"ok\":true,\"id\":\"" + json_escape(spec.id) + "\"}\n" : "{\"ok\":false}\n");
+        return saved ? 0 : 1;
     }
 
     if (sub == "wrap") {

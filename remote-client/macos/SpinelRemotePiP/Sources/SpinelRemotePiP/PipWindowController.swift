@@ -15,12 +15,12 @@ private final class PipVideoCanvasView: NSView {
     var mapCommandToCtrl: Bool = true
     var onToggleTakeover: ((Bool) -> Void)?
     var onSendInput: ((SandboxMsgType, Data) -> Void)?
+    var onBeforePaste: (() -> Void)?
 
     private var frameWidth: Int = 0
     private var frameHeight: Int = 0
     private var lastRenderRect: NSRect = .zero
     private var trackingArea: NSTrackingArea?
-    private var currentFlags: NSEvent.ModifierFlags = []
 
     override var acceptsFirstResponder: Bool { true }
     override var mouseDownCanMoveWindow: Bool { !takeover }
@@ -220,6 +220,32 @@ private final class PipVideoCanvasView: NSView {
         onSendInput?(.keyEvent, p)
     }
 
+    private func isPasteShortcut(_ event: NSEvent) -> Bool {
+        // kVK_ANSI_V == 9
+        guard event.keyCode == 9 else { return false }
+        let flags = event.modifierFlags
+        return (mapCommandToCtrl && flags.contains(.command)) || flags.contains(.control)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard takeover, event.type == .keyDown, window?.isKeyWindow == true else {
+            return super.performKeyEquivalent(with: event)
+        }
+        guard event.modifierFlags.contains(.command),
+              let evdev = MacToLinuxKeymap.evdevCode(for: event.keyCode, mapCommandToCtrl: mapCommandToCtrl) else {
+            return super.performKeyEquivalent(with: event)
+        }
+        if isPasteShortcut(event) {
+            onBeforePaste?()
+        }
+        let mods = MacToLinuxKeymap.xkbModifiers(from: event.modifierFlags, mapCommandToCtrl: mapCommandToCtrl)
+        // AppKit suppresses keyUp for non-modifier keys while Command is held; send press+release pair
+        // so the remote Wayland virtual keyboard never gets stuck auto-repeating.
+        sendKey(evdev: evdev, pressed: true, mods: mods)
+        sendKey(evdev: evdev, pressed: false, mods: mods)
+        return true
+    }
+
     override func keyDown(with event: NSEvent) {
         guard takeover else { return }
         if event.keyCode == 53 && event.modifierFlags.contains([.control, .shift]) { // Ctrl+Shift+Esc exits takeover cleanly
@@ -228,6 +254,9 @@ private final class PipVideoCanvasView: NSView {
         }
         guard let evdev = MacToLinuxKeymap.evdevCode(for: event.keyCode, mapCommandToCtrl: mapCommandToCtrl) else {
             return
+        }
+        if isPasteShortcut(event) {
+            onBeforePaste?()
         }
         let mods = MacToLinuxKeymap.xkbModifiers(from: event.modifierFlags, mapCommandToCtrl: mapCommandToCtrl)
         sendKey(evdev: evdev, pressed: true, mods: mods)
@@ -243,17 +272,13 @@ private final class PipVideoCanvasView: NSView {
     }
 
     override func flagsChanged(with event: NSEvent) {
-        guard takeover else {
-            currentFlags = event.modifierFlags
-            return
-        }
+        guard takeover else { return }
         let newFlags = event.modifierFlags
         let mods = MacToLinuxKeymap.xkbModifiers(from: newFlags, mapCommandToCtrl: mapCommandToCtrl)
-        if let evdev = MacToLinuxKeymap.evdevCode(for: event.keyCode, mapCommandToCtrl: mapCommandToCtrl) {
-            let pressed = newFlags.rawValue > currentFlags.rawValue
+        if let evdev = MacToLinuxKeymap.evdevCode(for: event.keyCode, mapCommandToCtrl: mapCommandToCtrl),
+           let pressed = MacToLinuxKeymap.isModifierPressed(macKeyCode: event.keyCode, flags: newFlags) {
             sendKey(evdev: evdev, pressed: pressed, mods: mods)
         }
-        currentFlags = newFlags
     }
 }
 
@@ -279,7 +304,9 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
     private let hostMode: Bool
     private let onClosed: () -> Void
     private let rxQueue = DispatchQueue(label: "spinel.mac.pip.rx")
+    private let txQueue = DispatchQueue(label: "spinel.mac.pip.tx", qos: .userInitiated)
     private let stopToken = StopToken()
+    private var didShutdownTunnel = false
 
     private let videoView = PipVideoCanvasView(frame: .zero)
     private let modeButton = NSButton(title: "接管键鼠", target: nil, action: nil)
@@ -306,8 +333,9 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
 
     private var retryTimer: Timer?
     private var clipTimer: Timer?
-    private var lastPasteboardChangeCount: Int = NSPasteboard.general.changeCount
+    private var lastPasteboardChangeCount: Int = -1
     private var lastSyncedClip: String = ""
+    private var lastClipPushAt: Date = .distantPast
 
     init(peerName: String, hostMode: Bool, tunnel: E2eeTunnel, mapCommandToCtrl: Bool, onClosed: @escaping () -> Void) {
         self.tunnel = tunnel
@@ -352,9 +380,9 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
         super.init(window: win)
         win.delegate = self
 
-        // Send session target config and initial mode strictly in order before starting frame loop.
-        _ = tunnel.sendMsg(type: .sessionConfig, payload: Data([hostMode ? 1 : 0]))
-        _ = tunnel.sendMsg(type: .setMode, payload: SandboxModePayload.encode(takeover: hostMode, maxWidth: 0))
+        // Enqueue initial session target config, mode, and keyframe request strictly in FIFO order off the main thread.
+        sendControl(.sessionConfig, Data([hostMode ? 1 : 0]))
+        sendControl(.setMode, SandboxModePayload.encode(takeover: hostMode, maxWidth: 0))
 
         setupUI(peerName: peerName, mapCommandToCtrl: mapCommandToCtrl)
         if hostMode {
@@ -364,6 +392,7 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
             NSApplication.shared.activate(ignoringOtherApps: true)
             win.makeKeyAndOrderFront(nil)
             win.makeFirstResponder(videoView)
+            syncMacClipboardIfNeeded(force: false)
         }
 
         startRxLoop()
@@ -476,6 +505,9 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
         videoView.onSendInput = { [weak self] type, data in
             self?.sendControl(type, data)
         }
+        videoView.onBeforePaste = { [weak self] in
+            self?.prepareClipboardBeforePaste()
+        }
 
         glass.addSubview(header)
         glass.addSubview(videoView)
@@ -495,21 +527,52 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
 
     private func sendControl(_ type: SandboxMsgType, _ data: Data) {
         let tun = tunnel
-        DispatchQueue.global(qos: .userInitiated).async {
+        txQueue.async {
             _ = tun.sendMsg(type: type, payload: data)
         }
     }
 
-    private func pollMacClipboardForAutoSync() {
-        guard takeover, !stopToken.isStopped, tunnel.isOpen else { return }
+    @discardableResult
+    private func syncMacClipboardIfNeeded(force: Bool, graceDelayMs: UInt32 = 0) -> Bool {
+        guard !stopToken.isStopped, tunnel.isOpen else { return false }
         let pb = NSPasteboard.general
         let cc = pb.changeCount
-        guard cc != lastPasteboardChangeCount else { return }
+        if !force && cc == lastPasteboardChangeCount { return false }
         lastPasteboardChangeCount = cc
-        guard let str = pb.string(forType: .string), !str.isEmpty, str.utf8.count <= 256 * 1024 else { return }
-        guard str != lastSyncedClip else { return }
+        guard let str = pb.string(forType: .string), !str.isEmpty, str.utf8.count <= 256 * 1024 else { return false }
+        if !force && str == lastSyncedClip { return false }
         lastSyncedClip = str
-        sendControl(.clipText, Data(str.utf8))
+        lastClipPushAt = Date()
+        let payload = Data(str.utf8)
+        let tun = tunnel
+        txQueue.async {
+            _ = tun.sendMsg(type: .clipText, payload: payload)
+            if graceDelayMs > 0 {
+                usleep(graceDelayMs * 1000)
+            }
+        }
+        return true
+    }
+
+    private func prepareClipboardBeforePaste() {
+        let pushed = syncMacClipboardIfNeeded(force: false, graceDelayMs: 45)
+        if !pushed && Date().timeIntervalSince(lastClipPushAt) < 0.06 {
+            // Clipboard was just pushed (e.g. on windowDidBecomeKey); give remote wl-copy a brief moment before Ctrl+V.
+            txQueue.async {
+                usleep(40_000)
+            }
+        }
+    }
+
+    private func pollMacClipboardForAutoSync() {
+        guard takeover else { return }
+        syncMacClipboardIfNeeded(force: false)
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        if takeover {
+            syncMacClipboardIfNeeded(force: false)
+        }
     }
 
     private func setFullScreen(_ enabled: Bool) {
@@ -524,6 +587,7 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
             NSApplication.shared.activate(ignoringOtherApps: true)
             win.makeKeyAndOrderFront(nil)
             win.makeFirstResponder(videoView)
+            syncMacClipboardIfNeeded(force: false)
         } else {
             win.level = hostMode ? .normal : .floating
             if let prev = preFullScreenFrame {
@@ -566,6 +630,7 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
             NSApplication.shared.activate(ignoringOtherApps: true)
             win.makeKeyAndOrderFront(nil)
             win.makeFirstResponder(videoView)
+            syncMacClipboardIfNeeded(force: false)
         } else {
             win.level = .floating
             var frame = win.frame
@@ -652,10 +717,8 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func onSyncClipboardClicked() {
-        if let str = NSPasteboard.general.string(forType: .string), !str.isEmpty {
-            lastSyncedClip = str
-            lastPasteboardChangeCount = NSPasteboard.general.changeCount
-            sendControl(.clipText, Data(str.utf8))
+        if let str = NSPasteboard.general.string(forType: .string), !str.isEmpty, str.utf8.count <= 256 * 1024 {
+            syncMacClipboardIfNeeded(force: true)
             flashStatus(hostMode ? "已同步剪贴板到远程主机" : "已同步剪贴板到远程沙箱")
         }
     }
@@ -689,47 +752,70 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
         disconnectAndClose()
     }
 
-    func disconnectAndClose() {
+    private func shutdownTunnelOnce() {
         retryTimer?.invalidate()
         retryTimer = nil
         clipTimer?.invalidate()
         clipTimer = nil
         stopToken.stop()
+        guard !didShutdownTunnel else { return }
+        didShutdownTunnel = true
         let tun = tunnel
-        DispatchQueue.global(qos: .userInitiated).async {
+        txQueue.async {
             _ = tun.sendMsg(type: .bye, payload: Data())
             tun.close()
         }
+    }
+
+    func disconnectAndClose() {
+        shutdownTunnelOnce()
         window?.close()
     }
 
     func windowWillClose(_ notification: Notification) {
-        retryTimer?.invalidate()
-        retryTimer = nil
-        clipTimer?.invalidate()
-        clipTimer = nil
-        stopToken.stop()
-        let tun = tunnel
-        DispatchQueue.global(qos: .userInitiated).async {
-            _ = tun.sendMsg(type: .bye, payload: Data())
-            tun.close()
-        }
+        shutdownTunnelOnce()
         onClosed()
     }
 
     private func startRxLoop() {
         let tun = tunnel
         let stop = stopToken
+        let tx = txQueue
         rxQueue.async { [weak self] in
             let dec = TileDecoder()
             var lastKF = Date.distantPast
+            var lastRx = Date()
+            var lastKeepaliveTx = Date()
             while !stop.isStopped, tun.isOpen {
                 guard let msg = tun.recvMsg(timeoutMs: 250) else {
-                    if dec.width == 0 && Date().timeIntervalSince(lastKF) > 1.2 {
-                        lastKF = Date()
-                        _ = tun.sendMsg(type: .keyframeReq, payload: Data())
+                    let now = Date()
+                    if tun.isUDP {
+                        if now.timeIntervalSince(lastRx) > 12.0 {
+                            tun.close()
+                            break
+                        }
+                        if now.timeIntervalSince(lastKeepaliveTx) >= 3.0 {
+                            lastKeepaliveTx = now
+                            tx.async {
+                                _ = tun.sendMsg(type: .keepalive, payload: Data())
+                            }
+                        }
+                    }
+                    if dec.width == 0 && now.timeIntervalSince(lastKF) > 1.2 {
+                        lastKF = now
+                        tx.async {
+                            _ = tun.sendMsg(type: .keyframeReq, payload: Data())
+                        }
                     }
                     continue
+                }
+                lastRx = Date()
+                if msg.type == SandboxMsgType.keepalive.rawValue {
+                    continue
+                }
+                if msg.type == SandboxMsgType.bye.rawValue {
+                    tun.close()
+                    break
                 }
                 if msg.type == SandboxMsgType.sessionError.rawValue {
                     let errStr = String(data: msg.payload, encoding: .utf8) ?? "远程主机拒绝连接"
@@ -784,7 +870,9 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
                         }
                     } else if Date().timeIntervalSince(lastKF) > 0.8 {
                         lastKF = Date()
-                        _ = tun.sendMsg(type: .keyframeReq, payload: Data())
+                        tx.async {
+                            _ = tun.sendMsg(type: .keyframeReq, payload: Data())
+                        }
                     }
                 }
             }

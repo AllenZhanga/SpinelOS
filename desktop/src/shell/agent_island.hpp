@@ -12,6 +12,15 @@ struct NativeShellState;
 
 namespace shell_internal {
 
+/// Pure mood classifier for the Cyber-Copilot companion inside Dynamic Island.
+/// Returns one of: "alert" | "celebrate" | "working" | "gaming" | "coding" | "idle".
+std::string determine_island_companion_mood(const std::string &state_cls,
+                                            const std::string &active_app_id,
+                                            const std::string &active_title,
+                                            bool gamemode_active,
+                                            bool has_error,
+                                            bool celebrating);
+
 /// Compute compact Dynamic Island pill text and visual state class ("idle"|"running"|"alert"|"toast").
 std::string format_island_pill_summary(const std::vector<spinel::ai::AgentSessionInfo> &sessions,
                                        const std::vector<spinel::ai::ApprovalRequestInfo> &approvals,

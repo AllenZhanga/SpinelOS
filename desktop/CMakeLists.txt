@@ -35,7 +35,7 @@ if(SPINEL_BUILD_SHELL OR SPINEL_BUILD_WEBUI OR SPINEL_BUILD_SANDBOX OR BUILD_TES
     find_package(OpenSSL REQUIRED)
     pkg_check_modules(ZLIB REQUIRED IMPORTED_TARGET zlib)
 endif()
-if(SPINEL_BUILD_WEBUI OR BUILD_TESTING)
+if(SPINEL_BUILD_WEBUI OR SPINEL_BUILD_AGENT_TOOLS OR BUILD_TESTING)
     find_package(CURL REQUIRED)
 endif()
 if(SPINEL_BUILD_SHELL OR SPINEL_BUILD_SANDBOX)
@@ -63,6 +63,27 @@ target_link_libraries(spinel-files-core PUBLIC PkgConfig::GIO_UNIX spinel-common
 foreach(target spinel-common spinel-process-task spinel-store-task spinel-windows-runtime spinel-files-core)
     target_compile_options(${target} PRIVATE -Wall -Wextra)
 endforeach()
+
+add_library(spinel-ai-core STATIC EXCLUDE_FROM_ALL
+    src/ai/json_util.cpp
+    src/ai/agent_perms.cpp
+    src/ai/agent_tracker.cpp
+    src/ai/task_inbox.cpp
+    src/ai/surface_spec.cpp
+    src/ai/agent_bus_client.cpp
+    src/desktop_widgets_model.cpp
+)
+target_include_directories(spinel-ai-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(spinel-ai-core PUBLIC spinel-common)
+target_compile_options(spinel-ai-core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -O2>)
+
+if(SPINEL_BUILD_WEBUI OR SPINEL_BUILD_AGENT_TOOLS OR BUILD_TESTING)
+add_library(spinel-ai-http STATIC EXCLUDE_FROM_ALL
+    src/ai/llm_http.cpp
+)
+target_link_libraries(spinel-ai-http PUBLIC spinel-ai-core CURL::libcurl)
+target_compile_options(spinel-ai-http PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -O2>)
+endif()
 
 if(SPINEL_BUILD_SHELL OR SPINEL_BUILD_SANDBOX)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
@@ -199,6 +220,7 @@ add_executable(spinel-shell
     src/shell/sni_tray.cpp
     src/shell/xembed_tray.cpp
     src/shell/desktop_monitors.cpp
+    src/shell/desktop_widgets.cpp
     src/shell/dock.cpp
     src/shell/launcher.cpp
     src/shell/shell_css.cpp
@@ -206,13 +228,7 @@ add_executable(spinel-shell
     src/shell/sandbox_pip.cpp
     src/spinel_dialog.cpp
     src/window_tracker.cpp
-    src/ai/json_util.cpp
-    src/ai/agent_perms.cpp
-    src/ai/agent_tracker.cpp
-    src/ai/task_inbox.cpp
-    src/ai/surface_spec.cpp
     src/ai/os_atomics.cpp
-    src/ai/agent_bus_client.cpp
     src/ai/agent_bus.cpp
     "${TOPLEVEL_HDR}"
     "${TOPLEVEL_SRC}"
@@ -239,6 +255,7 @@ target_include_directories(spinel-shell PRIVATE
 
 target_link_libraries(spinel-shell PRIVATE
     spinel-ime-control-client
+    spinel-ai-core
     PkgConfig::GTK4
     PkgConfig::GIO_UNIX
     PkgConfig::LAYER_SHELL
@@ -257,7 +274,6 @@ target_compile_options(spinel-shell PRIVATE
 add_executable(spinel-greeter
     src/spinel_greeter.cpp
     src/greeter_ipc.cpp
-    src/ai/json_util.cpp
 )
 
 target_include_directories(spinel-greeter PRIVATE
@@ -266,6 +282,7 @@ target_include_directories(spinel-greeter PRIVATE
 
 target_link_libraries(spinel-greeter PRIVATE
     spinel-common
+    spinel-ai-core
     spinel-process-task
     PkgConfig::GTK4
     PkgConfig::GIO_UNIX
@@ -294,14 +311,8 @@ add_executable(spinel-webui
     src/app_store.cpp
     src/theme_manager.cpp
     src/spinel_dialog.cpp
-    src/ai/json_util.cpp
-    src/ai/agent_perms.cpp
-    src/ai/agent_tracker.cpp
-    src/ai/task_inbox.cpp
-    src/ai/surface_spec.cpp
     src/ai/intent_engine.cpp
     src/ai/os_atomics.cpp
-    src/ai/agent_bus_client.cpp
 )
 
 target_compile_definitions(spinel-webui PRIVATE
@@ -314,6 +325,7 @@ target_include_directories(spinel-webui PRIVATE
 
 target_link_libraries(spinel-webui PRIVATE
     spinel-ime-control-client
+    spinel-ai-http
     PkgConfig::GTK4
     PkgConfig::GIO_UNIX
     PkgConfig::WEBKIT6
@@ -415,7 +427,6 @@ add_executable(spinel-sandbox
     src/sandbox_manager.cpp
     src/relay_client.cpp
     src/sandbox_stream_codec.cpp
-    src/ai/agent_bus_client.cpp
     "${SCREENCOPY_HDR}"
     "${SCREENCOPY_SRC}"
     "${VPOINTER_HDR}"
@@ -432,6 +443,7 @@ target_include_directories(spinel-sandbox PRIVATE
 )
 
 target_link_libraries(spinel-sandbox PRIVATE
+    spinel-ai-core
     PkgConfig::WAYLAND_CLIENT
     PkgConfig::XKBCOMMON
     OpenSSL::SSL
@@ -448,17 +460,13 @@ endif()
 if(SPINEL_BUILD_AGENT_TOOLS)
 add_executable(spinel-agent-ctl
     src/ai/spinel_agent_ctl.cpp
-    src/ai/json_util.cpp
-    src/ai/agent_perms.cpp
-    src/ai/agent_tracker.cpp
-    src/ai/task_inbox.cpp
-    src/ai/surface_spec.cpp
-    src/ai/agent_bus_client.cpp
 )
 
 target_include_directories(spinel-agent-ctl PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
+
+target_link_libraries(spinel-agent-ctl PRIVATE spinel-ai-http)
 
 target_compile_options(spinel-agent-ctl PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -O2>
@@ -467,17 +475,13 @@ target_compile_options(spinel-agent-ctl PRIVATE
 add_executable(spinel-os-mcp
     src/ai/spinel_os_mcp.cpp
     src/ai/mcp_server.cpp
-    src/ai/json_util.cpp
-    src/ai/agent_perms.cpp
-    src/ai/agent_tracker.cpp
-    src/ai/task_inbox.cpp
-    src/ai/surface_spec.cpp
-    src/ai/agent_bus_client.cpp
 )
 
 target_include_directories(spinel-os-mcp PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
+
+target_link_libraries(spinel-os-mcp PRIVATE spinel-ai-core)
 
 target_compile_options(spinel-os-mcp PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -O2>

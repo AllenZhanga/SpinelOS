@@ -22,6 +22,7 @@ extern "C" {
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -345,7 +346,27 @@ void init_host_keymap(HostWayland &hw) {
     xkb_context_unref(ctx);
 }
 
-bool is_valid_wayland_socket_file(const std::string &rt_dir, const std::string &sock_name) {
+struct WaylandSocketProbe {
+    bool has_screencopy = false;
+    int output_count = 0;
+};
+
+void on_probe_global(void *d, struct wl_registry *, uint32_t, const char *iface, uint32_t) {
+    auto *p = static_cast<WaylandSocketProbe *>(d);
+    if (!p || !iface) return;
+    if (std::strcmp(iface, zwlr_screencopy_manager_v1_interface.name) == 0) {
+        p->has_screencopy = true;
+    } else if (std::strcmp(iface, wl_output_interface.name) == 0) {
+        ++p->output_count;
+    }
+}
+void on_probe_remove(void *, struct wl_registry *, uint32_t) {}
+const struct wl_registry_listener kProbeRegListener = {on_probe_global, on_probe_remove};
+
+bool probe_host_wayland_socket(const std::string &rt_dir,
+                               const std::string &sock_name,
+                               WaylandSocketProbe &out_caps) {
+    out_caps = WaylandSocketProbe{};
     if (rt_dir.empty() || sock_name.empty()) return false;
     std::error_code ec;
     fs::path cand = fs::weakly_canonical(fs::path(rt_dir) / sock_name, ec);
@@ -354,13 +375,23 @@ bool is_valid_wayland_socket_file(const std::string &rt_dir, const std::string &
     struct stat st{};
     std::string full = rt_dir + "/" + sock_name;
     if (::stat(full.c_str(), &st) != 0 || !S_ISSOCK(st.st_mode)) return false;
-    wl_display *probe = wl_display_connect(full.c_str());
-    if (!probe) return false;
-    wl_display_disconnect(probe);
-    return true;
+    wl_display *dpy = wl_display_connect(full.c_str());
+    if (!dpy) return false;
+    wl_registry *reg = wl_display_get_registry(dpy);
+    bool ok = false;
+    if (reg) {
+        wl_registry_add_listener(reg, &kProbeRegListener, &out_caps);
+        ok = (wl_display_roundtrip(dpy) >= 0);
+        wl_registry_destroy(reg);
+    }
+    wl_display_disconnect(dpy);
+    return ok;
 }
 
-bool resolve_host_wayland_socket(std::string &out_rt_dir, std::string &out_sock_name) {
+bool resolve_host_wayland_socket(std::string &out_rt_dir,
+                                 std::string &out_sock_name,
+                                 std::string &out_diag) {
+    out_diag.clear();
     ensure_display_env();
     const std::string default_rt = "/run/user/" + std::to_string(static_cast<unsigned long>(::getuid()));
     const char *rt = std::getenv("XDG_RUNTIME_DIR");
@@ -369,23 +400,52 @@ bool resolve_host_wayland_socket(std::string &out_rt_dir, std::string &out_sock_
     if (fs::weakly_canonical(out_rt_dir, ec) == fs::weakly_canonical(sandbox_runtime_dir(), ec)) {
         out_rt_dir = default_rt;
     }
+
+    std::vector<std::string> candidates;
     if (const char *wd = std::getenv("WAYLAND_DISPLAY"); wd && *wd) {
-        if (is_valid_wayland_socket_file(out_rt_dir, wd)) {
-            out_sock_name = wd;
-            return true;
-        }
+        candidates.emplace_back(wd);
     }
-    std::vector<std::string> cands;
+    std::vector<std::string> scanned;
     for (const auto &entry : fs::directory_iterator(out_rt_dir, ec)) {
         std::string nm = entry.path().filename().string();
         if (nm.rfind("wayland-", 0) != 0) continue;
         if (nm.size() > 5 && nm.rfind(".lock") == nm.size() - 5) continue;
-        if (is_valid_wayland_socket_file(out_rt_dir, nm)) cands.push_back(nm);
+        scanned.push_back(nm);
     }
-    std::sort(cands.begin(), cands.end());
-    if (cands.empty()) return false;
-    out_sock_name = cands.front();
-    return true;
+    std::sort(scanned.begin(), scanned.end());
+    for (const auto &nm : scanned) {
+        if (std::find(candidates.begin(), candidates.end(), nm) == candidates.end()) {
+            candidates.push_back(nm);
+        }
+    }
+
+    std::string no_output_sock;
+    std::string no_sc_sock;
+    for (const auto &nm : candidates) {
+        WaylandSocketProbe caps{};
+        if (!probe_host_wayland_socket(out_rt_dir, nm, caps)) continue;
+        append_app_log("[RelayHostd] probed host socket " + out_rt_dir + "/" + nm +
+                       " screencopy=" + std::string(caps.has_screencopy ? "yes" : "no") +
+                       " outputs=" + std::to_string(caps.output_count));
+        if (caps.has_screencopy && caps.output_count > 0) {
+            out_sock_name = nm;
+            return true;
+        }
+        if (caps.has_screencopy && no_output_sock.empty()) {
+            no_output_sock = nm;
+        } else if (!caps.has_screencopy && no_sc_sock.empty()) {
+            no_sc_sock = nm;
+        }
+    }
+
+    if (!no_output_sock.empty()) {
+        out_diag = "宿主机 Wayland 桌面 (" + no_output_sock + ") 当前无活跃显示器输出（未接显示器、合盖或屏幕已关闭）";
+    } else if (!no_sc_sock.empty()) {
+        out_diag = "宿主机 Wayland 桌面 (" + no_sc_sock + ") 缺少 wlroots 抓屏协议支持";
+    } else {
+        out_diag = "宿主机 Wayland 显示服务不可用";
+    }
+    return false;
 }
 
 bool is_safe_host_launch_bin(const std::string &bin) {
@@ -409,6 +469,8 @@ bool read_wayland_clipboard_text(const std::string &wl_rt, const std::string &wl
         return false;
     }
     if (p == 0) {
+        ::signal(SIGCHLD, SIG_DFL);
+        ::signal(SIGPIPE, SIG_DFL);
         ::close(pipefd[0]);
         ::dup2(pipefd[1], STDOUT_FILENO);
         ::close(pipefd[1]);
@@ -419,7 +481,7 @@ bool read_wayland_clipboard_text(const std::string &wl_rt, const std::string &wl
         }
         ::setenv("XDG_RUNTIME_DIR", wl_rt.c_str(), 1);
         ::setenv("WAYLAND_DISPLAY", wl_sock.c_str(), 1);
-        ::execlp("wl-paste", "wl-paste", "--no-newline", "--type", "text/plain;charset=utf-8", nullptr);
+        ::execlp("wl-paste", "wl-paste", "--no-newline", "--type", "text", nullptr);
         _exit(127);
     }
     ::close(pipefd[1]);
@@ -445,7 +507,7 @@ bool read_wayland_clipboard_text(const std::string &wl_rt, const std::string &wl
     ::close(pipefd[0]);
     if (!eof) ::kill(p, SIGKILL);
     int status = 0;
-    ::waitpid(p, &status, WNOHANG);
+    ::waitpid(p, &status, 0);
     return eof && !out_text.empty();
 }
 
@@ -494,8 +556,8 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
     std::string wl_sock;
     std::string err;
     if (target_host) {
-        if (!resolve_host_wayland_socket(wl_rt, wl_sock)) {
-            send_session_error_and_close(tun.get(), "宿主机 Wayland 显示服务不可用");
+        if (!resolve_host_wayland_socket(wl_rt, wl_sock, err)) {
+            send_session_error_and_close(tun.get(), err.empty() ? "宿主机 Wayland 显示服务不可用" : err);
             return;
         }
     } else {
@@ -516,10 +578,16 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
     }
     hw.reg = wl_display_get_registry(hw.dpy);
     wl_registry_add_listener(hw.reg, &kHostRegListener, &hw);
-    wl_display_roundtrip(hw.dpy);
-    wl_display_roundtrip(hw.dpy);
-    if (!hw.sc_mgr || !hw.active_output()) {
-        send_session_error_and_close(tun.get(), "目标桌面缺少 wlroots 抓屏协议支持");
+    if (wl_display_roundtrip(hw.dpy) < 0 || wl_display_roundtrip(hw.dpy) < 0) {
+        send_session_error_and_close(tun.get(), "Wayland 协议同步失败: " + sock);
+        return;
+    }
+    if (!hw.sc_mgr) {
+        send_session_error_and_close(tun.get(), "目标桌面 (" + wl_sock + ") 缺少 wlroots 抓屏协议支持");
+        return;
+    }
+    if (!hw.active_output()) {
+        send_session_error_and_close(tun.get(), "目标桌面 (" + wl_sock + ") 当前无活跃显示器输出");
         return;
     }
     hw.rebind_virtual_pointer();
@@ -571,11 +639,23 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
     });
 
     // Input & control receiver thread
+    std::atomic<int64_t> last_rx_ms{now_msec()};
     std::thread rx([&]() {
         uint8_t mtype = 0;
         std::vector<uint8_t> data;
         while (!g_stop_hostd.load() && !sess_done.load() && g_session_epoch.load() == my_epoch && tun->is_open()) {
-            if (!tun->recv_msg(mtype, data, 300)) continue;
+            if (!tun->recv_msg(mtype, data, 300)) {
+                if (tun->is_udp()) {
+                    uint32_t elapsed = now_msec() - static_cast<uint32_t>(last_rx_ms.load());
+                    if (elapsed > 12000u) {
+                        append_app_log("[RelayHostd] UDP peer timed out (no packets for 12s)");
+                        sess_done.store(true);
+                        break;
+                    }
+                }
+                continue;
+            }
+            last_rx_ms.store(now_msec());
             switch (mtype) {
                 case sandbox_stream::MSG_MOUSE_MOVE:
                     if (data.size() >= 4) {
@@ -665,18 +745,40 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
                     break;
                 case sandbox_stream::MSG_CLIP_TEXT:
                     if (!data.empty() && has_executable("wl-copy")) {
-                        std::string text(data.begin(), data.end());
+                        constexpr size_t kMaxClipBytes = 256 * 1024;
+                        size_t clip_len = std::min(data.size(), kMaxClipBytes);
+                        std::string text(data.begin(), data.begin() + static_cast<std::ptrdiff_t>(clip_len));
                         {
                             std::lock_guard<std::mutex> lk(clip_mu);
                             last_clip_text = text;
                         }
                         int pipefd[2]{-1, -1};
                         if (::pipe(pipefd) == 0) {
+                            // Double-fork so wl-copy runs with default SIGCHLD/SIGPIPE (required by
+                            // wl-clipboard's internal fork()+waitpid()) without leaving zombies in hostd.
                             pid_t p = ::fork();
                             if (p == 0) {
                                 ::close(pipefd[1]);
+                                pid_t grand = ::fork();
+                                if (grand != 0) _exit(0);
+                                ::setsid();
+                                ::signal(SIGCHLD, SIG_DFL);
+                                ::signal(SIGPIPE, SIG_DFL);
                                 ::dup2(pipefd[0], STDIN_FILENO);
                                 ::close(pipefd[0]);
+                                int devnull = ::open("/dev/null", O_WRONLY);
+                                if (devnull >= 0) {
+                                    ::dup2(devnull, STDOUT_FILENO);
+                                }
+                                std::string err_log = wl_rt + "/remote-clip.err";
+                                int errfd = ::open(err_log.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0600);
+                                if (errfd >= 0) {
+                                    ::dup2(errfd, STDERR_FILENO);
+                                    if (errfd > STDERR_FILENO) ::close(errfd);
+                                } else if (devnull >= 0) {
+                                    ::dup2(devnull, STDERR_FILENO);
+                                }
+                                if (devnull > STDERR_FILENO) ::close(devnull);
                                 ::setenv("XDG_RUNTIME_DIR", wl_rt.c_str(), 1);
                                 ::setenv("WAYLAND_DISPLAY", wl_sock.c_str(), 1);
                                 ::execlp("wl-copy", "wl-copy", "--type", "text/plain;charset=utf-8", nullptr);
@@ -684,10 +786,29 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
                             }
                             ::close(pipefd[0]);
                             if (p > 0) {
-                                ssize_t wr = ::write(pipefd[1], text.data(), text.size());
-                                (void)wr;
+                                int fl = ::fcntl(pipefd[1], F_GETFL, 0);
+                                if (fl >= 0) ::fcntl(pipefd[1], F_SETFL, fl | O_NONBLOCK);
+                                size_t off = 0;
+                                auto dl = std::chrono::steady_clock::now() + std::chrono::milliseconds(350);
+                                while (off < text.size() && std::chrono::steady_clock::now() < dl) {
+                                    ssize_t wr = ::write(pipefd[1], text.data() + off, text.size() - off);
+                                    if (wr > 0) {
+                                        off += static_cast<size_t>(wr);
+                                        continue;
+                                    }
+                                    if (wr < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+                                        struct pollfd pfd{pipefd[1], POLLOUT, 0};
+                                        if (::poll(&pfd, 1, 50) <= 0) continue;
+                                        if (pfd.revents & (POLLERR | POLLHUP)) break;
+                                        continue;
+                                    }
+                                    break;
+                                }
+                                ::close(pipefd[1]);
+                                ::waitpid(p, nullptr, 0);
+                            } else {
+                                ::close(pipefd[1]);
                             }
-                            ::close(pipefd[1]);
                         }
                     }
                     break;
@@ -712,6 +833,8 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
                             spinel::ai::agent_bus_socket_path(), req_json, resp, 4000);
                     }
                     break;
+                case sandbox_stream::MSG_KEEPALIVE:
+                    break;
                 case sandbox_stream::MSG_BYE:
                     sess_done.store(true);
                     break;
@@ -727,9 +850,16 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
     std::vector<uint8_t> pkt;
     bool logged_first_frame = false;
     auto last_ai_push = std::chrono::steady_clock::now() - std::chrono::seconds(5);
+    auto last_keepalive_tx = std::chrono::steady_clock::now();
     std::string last_ai_state;
     while (!g_stop_hostd.load() && !sess_done.load() && g_session_epoch.load() == my_epoch && tun->is_open()) {
         if (!target_host && !query_sandbox_status().running) break;
+
+        if (tun->is_udp() &&
+            std::chrono::steady_clock::now() - last_keepalive_tx >= std::chrono::seconds(3)) {
+            last_keepalive_tx = std::chrono::steady_clock::now();
+            if (!tun->send_msg(sandbox_stream::MSG_KEEPALIVE, nullptr, 0)) break;
+        }
 
         if (std::chrono::steady_clock::now() - last_ai_push >= std::chrono::milliseconds(1500)) {
             last_ai_push = std::chrono::steady_clock::now();
@@ -820,6 +950,10 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
         std::this_thread::sleep_for(std::chrono::milliseconds(interval_ms));
     }
 
+    if (g_session_epoch.load() != my_epoch && tun->is_open()) {
+        const std::string superseded = "已在另一设备建立新的远程连接";
+        tun->send_msg(sandbox_stream::MSG_SESSION_ERROR, superseded.data(), superseded.size());
+    }
     sess_done.store(true);
     tun->close();
     if (rx.joinable()) rx.join();
@@ -830,7 +964,8 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
 
 int run_sandbox_host_daemon() {
     g_stop_hostd.store(false);
-    signal(SIGCHLD, SIG_IGN);
+    // Keep default SIGCHLD so child tools (wl-copy, wl-paste, sandbox daemons) never inherit SIG_IGN.
+    signal(SIGCHLD, SIG_DFL);
     signal(SIGPIPE, SIG_IGN);
     signal(SIGTERM, +[](int) { g_stop_hostd.store(true); });
     signal(SIGINT, +[](int) { g_stop_hostd.store(true); });

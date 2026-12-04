@@ -39,7 +39,8 @@ void Task::log(const std::string &line) {
     }
     schedule_locked();
 }
-void Task::progress(int percent, const std::string &label) {
+void Task::progress(int percent, const std::string &label, bool structured) {
+    if (structured) structured_progress_.store(true);
     std::lock_guard lock(mutex_); snapshot_.percent = std::clamp(percent, 0, 100); snapshot_.label = label; schedule_locked();
 }
 void Task::result(int code, const std::string &action) { std::lock_guard lock(mutex_); snapshot_.exit_code = code; snapshot_.action = action; }

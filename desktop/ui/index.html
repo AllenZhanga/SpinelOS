@@ -1560,6 +1560,33 @@
 
       <!-- Sub-tab 3: System & Software Authorizations -->
       <div id="perms-pane-system" class="perms-pane hidden">
+        <div id="perms-feedback" class="feedback-banner hidden" role="status"></div>
+
+        <div class="perms-group">
+          <div class="set-head">
+            <div>
+              <h3>开机登录与远程维护</h3>
+              <p class="muted-hint">管理开机自动登录到宿主机桌面（无人值守远程主控推荐开启）以及 SSH 维护入口。</p>
+            </div>
+          </div>
+          <div class="perf-row-list">
+            <div class="perf-row">
+              <div class="perf-row-info">
+                <strong>开机自动登录到桌面（关闭账号密码登录）</strong>
+                <span class="muted-hint" id="perms-autologin-desc">正在检测当前开机登录策略...</span>
+              </div>
+              <button type="button" class="sp-switch" id="sw-perms-autologin" role="switch" aria-checked="false" aria-label="开机自动登录到桌面"><span class="sp-switch-thumb"></span></button>
+            </div>
+            <div class="perf-row">
+              <div class="perf-row-info">
+                <strong>SSH 远程维护服务 (sshd)</strong>
+                <span class="muted-hint" id="perms-sshd-desc">正在检测 OpenSSH 服务状态...</span>
+              </div>
+              <button type="button" class="sp-switch" id="sw-perms-sshd" role="switch" aria-checked="false" aria-label="SSH 远程维护服务"><span class="sp-switch-thumb"></span></button>
+            </div>
+          </div>
+        </div>
+
         <div class="perms-group">
           <div class="set-head">
             <div>
@@ -1583,7 +1610,6 @@
               <button type="button" class="btn small" data-cmd="settings:perms-portal">刷新服务</button>
             </div>
           </div>
-          <div id="perms-feedback" class="feedback-banner hidden" role="status"></div>
         </div>
 
         <div class="perms-group">
@@ -1725,6 +1751,24 @@
         <div class="modal-footer">
           <span class="muted-hint">密码仅用于本次授权，不会保存</span>
           <button type="button" class="btn primary small" id="btn-snap-pass-confirm">确认执行</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="perms-pass-modal" class="store-modal-backdrop hidden">
+      <div class="store-modal-card glass">
+        <div class="sub-panel-head">
+          <strong id="perms-pass-title">修改系统登录与维护策略</strong>
+          <button type="button" class="btn small ghost" id="btn-perms-pass-cancel">取消</button>
+        </div>
+        <p id="perms-pass-desc" class="muted-hint">需要当前用户管理员权限 (sudo) 修改系统服务与登录策略。</p>
+        <div>
+          <label class="muted-hint field-label-block" for="perms-pass-input">管理员密码</label>
+          <input type="password" id="perms-pass-input" class="modal-input" autocomplete="current-password" placeholder="请输入当前用户 sudo 密码..." />
+        </div>
+        <div class="modal-footer">
+          <span class="muted-hint">密码仅用于本次授权，不会保存</span>
+          <button type="button" class="btn primary small" id="btn-perms-pass-confirm">确认应用</button>
         </div>
       </div>
     </div>

@@ -377,8 +377,134 @@
     sendCommand("ai:surface-demo");
   });
 
+  let permsSysState = {
+    loginUser: "",
+    autologinEnabled: false,
+    greetdEnabled: false,
+    sshdInstalled: false,
+    sshdActive: false,
+    sshdEnabled: false,
+    sudoNopass: false
+  };
+  let pendingPermsSysOp = null;
+
+  function closePermsPassModal() {
+    pendingPermsSysOp = null;
+    document.getElementById("perms-pass-modal")?.classList.add("hidden");
+  }
+
+  function executePermsSysOp(op, password = "") {
+    if (!op) return;
+    if (op.action === "login-mode") {
+      sendCommand(buildKvCommand("settings:login-mode-set", { mode: op.mode, password }));
+    } else if (op.action === "ssh") {
+      sendCommand(buildKvCommand("settings:ssh-set", { enable: op.enable ? "true" : "false", password }));
+    }
+  }
+
+  function requestPermsSysOp(op) {
+    if (permsSysState.sudoNopass) {
+      executePermsSysOp(op, "");
+      return;
+    }
+    pendingPermsSysOp = op;
+    const modal = document.getElementById("perms-pass-modal");
+    const title = document.getElementById("perms-pass-title");
+    const desc = document.getElementById("perms-pass-desc");
+    const input = document.getElementById("perms-pass-input");
+    if (title) {
+      if (op.action === "login-mode") {
+        title.textContent = op.mode === "autologin" ? "开启开机自动登录" : "切换为账号密码登录";
+      } else {
+        title.textContent = op.enable ? "启用 SSH 远程维护服务" : "关闭 SSH 远程维护服务";
+      }
+    }
+    if (desc) {
+      if (op.action === "login-mode") {
+        desc.textContent = op.mode === "autologin"
+          ? `将为当前用户 (${permsSysState.loginUser || "当前账号"}) 配置 tty1 开机自动进入桌面并停用 greetd 登录界面（下次重启生效）。`
+          : "将移除自动登录并启用 greetd 图形账号密码登录界面（下次重启或注销后生效）。";
+      } else {
+        desc.textContent = op.enable
+          ? "将立即启动 sshd.service 并设为开机自启，以便远程维护宿主机。"
+          : "将立即停止 sshd.service 并取消开机自启。";
+      }
+    }
+    if (input) input.value = "";
+    modal?.classList.remove("hidden");
+    input?.focus();
+  }
+
+  bindModalDismiss("perms-pass-modal", "btn-perms-pass-cancel", closePermsPassModal);
+  document.getElementById("btn-perms-pass-confirm")?.addEventListener("click", () => {
+    const pass = document.getElementById("perms-pass-input")?.value || "";
+    if (!pass && !permsSysState.sudoNopass) {
+      document.getElementById("perms-pass-input")?.focus();
+      return;
+    }
+    const op = pendingPermsSysOp;
+    closePermsPassModal();
+    executePermsSysOp(op, pass);
+  });
+  document.getElementById("perms-pass-input")?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      document.getElementById("btn-perms-pass-confirm")?.click();
+    }
+  });
+
+  document.getElementById("sw-perms-autologin")?.addEventListener("click", () => {
+    const nextMode = permsSysState.autologinEnabled ? "password" : "autologin";
+    requestPermsSysOp({ action: "login-mode", mode: nextMode });
+  });
+
+  document.getElementById("sw-perms-sshd")?.addEventListener("click", () => {
+    const currentlyOn = Boolean(permsSysState.sshdActive || permsSysState.sshdEnabled);
+    if (!currentlyOn && !permsSysState.sshdInstalled) {
+      showFeedback("perms-feedback", "系统未安装 OpenSSH，请先在终端执行：sudo pacman -S --needed openssh", true);
+      return;
+    }
+    requestPermsSysOp({ action: "ssh", enable: !currentlyOn });
+  });
+
   window.__spinelPermsData = (data) => {
     if (!data) return;
+    permsSysState = {
+      loginUser: data.login_user || "",
+      autologinEnabled: Boolean(data.autologin_enabled),
+      greetdEnabled: Boolean(data.greetd_enabled),
+      sshdInstalled: Boolean(data.sshd_installed),
+      sshdActive: Boolean(data.sshd_active),
+      sshdEnabled: Boolean(data.sshd_enabled),
+      sudoNopass: Boolean(data.sudo_nopass)
+    };
+    const autoSw = document.getElementById("sw-perms-autologin");
+    if (autoSw) setSwitchState(autoSw, permsSysState.autologinEnabled);
+    const autoDesc = document.getElementById("perms-autologin-desc");
+    if (autoDesc) {
+      if (permsSysState.autologinEnabled) {
+        autoDesc.textContent = `已开启 · 开机将自动以 ${permsSysState.loginUser || "当前用户"} 登录桌面（适合无人值守远程主控）`;
+      } else {
+        autoDesc.textContent = `已关闭 · 当前使用${permsSysState.greetdEnabled ? " greetd 图形账号密码登录" : "账号密码登录"}；无人值守远程主控建议开启`;
+      }
+    }
+    const sshSw = document.getElementById("sw-perms-sshd");
+    if (sshSw) setSwitchState(sshSw, permsSysState.sshdActive || permsSysState.sshdEnabled);
+    const sshDesc = document.getElementById("perms-sshd-desc");
+    if (sshDesc) {
+      if (!permsSysState.sshdInstalled) {
+        sshDesc.textContent = "未安装 OpenSSH（可在终端执行 sudo pacman -S --needed openssh 后启用）";
+      } else if (permsSysState.sshdActive && permsSysState.sshdEnabled) {
+        sshDesc.textContent = "运行中且已设为开机自启 · 可通过 SSH 远程维护宿主机";
+      } else if (permsSysState.sshdActive) {
+        sshDesc.textContent = "运行中（未设开机自启）";
+      } else if (permsSysState.sshdEnabled) {
+        sshDesc.textContent = "已设开机自启（当前未运行）";
+      } else {
+        sshDesc.textContent = "已关闭 · 开启后即使桌面异常也可通过 SSH 远程维护宿主机";
+      }
+    }
+
     const polkitDesc = document.getElementById("perms-polkit-desc");
     if (polkitDesc) {
       if (!data.polkit_installed) polkitDesc.textContent = "未安装密码弹窗组件（请运行 ./scripts/dev-deploy.sh --full）";

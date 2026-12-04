@@ -828,6 +828,8 @@ public final class E2eeTunnel: @unchecked Sendable {
         return !c
     }
 
+    public var isUDP: Bool { useUDP }
+
     public func close() {
         stateLock.lock()
         if closed {
@@ -840,7 +842,10 @@ public final class E2eeTunnel: @unchecked Sendable {
         let rconn = relayConn
         stateLock.unlock()
 
-        if ufd >= 0 { Darwin.close(ufd) }
+        if ufd >= 0 {
+            Darwin.shutdown(ufd, SHUT_RDWR)
+            Darwin.close(ufd)
+        }
         rconn?.close()
     }
 
@@ -1008,18 +1013,23 @@ public final class E2eeTunnel: @unchecked Sendable {
 
         let end = Date().addingTimeInterval(1.2)
         var verifiedAddr: sockaddr_storage?
+        var gotPong = false
         var buf = [UInt8](repeating: 0, count: 2048)
 
-        while Date() < end {
-            for var ss in addrs {
-                let len = socklen_t(ss.ss_len)
-                _ = pingDG.withUnsafeBytes { raw in
-                    withUnsafePointer(to: &ss) { ptr in
-                        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
-                            Darwin.sendto(udpFD, raw.baseAddress, pingDG.count, 0, saPtr, len)
-                        }
+        func sendDgram(_ dg: Data, to addr: sockaddr_storage, len: socklen_t) {
+            var dst = addr
+            _ = dg.withUnsafeBytes { raw in
+                withUnsafePointer(to: &dst) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+                        Darwin.sendto(udpFD, raw.baseAddress, dg.count, 0, saPtr, len)
                     }
                 }
+            }
+        }
+
+        while Date() < end {
+            for ss in addrs {
+                sendDgram(pingDG, to: ss, len: socklen_t(ss.ss_len))
             }
             var pfd = pollfd(fd: udpFD, events: Int16(POLLIN), revents: 0)
             if Darwin.poll(&pfd, 1, 90) > 0 {
@@ -1039,17 +1049,17 @@ public final class E2eeTunnel: @unchecked Sendable {
                     let rseq = UInt64(bigEndian: rseqBE)
                     let ct = Data(buf[21..<n])
                     if let pt = SpinelCrypto.aeadDecrypt(key: key, seq: rseq, dirBit: 1, combined: ct),
-                       let code = pt.first,
-                       code == pktPunchPing || code == pktPunchPong {
-                        verifiedAddr = src
-                        _ = pongDG.withUnsafeBytes { raw in
-                            withUnsafePointer(to: &src) { ptr in
-                                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
-                                    Darwin.sendto(udpFD, raw.baseAddress, pongDG.count, 0, saPtr, srclen)
-                                }
-                            }
-                        }
-                        if code == pktPunchPong {
+                       let code = pt.first {
+                        if code == pktPunchPing {
+                            // Reply with PONG and probe directly back to observed NAT source address.
+                            sendDgram(pongDG, to: src, len: srclen)
+                            sendDgram(pingDG, to: src, len: srclen)
+                        } else if code == pktPunchPong {
+                            verifiedAddr = src
+                            // Send redundant PONGs so peer also confirms bidirectional reachability.
+                            sendDgram(pongDG, to: src, len: srclen)
+                            sendDgram(pongDG, to: src, len: srclen)
+                            gotPong = true
                             break
                         }
                     }
@@ -1057,24 +1067,29 @@ public final class E2eeTunnel: @unchecked Sendable {
             }
         }
 
-        if let addr = verifiedAddr {
+        if gotPong, let addr = verifiedAddr {
             return (addr, NetworkCandidates.classifyAddrLabel(addr))
         }
         return nil
     }
 
     public func sendMsg(type: SandboxMsgType, payload: Data = Data()) -> Bool {
-        guard isOpen else { return false }
         var plain = Data(capacity: 1 + payload.count)
         plain.append(type.rawValue)
         plain.append(payload)
 
+        // Hold sendLock across sequence assignment, encryption, and wire transmission so
+        // concurrent senders never reorder sequence numbers or TLS frames.
         sendLock.lock()
+        guard isOpen else {
+            sendLock.unlock()
+            return false
+        }
         let seq = sendSeq
         sendSeq += 1
-        sendLock.unlock()
 
         guard let ct = SpinelCrypto.aeadEncrypt(key: key, seq: seq, dirBit: 0, plaintext: plain) else {
+            sendLock.unlock()
             return false
         }
 
@@ -1083,10 +1098,16 @@ public final class E2eeTunnel: @unchecked Sendable {
             let ufd = udpFD
             var dst = peerAddr
             stateLock.unlock()
-            guard ufd >= 0 else { return false }
+            guard ufd >= 0 else {
+                sendLock.unlock()
+                return false
+            }
 
             let count = max(1, (ct.count + Self.udpMTUChunk - 1) / Self.udpMTUChunk)
-            guard count <= Self.maxUdpFrags else { return false }
+            guard count <= Self.maxUdpFrags else {
+                sendLock.unlock()
+                return false
+            }
             let dstLen = socklen_t(dst.ss_len)
             for i in 0..<count {
                 let start = i * Self.udpMTUChunk
@@ -1107,23 +1128,32 @@ public final class E2eeTunnel: @unchecked Sendable {
                     }
                 }
             }
+            sendLock.unlock()
             return true
         }
 
-        guard let rconn = relayConn else { return false }
+        guard let rconn = relayConn else {
+            sendLock.unlock()
+            return false
+        }
         var frame = Data(capacity: 25 + ct.count)
         frame.append(sid16)
         var seqBE = seq.bigEndian
         withUnsafeBytes(of: &seqBE) { frame.append(contentsOf: $0) }
         frame.append(0) // client dir_bit = 0
         frame.append(ct)
+        var sendFailed = false
         do {
             try rconn.sendFrame(type: 0x02, payload: frame)
-            return true
         } catch {
+            sendFailed = true
+        }
+        sendLock.unlock()
+        if sendFailed {
             close()
             return false
         }
+        return true
     }
 
     public func recvMsg(timeoutMs: Int32 = 300) -> (type: UInt8, payload: Data)? {

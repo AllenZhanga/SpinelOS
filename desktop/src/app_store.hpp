@@ -2,8 +2,11 @@
 
 #include "app_state.hpp"
 #include "store_task.hpp"
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdlib>
 #include <optional>
-
 #include <string>
 
 void push_store_catalog(AppState *state);
@@ -16,6 +19,52 @@ void store_views_changed(AppState *state);
 void shutdown_store_tasks(AppState *state);
 
 // Testable Store helpers
+inline bool extract_percent_hint(const std::string &line, int &pct_out) {
+    for (size_t i = 0; i < line.size(); ++i) {
+        if (line[i] != '%' || i == 0) continue;
+        size_t j = i;
+        while (j > 0 && std::isdigit(static_cast<unsigned char>(line[j - 1]))) {
+            --j;
+        }
+        if (j < i && j >= 2 && line[j - 1] == '.' &&
+            std::isdigit(static_cast<unsigned char>(line[j - 2]))) {
+            size_t int_start = j - 1;
+            while (int_start > 0 && std::isdigit(static_cast<unsigned char>(line[int_start - 1]))) {
+                --int_start;
+            }
+            j = int_start;
+        }
+        if (j < i) {
+            std::string num_str = line.substr(j, i - j);
+            char *endp = nullptr;
+            double v = std::strtod(num_str.c_str(), &endp);
+            if (endp != num_str.c_str() && v >= 0.0 && v <= 100.0) {
+                pct_out = static_cast<int>(std::clamp(std::lround(v), 0L, 100L));
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+inline bool is_progress_bar_redraw(const std::string &line) {
+    if (line.empty()) return false;
+    if (line.find("% Total") != std::string::npos || line.find("Dload  Upload") != std::string::npos) {
+        return true;
+    }
+    int bar_chars = 0;
+    bool only_bar_tokens = true;
+    for (unsigned char c : line) {
+        if (c == '#' || c == '=' || c == '-' || c == 'O') ++bar_chars;
+        if (!(std::isdigit(c) || c == '#' || c == '=' || c == '-' || c == 'O' ||
+              c == ' ' || c == '\t' || c == '.' || c == '%')) {
+            only_bar_tokens = false;
+            break;
+        }
+    }
+    return only_bar_tokens && bar_chars >= 2;
+}
+
 inline bool is_supported_native_app_id(const std::string &app_id) {
     return app_id == "chrome" || app_id == "heroic" || app_id == "protonup" || app_id == "gravitymark" ||
            app_id == "libreoffice" || app_id == "printing" || app_id == "vscode" || app_id == "github-desktop" ||

@@ -1,11 +1,14 @@
 #include "wayland_internal.hpp"
+#include <poll.h>
+#include <sys/wait.h>
+#include <thread>
 
 namespace spinel::ime::wayland_detail {
 
 Seat::Seat(Frontend &parent, wl_seat *surface_seat, std::uint32_t id)
     : owner(parent), seat(surface_seat),
       decoder(parent.dictionary, parent.personal, parent.options.english_lexicon, parent.options.fuzzy_pinyin),
-      session(decoder, parent.options.page_size), registry_id(id) {
+      session(decoder, parent.options.page_size), magic(parent.options.page_size), registry_id(id) {
     recovery_pending = parent.options.recover_preedit;
     static const wl_seat_listener listener = {
         .capabilities = +[](void *data, wl_seat *, std::uint32_t capabilities) {
@@ -20,6 +23,8 @@ Seat::Seat(Frontend &parent, wl_seat *surface_seat, std::uint32_t id)
 }
 
 Seat::~Seat() {
+    if (alive) alive->store(false);
+    if (magic_ai_gen) magic_ai_gen->fetch_add(1);
     release_grab();
     popup.reset();
     if (pointer) wl_pointer_release(pointer);
@@ -46,7 +51,20 @@ void Seat::setup_popup() {
 void Seat::update_popup() {
     if (!popup) return;
     CandidateView view;
-    if (active && !bypass() && session.chinese()) view.preedit = session.preedit();
+    if (active && !bypass() && session.chinese()) {
+        if (magic.active()) {
+            view.preedit = magic.preedit();
+            view.cursor = magic.cursor();
+            view.revision = magic.revision();
+            view.words = magic.candidate_page_labels();
+            view.selected = magic.selected_in_page();
+            view.previous = magic.has_previous_page();
+            view.next = magic.has_next_page();
+            popup->update(std::move(view));
+            return;
+        }
+        view.preedit = session.preedit();
+    }
     view.cursor = session.converted().size() + session.cursor();
     view.revision = session.revision();
     const auto page = session.candidate_page();
@@ -55,6 +73,108 @@ void Seat::update_popup() {
     view.previous = session.page() > 0;
     view.next = (session.page() + 1) * owner.options.page_size < session.candidates().size();
     popup->update(std::move(view));
+}
+
+void Seat::apply_magic_action(const MagicAction &act) {
+    if (!act.consumed) return;
+    if (!act.committed.empty()) {
+        publish(KeyResult{true, act.committed, false});
+    } else {
+        publish(KeyResult{true, {}, false});
+    }
+    if (act.trigger_ai && !act.ai_query.empty()) {
+        launch_magic_ai_async(act.ai_mode, act.ai_query, act.ai_generation);
+    }
+}
+
+void Seat::launch_magic_ai_async(const std::string &mode, const std::string &query, std::uint64_t gen) {
+    auto seat_alive = alive;
+    auto seat_ai_gen = magic_ai_gen;
+    if (seat_ai_gen) seat_ai_gen->store(gen);
+    Seat *seat_ptr = this;
+    std::thread([seat_alive, seat_ai_gen, seat_ptr, mode, query, gen]() {
+        int pipefd[2]{-1, -1};
+        std::vector<std::string> lines;
+        std::string err_hint;
+        if (::pipe2(pipefd, O_CLOEXEC) != 0) {
+            err_hint = "创建 AI 管道失败";
+        } else {
+            pid_t pid = ::fork();
+            if (pid == 0) {
+                ::signal(SIGCHLD, SIG_DFL);
+                ::signal(SIGPIPE, SIG_DFL);
+                ::close(pipefd[0]);
+                ::dup2(pipefd[1], STDOUT_FILENO);
+                ::dup2(pipefd[1], STDERR_FILENO);
+                if (pipefd[1] > STDERR_FILENO) ::close(pipefd[1]);
+                const char *bin = (::access("/usr/local/bin/spinel-agent-ctl", X_OK) == 0)
+                    ? "/usr/local/bin/spinel-agent-ctl"
+                    : "spinel-agent-ctl";
+                ::execlp(bin, "spinel-agent-ctl", "ime-magic",
+                         "--mode", mode.c_str(), "--query", query.c_str(), nullptr);
+                _exit(127);
+            }
+            ::close(pipefd[1]);
+            std::string raw;
+            if (pid > 0) {
+                const auto deadline = g_get_monotonic_time() + 9000000;
+                char buf[1024];
+                while (g_get_monotonic_time() < deadline && raw.size() < 16384) {
+                    struct pollfd pfd{pipefd[0], POLLIN, 0};
+                    int prc = ::poll(&pfd, 1, 200);
+                    if (prc > 0 && (pfd.revents & (POLLIN | POLLHUP))) {
+                        ssize_t n = ::read(pipefd[0], buf, sizeof(buf));
+                        if (n <= 0) break;
+                        raw.append(buf, static_cast<std::size_t>(n));
+                    } else if (prc < 0 && errno != EINTR) {
+                        break;
+                    }
+                    if (!seat_alive->load() || (seat_ai_gen && seat_ai_gen->load() != gen)) break;
+                }
+                ::close(pipefd[0]);
+                int st = 0;
+                if (::waitpid(pid, &st, WNOHANG) == 0) {
+                    ::kill(pid, SIGKILL);
+                    ::waitpid(pid, &st, 0);
+                    if (raw.empty()) err_hint = "请求 Spinel AI 超时";
+                }
+                if (!seat_alive->load() || (seat_ai_gen && seat_ai_gen->load() != gen)) return;
+            } else {
+                ::close(pipefd[0]);
+                err_hint = "无法启动 spinel-agent-ctl";
+            }
+            std::size_t pos = 0;
+            while (pos < raw.size()) {
+                std::size_t nl = raw.find('\n', pos);
+                std::string ln = (nl == std::string::npos) ? raw.substr(pos) : raw.substr(pos, nl - pos);
+                if (!ln.empty() && ln.back() == '\r') ln.pop_back();
+                if (!ln.empty()) {
+                    if (ln.rfind("ERR:", 0) == 0) err_hint = ln.substr(4);
+                    else lines.push_back(ln);
+                }
+                if (nl == std::string::npos) break;
+                pos = nl + 1;
+            }
+        }
+
+        struct UiResult {
+            std::shared_ptr<std::atomic<bool>> alive;
+            Seat *seat;
+            std::uint64_t gen;
+            std::vector<std::string> lines;
+            std::string err_hint;
+        };
+        auto *ctx = new UiResult{seat_alive, seat_ptr, gen, std::move(lines), std::move(err_hint)};
+        g_idle_add(+[](gpointer d) -> gboolean {
+            std::unique_ptr<UiResult> res(static_cast<UiResult *>(d));
+            if (res->alive && res->alive->load() && res->seat) {
+                res->seat->magic.apply_async_ai_results(res->gen, res->lines, res->err_hint);
+                res->seat->publish(KeyResult{true, {}, false});
+                res->seat->owner.flush();
+            }
+            return G_SOURCE_REMOVE;
+        }, ctx);
+    }).detach();
 }
 
 void Seat::setup_pointer() {
@@ -73,6 +193,13 @@ void Seat::setup_pointer() {
         .button = +[](void *data, wl_pointer *, std::uint32_t, std::uint32_t, std::uint32_t button, std::uint32_t state) {
             auto &self = *static_cast<Seat *>(data);
             if (!self.pointer_focus || !self.popup || button != BTN_LEFT || state != WL_POINTER_BUTTON_STATE_PRESSED) return;
+            if (self.magic.active()) {
+                const auto hit = self.popup->hit(self.pointer_x, self.pointer_y, self.magic.revision());
+                if (hit == -2) self.apply_magic_action(self.magic.handle_page(-1));
+                else if (hit == -3) self.apply_magic_action(self.magic.handle_page(+1));
+                else if (hit >= 0 && hit < 9) self.apply_magic_action(self.magic.handle_click(static_cast<std::size_t>(hit)));
+                return;
+            }
             const auto hit = self.popup->hit(self.pointer_x, self.pointer_y, self.session.revision());
             if (hit == -2) self.publish(self.session.handle(Key::PreviousPage));
             else if (hit == -3) self.publish(self.session.handle(Key::NextPage));
@@ -82,6 +209,11 @@ void Seat::setup_pointer() {
             auto &self = *static_cast<Seat *>(data);
             if (!self.pointer_focus || axis != WL_POINTER_AXIS_VERTICAL_SCROLL) return;
             self.scroll += wl_fixed_to_double(value);
+            if (self.magic.active()) {
+                if (self.scroll >= 10) { self.apply_magic_action(self.magic.handle_page(+1)); self.scroll -= 10; }
+                else if (self.scroll <= -10) { self.apply_magic_action(self.magic.handle_page(-1)); self.scroll += 10; }
+                return;
+            }
             if (self.scroll >= 10) { self.publish(self.session.handle(Key::NextPage)); self.scroll -= 10; }
             else if (self.scroll <= -10) { self.publish(self.session.handle(Key::PreviousPage)); self.scroll += 10; }
         },
@@ -258,7 +390,11 @@ int Frontend::run() {
 #if SPINEL_HAS_XIM
             if (xim) xim->set_chinese(chinese);
 #endif
-            for (const auto &seat : seats) seat->publish(seat->session.set_chinese(chinese));
+            for (const auto &seat : seats) {
+                seat->magic.clear();
+                if (seat->magic_ai_gen) seat->magic_ai_gen->fetch_add(1);
+                seat->publish(seat->session.set_chinese(chinese));
+            }
             control_changed();
         }, [&](const Preferences &preferences, std::string &error) {
             if (!save_preferences(options.preferences_path, preferences, error)) return false;
@@ -271,6 +407,7 @@ int Frontend::run() {
                 seat->shift_tap = false;
                 seat->decoder.set_fuzzy_pinyin(preferences.fuzzy_pinyin);
                 seat->session.set_page_size(preferences.page_size);
+                seat->magic.set_page_size(preferences.page_size);
                 seat->popup->set_light(preferences.light);
                 seat->update_popup();
             }

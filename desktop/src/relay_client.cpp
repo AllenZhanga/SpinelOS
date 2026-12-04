@@ -4,6 +4,7 @@
 #include "sandbox_manager.hpp"
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netdb.h>
@@ -354,32 +355,41 @@ public:
             return false;
         }
 
-        // Switch socket timeout to normal blocking or custom poll
-        struct timeval tv{30, 0};
-        ::setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        // Switch socket to non-blocking mode so SSL_read / SSL_write never hold ssl_mu_ across blocking I/O.
+        SSL_set_mode(ssl, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+        int fl = ::fcntl(sock, F_GETFL, 0);
+        if (fl >= 0) ::fcntl(sock, F_SETFL, fl | O_NONBLOCK);
 
-        sock_ = sock;
-        ctx_ = ctx;
-        ssl_ = ssl;
+        {
+            std::lock_guard<std::mutex> lk(ssl_mu_);
+            sock_fd_.store(sock);
+            closed_.store(false);
+            ctx_ = ctx;
+            ssl_ = ssl;
+        }
+        {
+            std::lock_guard<std::mutex> rlk(read_mu_);
+            rx_buf_.clear();
+        }
         return true;
     }
 
-    int fd() const { return sock_; }
-    bool is_open() const { return ssl_ != nullptr && sock_ >= 0; }
+    int fd() const { return sock_fd_.load(); }
+    bool is_open() const { return !closed_.load() && sock_fd_.load() >= 0; }
 
     bool send_frame(uint8_t ftype, const void *data, size_t len) {
-        if (!ssl_ || len > 8u * 1024u * 1024u) return false;
+        if (closed_.load() || len > 8u * 1024u * 1024u) return false;
         std::lock_guard<std::mutex> lk(write_mu_);
-        uint8_t hdr[5];
-        hdr[0] = ftype;
+        if (closed_.load()) return false;
+        std::vector<uint8_t> pkt(5 + len);
+        pkt[0] = ftype;
         uint32_t n = static_cast<uint32_t>(len);
-        hdr[1] = static_cast<uint8_t>((n >> 24) & 0xFF);
-        hdr[2] = static_cast<uint8_t>((n >> 16) & 0xFF);
-        hdr[3] = static_cast<uint8_t>((n >> 8) & 0xFF);
-        hdr[4] = static_cast<uint8_t>(n & 0xFF);
-        if (!ssl_write_all(hdr, 5)) return false;
-        if (len > 0 && !ssl_write_all(data, len)) return false;
-        return true;
+        pkt[1] = static_cast<uint8_t>((n >> 24) & 0xFF);
+        pkt[2] = static_cast<uint8_t>((n >> 16) & 0xFF);
+        pkt[3] = static_cast<uint8_t>((n >> 8) & 0xFF);
+        pkt[4] = static_cast<uint8_t>(n & 0xFF);
+        if (len > 0 && data) std::memcpy(pkt.data() + 5, data, len);
+        return ssl_write_all(pkt.data(), pkt.size());
     }
 
     bool send_control(const std::string &json_str) {
@@ -387,22 +397,25 @@ public:
     }
 
     bool recv_frame(uint8_t &out_type, std::vector<uint8_t> &out_payload, int timeout_ms = 8000) {
-        if (!ssl_ || sock_ < 0) return false;
-        if (timeout_ms >= 0 && SSL_pending(ssl_) == 0) {
-            struct pollfd pfd{sock_, POLLIN, 0};
-            int pr = ::poll(&pfd, 1, timeout_ms);
-            if (pr <= 0) return false;
+        if (closed_.load()) return false;
+        std::lock_guard<std::mutex> rlk(read_mu_);
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(1, timeout_ms));
+        if (fill_rx_until(5, deadline) != RxStatus::Ok) return false;
+
+        uint8_t ftype = rx_buf_[0];
+        uint32_t len = (static_cast<uint32_t>(rx_buf_[1]) << 24) |
+                       (static_cast<uint32_t>(rx_buf_[2]) << 16) |
+                       (static_cast<uint32_t>(rx_buf_[3]) << 8) |
+                       static_cast<uint32_t>(rx_buf_[4]);
+        if (len > 8u * 1024u * 1024u) {
+            close();
+            return false;
         }
-        uint8_t hdr[5]{};
-        if (!ssl_read_all(hdr, 5)) return false;
-        uint32_t len = (static_cast<uint32_t>(hdr[1]) << 24) |
-                       (static_cast<uint32_t>(hdr[2]) << 16) |
-                       (static_cast<uint32_t>(hdr[3]) << 8) |
-                       static_cast<uint32_t>(hdr[4]);
-        if (len > 8u * 1024u * 1024u) return false;
-        out_payload.resize(len);
-        if (len > 0 && !ssl_read_all(out_payload.data(), len)) return false;
-        out_type = hdr[0];
+        if (fill_rx_until(5u + static_cast<size_t>(len), deadline) != RxStatus::Ok) return false;
+
+        out_type = ftype;
+        out_payload.assign(rx_buf_.begin() + 5, rx_buf_.begin() + 5 + static_cast<std::ptrdiff_t>(len));
+        rx_buf_.erase(rx_buf_.begin(), rx_buf_.begin() + 5 + static_cast<std::ptrdiff_t>(len));
         return true;
     }
 
@@ -415,7 +428,10 @@ public:
         std::vector<uint8_t> pl;
         auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
         while (std::chrono::steady_clock::now() < deadline) {
-            if (!recv_frame(ft, pl, timeout_ms)) {
+            int rem = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now()).count());
+            if (rem <= 0) break;
+            if (!recv_frame(ft, pl, rem)) {
                 out_err = "等待服务器响应超时";
                 return false;
             }
@@ -438,54 +454,123 @@ public:
     }
 
     void close() {
-        std::lock_guard<std::mutex> lk(write_mu_);
-        if (ssl_) {
-            SSL_shutdown(ssl_);
-            SSL_free(ssl_);
-            ssl_ = nullptr;
+        closed_.store(true);
+        int fd = sock_fd_.exchange(-1);
+        if (fd >= 0) {
+            ::shutdown(fd, SHUT_RDWR);
         }
-        if (ctx_) {
-            SSL_CTX_free(ctx_);
-            ctx_ = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(ssl_mu_);
+            if (ssl_) {
+                SSL_free(ssl_);
+                ssl_ = nullptr;
+            }
+            if (ctx_) {
+                SSL_CTX_free(ctx_);
+                ctx_ = nullptr;
+            }
         }
-        if (sock_ >= 0) {
-            ::close(sock_);
-            sock_ = -1;
+        if (fd >= 0) {
+            ::close(fd);
         }
     }
 
 private:
-    bool ssl_write_all(const void *buf, size_t n) {
-        const uint8_t *p = static_cast<const uint8_t *>(buf);
+    enum class RxStatus { Ok, Timeout, Closed };
+
+    bool ssl_write_all(const uint8_t *p, size_t n) {
         size_t off = 0;
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
         while (off < n) {
-            int w = SSL_write(ssl_, p + off, static_cast<int>(n - off));
-            if (w <= 0) return false;
-            off += static_cast<size_t>(w);
+            if (closed_.load()) return false;
+            int wait_events = 0;
+            int fd = -1;
+            {
+                std::lock_guard<std::mutex> lk(ssl_mu_);
+                if (closed_.load() || !ssl_) return false;
+                fd = sock_fd_.load();
+                int w = SSL_write(ssl_, p + off, static_cast<int>(std::min<size_t>(n - off, 65536u)));
+                if (w > 0) {
+                    off += static_cast<size_t>(w);
+                    continue;
+                }
+                int se = SSL_get_error(ssl_, w);
+                if (se == SSL_ERROR_WANT_WRITE) {
+                    wait_events = POLLOUT;
+                } else if (se == SSL_ERROR_WANT_READ) {
+                    wait_events = POLLIN;
+                } else {
+                    wait_events = -1;
+                }
+            }
+            if (wait_events < 0) {
+                close();
+                return false;
+            }
+            int rem = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now()).count());
+            if (rem <= 0 || fd < 0) {
+                close();
+                return false;
+            }
+            struct pollfd pfd{fd, static_cast<short>(wait_events), 0};
+            int pr = ::poll(&pfd, 1, std::min(rem, 200));
+            if (pr < 0 && errno != EINTR) {
+                close();
+                return false;
+            }
         }
         return true;
     }
 
-    bool ssl_read_all(uint8_t *buf, size_t n) {
-        size_t off = 0;
-        while (off < n) {
-            int r = SSL_read(ssl_, buf + off, static_cast<int>(n - off));
-            if (r > 0) {
-                off += static_cast<size_t>(r);
-                continue;
+    RxStatus fill_rx_until(size_t need, std::chrono::steady_clock::time_point deadline) {
+        uint8_t tmp[16384];
+        while (rx_buf_.size() < need) {
+            if (closed_.load()) return RxStatus::Closed;
+            int wait_events = 0;
+            int fd = -1;
+            {
+                std::lock_guard<std::mutex> lk(ssl_mu_);
+                if (closed_.load() || !ssl_) return RxStatus::Closed;
+                fd = sock_fd_.load();
+                int r = SSL_read(ssl_, tmp, sizeof(tmp));
+                if (r > 0) {
+                    rx_buf_.insert(rx_buf_.end(), tmp, tmp + r);
+                    continue;
+                }
+                int se = SSL_get_error(ssl_, r);
+                if (se == SSL_ERROR_WANT_READ) {
+                    wait_events = POLLIN;
+                } else if (se == SSL_ERROR_WANT_WRITE) {
+                    wait_events = POLLOUT;
+                } else {
+                    wait_events = -1;
+                }
             }
-            int ssl_err = SSL_get_error(ssl_, r);
-            if (ssl_err == SSL_ERROR_WANT_READ || ssl_err == SSL_ERROR_WANT_WRITE) {
-                struct pollfd pfd{sock_, POLLIN, 0};
-                if (::poll(&pfd, 1, 1000) > 0) continue;
+            if (wait_events < 0) {
+                close();
+                return RxStatus::Closed;
             }
-            return false;
+            int rem = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now()).count());
+            if (rem <= 0) return RxStatus::Timeout;
+            if (fd < 0) return RxStatus::Closed;
+            struct pollfd pfd{fd, static_cast<short>(wait_events), 0};
+            int pr = ::poll(&pfd, 1, std::min(rem, 200));
+            if (pr < 0 && errno != EINTR) {
+                close();
+                return RxStatus::Closed;
+            }
         }
-        return true;
+        return RxStatus::Ok;
     }
 
     std::mutex write_mu_;
-    int sock_ = -1;
+    std::mutex read_mu_;
+    std::mutex ssl_mu_;
+    std::vector<uint8_t> rx_buf_;
+    std::atomic<int> sock_fd_{-1};
+    std::atomic<bool> closed_{true};
     SSL_CTX *ctx_ = nullptr;
     SSL *ssl_ = nullptr;
 };
@@ -1321,7 +1406,7 @@ struct E2eeTunnel::Impl {
     std::mutex send_mu;
 
     bool use_udp = false;
-    int udp_fd = -1;
+    std::atomic<int> udp_fd{-1};
     struct sockaddr_storage peer_addr{};
     socklen_t peer_len = 0;
 
@@ -1330,8 +1415,14 @@ struct E2eeTunnel::Impl {
     std::atomic<bool> closed{false};
     std::map<uint64_t, FragAccum> frags;
 
+    ~Impl() {
+        int fd = udp_fd.exchange(-1);
+        if (fd >= 0) ::close(fd);
+    }
+
     bool send_udp_blob(const std::vector<uint8_t> &ct, uint64_t seq) {
-        if (udp_fd < 0 || peer_len == 0) return false;
+        int ufd = udp_fd.load();
+        if (ufd < 0 || peer_len == 0 || closed.load()) return false;
         size_t raw_cnt = std::max<size_t>(1, (ct.size() + UDP_MTU_CHUNK - 1) / UDP_MTU_CHUNK);
         if (raw_cnt > MAX_UDP_FRAGS) return false;
         uint16_t cnt = static_cast<uint16_t>(raw_cnt);
@@ -1347,7 +1438,7 @@ struct E2eeTunnel::Impl {
             u16_to_be(i, dgram.data() + 17);
             u16_to_be(cnt, dgram.data() + 19);
             if (chunk > 0) std::memcpy(dgram.data() + 21, ct.data() + off, chunk);
-            ::sendto(udp_fd, dgram.data(), dgram.size(), 0,
+            ::sendto(ufd, dgram.data(), dgram.size(), 0,
                      reinterpret_cast<struct sockaddr *>(&peer_addr), peer_len);
             if (cnt > 8 && (i % 6) == 5) {
                 std::this_thread::sleep_for(std::chrono::microseconds(250));
@@ -1357,7 +1448,8 @@ struct E2eeTunnel::Impl {
     }
 
     bool negotiate_udp_punch(const std::vector<std::string> &peer_cands, int budget_ms) {
-        if (udp_fd < 0 || peer_cands.empty()) return false;
+        int ufd = udp_fd.load();
+        if (ufd < 0 || peer_cands.empty()) return false;
         std::vector<std::pair<sockaddr_storage, socklen_t>> addrs;
         for (const auto &c : peer_cands) {
             sockaddr_storage ss{};
@@ -1389,41 +1481,46 @@ struct E2eeTunnel::Impl {
         uint8_t expect_dir = is_host ? 0 : 1;
 
         auto end_t = std::chrono::steady_clock::now() + std::chrono::milliseconds(budget_ms);
-        bool verified_peer = false;
+        bool got_pong = false;
         while (std::chrono::steady_clock::now() < end_t) {
             for (const auto &[ss, sl] : addrs) {
-                ::sendto(udp_fd, ping_dg.data(), ping_dg.size(), 0,
+                ::sendto(ufd, ping_dg.data(), ping_dg.size(), 0,
                          reinterpret_cast<const struct sockaddr *>(&ss), sl);
             }
-            struct pollfd pfd{udp_fd, POLLIN, 0};
+            struct pollfd pfd{ufd, POLLIN, 0};
             if (::poll(&pfd, 1, 90) > 0) {
                 uint8_t buf[2048];
                 sockaddr_storage src{};
                 socklen_t srclen = sizeof(src);
-                ssize_t n = ::recvfrom(udp_fd, buf, sizeof(buf), 0,
+                ssize_t n = ::recvfrom(ufd, buf, sizeof(buf), 0,
                                        reinterpret_cast<struct sockaddr *>(&src), &srclen);
                 if (n > 21 && std::memcmp(buf, "SPRM", 4) == 0 && std::memcmp(buf + 4, sid_16.data(), 4) == 0 &&
                     buf[16] == expect_dir) {
                     uint64_t rseq = be_to_u64(buf + 8);
                     std::vector<uint8_t> ct(buf + 21, buf + n), pt;
                     if (aead_decrypt(key_32, rseq, expect_dir, ct, pt) && !pt.empty()) {
-                        if (pt[0] == PKT_PUNCH_PING || pt[0] == PKT_PUNCH_PONG) {
+                        if (pt[0] == PKT_PUNCH_PING) {
+                            // Reply with PONG and also send PING directly to observed NAT source address.
+                            ::sendto(ufd, pong_dg.data(), pong_dg.size(), 0,
+                                     reinterpret_cast<const struct sockaddr *>(&src), srclen);
+                            ::sendto(ufd, ping_dg.data(), ping_dg.size(), 0,
+                                     reinterpret_cast<const struct sockaddr *>(&src), srclen);
+                        } else if (pt[0] == PKT_PUNCH_PONG) {
                             peer_addr = src;
                             peer_len = srclen;
-                            ::sendto(udp_fd, pong_dg.data(), pong_dg.size(), 0,
-                                     reinterpret_cast<struct sockaddr *>(&peer_addr), peer_len);
-                            if (pt[0] == PKT_PUNCH_PONG) {
-                                verified_peer = true;
-                                break;
-                            }
-                            // Also accept ping once, keep trying briefly for pong confirmation
-                            verified_peer = true;
+                            // Send redundant PONGs so peer also confirms bidirectional reachability.
+                            ::sendto(ufd, pong_dg.data(), pong_dg.size(), 0,
+                                     reinterpret_cast<const struct sockaddr *>(&peer_addr), peer_len);
+                            ::sendto(ufd, pong_dg.data(), pong_dg.size(), 0,
+                                     reinterpret_cast<const struct sockaddr *>(&peer_addr), peer_len);
+                            got_pong = true;
+                            break;
                         }
                     }
                 }
             }
         }
-        if (verified_peer) {
+        if (got_pong) {
             use_udp = true;
             mode_label = classify_addr_label(peer_addr);
             return true;
@@ -1447,9 +1544,10 @@ std::string E2eeTunnel::transport_label() const { return impl_ ? impl_->mode_lab
 void E2eeTunnel::close() {
     if (!impl_) return;
     impl_->closed.store(true);
-    if (impl_->udp_fd >= 0) {
-        ::close(impl_->udp_fd);
-        impl_->udp_fd = -1;
+    int ufd = impl_->udp_fd.load();
+    if (ufd >= 0) {
+        // Wake blocked poll()/recvfrom() without closing/reusing the fd until ~Impl().
+        ::shutdown(ufd, SHUT_RDWR);
     }
     if (impl_->relay_conn) {
         impl_->relay_conn->close();
@@ -1492,13 +1590,16 @@ bool E2eeTunnel::recv_msg(uint8_t &out_type, std::vector<uint8_t> &out_data, int
             int rem = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
                 deadline - std::chrono::steady_clock::now()).count());
             if (rem <= 0) return false;
-            struct pollfd pfd{impl_->udp_fd, POLLIN, 0};
+            int ufd = impl_->udp_fd.load();
+            if (ufd < 0) return false;
+            struct pollfd pfd{ufd, POLLIN, 0};
             if (::poll(&pfd, 1, rem) <= 0) return false;
+            if (impl_->closed.load()) return false;
 
             uint8_t buf[2048];
             sockaddr_storage src{};
             socklen_t sl = sizeof(src);
-            ssize_t n = ::recvfrom(impl_->udp_fd, buf, sizeof(buf), 0,
+            ssize_t n = ::recvfrom(ufd, buf, sizeof(buf), 0,
                                    reinterpret_cast<struct sockaddr *>(&src), &sl);
             if (n <= 21 || std::memcmp(buf, "SPRM", 4) != 0 || std::memcmp(buf + 4, impl_->sid_16.data(), 4) != 0) {
                 continue;
@@ -1701,9 +1802,8 @@ std::unique_ptr<E2eeTunnel> E2eeTunnel::dial_remote_host(const std::string &targ
     }
 
     // Fallback to TLS Relay over server:7443
-    if (impl->udp_fd >= 0) {
-        ::close(impl->udp_fd);
-        impl->udp_fd = -1;
+    if (int fd = impl->udp_fd.exchange(-1); fd >= 0) {
+        ::close(fd);
     }
     auto rconn = std::make_unique<TlsRelayConn>();
     if (!rconn->connect_server(cfg, out_error)) return nullptr;
@@ -1785,9 +1885,8 @@ std::unique_ptr<E2eeTunnel> E2eeTunnel::accept_remote_client(const RelayConfig &
         return tun;
     }
 
-    if (impl->udp_fd >= 0) {
-        ::close(impl->udp_fd);
-        impl->udp_fd = -1;
+    if (int fd = impl->udp_fd.exchange(-1); fd >= 0) {
+        ::close(fd);
     }
     auto rconn = std::make_unique<TlsRelayConn>();
     if (!rconn->connect_server(cfg, out_error)) return nullptr;
@@ -1817,8 +1916,8 @@ void run_relay_host_signaling(const std::atomic<bool> &stop_flag, const RelaySes
             continue;
         }
 
-        TlsRelayConn ctrl;
-        if (!ctrl.connect_server(cfg, err)) {
+        auto ctrl = std::make_shared<TlsRelayConn>();
+        if (!ctrl->connect_server(cfg, err)) {
             append_app_log("[RelayHostd] connect failed: " + err);
             std::this_thread::sleep_for(std::chrono::seconds(5));
             continue;
@@ -1826,22 +1925,22 @@ void run_relay_host_signaling(const std::atomic<bool> &stop_flag, const RelaySes
 
         std::string extra = "\"account\":\"" + json_escape(cfg.account) + "\",\"token\":\"" + json_escape(cfg.token) + "\",\"role\":\"hostd\"";
         JsonVal resp;
-        if (!ctrl.rpc(build_device_meta_json("login", "hl1", cfg, pub_hex, extra), resp, err)) {
+        if (!ctrl->rpc(build_device_meta_json("login", "hl1", cfg, pub_hex, extra), resp, err)) {
             append_app_log("[RelayHostd] login failed: " + err);
             std::this_thread::sleep_for(std::chrono::seconds(5));
             continue;
         }
-        (void)ctrl.send_control(build_device_meta_json("heartbeat", "hb0", cfg, pub_hex));
+        (void)ctrl->send_control(build_device_meta_json("heartbeat", "hb0", cfg, pub_hex));
 
         append_app_log("[RelayHostd] connected to " + cfg.server_addr + " as " + cfg.device_name);
         auto last_hb = std::chrono::steady_clock::now();
         bool last_allow_remote = cfg.allow_remote;
         bool last_allow_host_remote = cfg.allow_host_remote;
 
-        while (!stop_flag.load() && ctrl.is_open()) {
+        while (!stop_flag.load() && ctrl->is_open()) {
             uint8_t ft = 0;
             std::vector<uint8_t> pl;
-            if (ctrl.recv_frame(ft, pl, 1500)) {
+            if (ctrl->recv_frame(ft, pl, 1500)) {
                 if (ft == 0x01) {
                     JsonVal msg;
                     if (parse_json(std::string(pl.begin(), pl.end()), msg)) {
@@ -1857,15 +1956,15 @@ void run_relay_host_signaling(const std::atomic<bool> &stop_flag, const RelaySes
                                 if (const JsonVal *ca = msg.get("candidates"); ca && ca->kind == JsonVal::Arr) {
                                     for (const auto &c : ca->arr) if (c.kind == JsonVal::Str) offer.candidates.push_back(c.sval);
                                 }
-                                std::string aerr;
-                                auto tun = E2eeTunnel::accept_remote_client(fresh, &ctrl, offer, aerr);
-                                if (tun && on_session) {
-                                    std::thread([on_session, t = std::move(tun)]() mutable {
-                                        on_session(std::move(t));
-                                    }).detach();
-                                } else if (!aerr.empty()) {
-                                    append_app_log("[RelayHostd] accept session failed: " + aerr);
-                                }
+                                std::thread([fresh, ctrl, offer, on_session]() mutable {
+                                    std::string aerr;
+                                    auto tun = E2eeTunnel::accept_remote_client(fresh, ctrl.get(), offer, aerr);
+                                    if (tun && on_session) {
+                                        on_session(std::move(tun));
+                                    } else if (!aerr.empty()) {
+                                        append_app_log("[RelayHostd] accept session failed: " + aerr);
+                                    }
+                                }).detach();
                             }
                         }
                     }
@@ -1880,10 +1979,10 @@ void run_relay_host_signaling(const std::atomic<bool> &stop_flag, const RelaySes
                 last_hb = now;
                 last_allow_remote = fresh.allow_remote;
                 last_allow_host_remote = fresh.allow_host_remote;
-                if (!ctrl.send_control(build_device_meta_json("heartbeat", "hb", fresh, pub_hex))) break;
+                if (!ctrl->send_control(build_device_meta_json("heartbeat", "hb", fresh, pub_hex))) break;
             }
         }
-        ctrl.close();
+        ctrl->close();
         if (!stop_flag.load()) std::this_thread::sleep_for(std::chrono::seconds(2));
     }
 }

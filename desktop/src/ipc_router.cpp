@@ -5,6 +5,7 @@
 #include "ai/os_atomics.hpp"
 #include "common.hpp"
 #include "desktop_apps.hpp"
+#include "desktop_widgets_model.hpp"
 #include "native_shell.hpp"
 #include "sandbox_manager.hpp"
 #include "steam_library.hpp"
@@ -34,59 +35,6 @@ void skip_ws(const std::string &s, size_t &pos) {
     }
 }
 
-bool parse_json_string(const std::string &s, size_t &pos, std::string &out) {
-    skip_ws(s, pos);
-    if (pos >= s.size() || s[pos] != '"') return false;
-    ++pos;
-    out.clear();
-    while (pos < s.size()) {
-        char c = s[pos++];
-        if (c == '"') return true;
-        if (c == '\\') {
-            if (pos >= s.size()) return false;
-            char esc = s[pos++];
-            switch (esc) {
-                case '"': out += '"'; break;
-                case '\\': out += '\\'; break;
-                case '/': out += '/'; break;
-                case 'b': out += '\b'; break;
-                case 'f': out += '\f'; break;
-                case 'n': out += '\n'; break;
-                case 'r': out += '\r'; break;
-                case 't': out += '\t'; break;
-                case 'u': {
-                    if (pos + 4 > s.size()) return false;
-                    unsigned int cp = 0;
-                    for (int i = 0; i < 4; ++i) {
-                        char h = s[pos + i];
-                        if (!std::isxdigit(static_cast<unsigned char>(h))) return false;
-                        cp <<= 4;
-                        if (h >= '0' && h <= '9') cp |= static_cast<unsigned int>(h - '0');
-                        else if (h >= 'a' && h <= 'f') cp |= static_cast<unsigned int>(h - 'a' + 10);
-                        else cp |= static_cast<unsigned int>(h - 'A' + 10);
-                    }
-                    pos += 4;
-                    if (cp < 0x80) {
-                        out += static_cast<char>(cp);
-                    } else if (cp < 0x800) {
-                        out += static_cast<char>(0xC0 | (cp >> 6));
-                        out += static_cast<char>(0x80 | (cp & 0x3F));
-                    } else {
-                        out += static_cast<char>(0xE0 | (cp >> 12));
-                        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-                        out += static_cast<char>(0x80 | (cp & 0x3F));
-                    }
-                    break;
-                }
-                default: out += esc; break;
-            }
-        } else {
-            out += c;
-        }
-    }
-    return false;
-}
-
 bool skip_json_value(const std::string &s, size_t &pos, std::string &raw_slice);
 
 bool parse_json_scalar_or_raw(const std::string &s, size_t &pos, std::string &scalar_str, std::string &raw_slice) {
@@ -95,7 +43,7 @@ bool parse_json_scalar_or_raw(const std::string &s, size_t &pos, std::string &sc
     size_t start = pos;
     char c = s[pos];
     if (c == '"') {
-        if (!parse_json_string(s, pos, scalar_str)) return false;
+        if (!spinel::ai::json_parse_string(s, pos, scalar_str)) return false;
         raw_slice = s.substr(start, pos - start);
         return true;
     }
@@ -161,7 +109,7 @@ bool parse_json_object(const std::string &s, size_t &pos,
     }
     while (pos < s.size()) {
         std::string key;
-        if (!parse_json_string(s, pos, key)) return false;
+        if (!spinel::ai::json_parse_string(s, pos, key)) return false;
         skip_ws(s, pos);
         if (pos >= s.size() || s[pos] != ':') return false;
         ++pos;
@@ -772,6 +720,12 @@ bool dispatch_ipc_command(AppState *state,
             push_ai_os_state(s);
             if (a.ai_engine_action) a.ai_engine_action(s, "get", "");
         }},
+        {"settings:login-mode-set", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            set_login_mode(s, r.legacy_raw);
+        }},
+        {"settings:ssh-set", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            set_ssh_service(s, r.legacy_raw);
+        }},
         {"ai:state-get", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
             push_ai_os_state(s);
             if (a.ai_engine_action) a.ai_engine_action(s, "get", "");
@@ -933,6 +887,12 @@ bool dispatch_ipc_command(AppState *state,
         }},
         {"clip:clear", +[](AppState *, const IpcRequest &, const IpcHostActions &) {
             clear_clipboard_history();
+        }},
+        {"widget:clear", +[](AppState *, const IpcRequest &, const IpcHostActions &) {
+            spinel::widgets::clear_desktop_widgets();
+        }},
+        {"launcher:open-widget", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
+            native_shell_open_launcher_with_prefix(s, "微件 ");
         }},
         {"workspace:next", +[](AppState *, const IpcRequest &, const IpcHostActions &a) {
             if (a.workspace_step) a.workspace_step(1);
@@ -1206,6 +1166,29 @@ bool dispatch_ipc_command(AppState *state,
             if (idx1 >= 1 && a.workspace_switch) {
                 a.workspace_switch(idx1);
             }
+        }},
+        {"widget:add:", +[](AppState *, const IpcRequest &r, const IpcHostActions &) {
+            std::string kind = arg_or_param(r, "widget:add:", {"kind", "id"});
+            if (kind.empty()) kind = "system_hud";
+            spinel::widgets::upsert_desktop_widget(spinel::widgets::make_preset_widget(kind));
+        }},
+        {"widget:forge:", +[](AppState *, const IpcRequest &r, const IpcHostActions &) {
+            std::string prompt = arg_or_param(r, "widget:forge:", {"prompt", "query", "text"});
+            if (prompt.empty()) return;
+            auto spec = spinel::widgets::forge_widget_from_natural_language(prompt);
+            spinel::widgets::upsert_desktop_widget(spec);
+            if (spec.kind == "sticky_note") {
+                std::string ctl = fs::exists("/usr/local/bin/spinel-agent-ctl")
+                    ? "/usr/local/bin/spinel-agent-ctl"
+                    : (has_executable("spinel-agent-ctl") ? "spinel-agent-ctl" : "");
+                if (!ctl.empty()) {
+                    spawn_argv_detached({ctl, "widget-forge", "--id", spec.id, prompt});
+                }
+            }
+        }},
+        {"widget:remove:", +[](AppState *, const IpcRequest &r, const IpcHostActions &) {
+            std::string id = arg_or_param(r, "widget:remove:", {"id"});
+            if (!id.empty()) spinel::widgets::remove_desktop_widget(id);
         }},
     };
 

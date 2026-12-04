@@ -38,13 +38,17 @@ void Seat::done() {
         // Chromium suppresses non-key IM updates for 100 ms when resetting an
         // open composition. Keep new text queued through that interval instead
         // of losing it after a field switch. Raw keys still pass normally.
-        if (session.composing()) focus_guard_until = g_get_monotonic_time() + 100000;
+        if (session.composing() || magic.active()) focus_guard_until = g_get_monotonic_time() + 100000;
         release_grab(true);
+        magic.clear();
+        if (magic_ai_gen) magic_ai_gen->fetch_add(1);
         session.focus_out();
         have_surrounding = false;
         cleared = true;
     } else if ((external_change && !own_key_change) || was_private != private_input()) {
         cancel_text();
+        magic.clear();
+        if (magic_ai_gen) magic_ai_gen->fetch_add(1);
         session.focus_out();
         cleared = true;
     }
@@ -283,8 +287,8 @@ void Seat::flush_packets() {
         next->recover_preedit = recovery_pending;
         recovery_pending = false;
         if (outgoing.empty()) {
-            next->preedit = session.preedit();
-            next->cursor = static_cast<std::int32_t>(session.converted().size() + session.cursor());
+            next->preedit = magic.active() ? magic.preedit() : session.preedit();
+            next->cursor = static_cast<std::int32_t>(magic.active() ? magic.cursor() : (session.converted().size() + session.cursor()));
         }
         dirty = false;
         frame = std::move(next);

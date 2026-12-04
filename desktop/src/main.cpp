@@ -56,7 +56,14 @@ bool has_configured_ai_api_key_fast() {
     if (const char *env_k = std::getenv("DEEPSEEK_API_KEY"); env_k && *env_k && !trim_copy(env_k).empty()) {
         return true;
     }
-    std::ifstream sin(home_dir() + "/.config/spinelos/ai_secret.conf");
+    std::string secret_path;
+    if (const char *ov = std::getenv("SPINEL_AI_SECRET_PATH"); ov && *ov) {
+        secret_path = ov;
+    } else {
+        const char *xdg = std::getenv("XDG_CONFIG_HOME");
+        secret_path = ((xdg && *xdg) ? std::string(xdg) : (home_dir() + "/.config")) + "/spinelos/ai_secret.conf";
+    }
+    std::ifstream sin(secret_path);
     std::string line;
     while (std::getline(sin, line)) {
         size_t eq = line.find('=');
@@ -1216,6 +1223,7 @@ void native_shell_sync_perf(AppState *) { notify_dbus_action("org.spinelos.shell
 void native_shell_toggle_cc(AppState *) {}
 void native_shell_set_cc_visible(AppState *, bool) {}
 void native_shell_toggle_launcher(AppState *) { notify_dbus_action("org.spinelos.shell", "/org/spinelos/shell", "toggle-launcher"); }
+void native_shell_open_launcher_with_prefix(AppState *, const std::string &) {}
 void native_shell_sync_sandbox(AppState *, const std::string &action) {
     notify_dbus_action("org.spinelos.shell", "/org/spinelos/shell", "sync-sandbox", false,
                        action.empty() ? "sync" : action.c_str());

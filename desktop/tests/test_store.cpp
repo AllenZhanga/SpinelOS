@@ -27,6 +27,9 @@ for i in range(500):
     print('stderr '+('y'*100),file=sys.stderr,flush=True)
 print(password,flush=True)
 print('__SPINEL_PROG__:65:fixture progress',flush=True)
+print('#### 12.3%\r#### 99.6%',flush=True)
+print('######################################################################## 100.0%',flush=True)
+print('substep downloading 98%',flush=True)
 time.sleep(.25)
 (root/'finished').write_text('yes')
 print('fixture transaction finished',flush=True)
@@ -66,7 +69,22 @@ sys.exit(7 if (root/'fail').exists() else 0)
     EXPECT(result && result->action == "cancel" && result->exit_code == 130);
     EXPECT(fs::exists(root / "finished") && !fs::exists(root / "unexpected"));
     EXPECT(result && result->log.size() <= 65536 && result->log.find("fixture-password") == std::string::npos);
+    EXPECT(result && result->log.find("####") == std::string::npos);
     EXPECT(result && result->log.find("fixture transaction finished") != std::string::npos && result->percent == 65);
+
+    // Decimal percentage extraction & ASCII progress bar suppression must never jitter on curl --progress-bar output.
+    int pct = -1;
+    EXPECT(extract_percent_hint("0.4%", pct) && pct == 0);
+    EXPECT(extract_percent_hint("12.3%", pct) && pct == 12);
+    EXPECT(extract_percent_hint("12.9%", pct) && pct == 13);
+    EXPECT(extract_percent_hint("99.6%", pct) && pct == 100);
+    EXPECT(extract_percent_hint("######################################################################## 100.0%", pct) && pct == 100);
+    EXPECT(extract_percent_hint("[####----] 45%", pct) && pct == 45);
+    EXPECT(!extract_percent_hint("plain status line without percent", pct));
+    EXPECT(is_progress_bar_redraw("######################################################################## 100.0%"));
+    EXPECT(is_progress_bar_redraw("=O=-  #  #"));
+    EXPECT(is_progress_bar_redraw("% Total    % Received % Xferd"));
+    EXPECT(!is_progress_bar_redraw("==> [1/4] 正在下载更新包 (50%)"));
 
     // Completion must permit a new operation, with failures retained for reopening.
     EXPECT(write_text_file((root / "fail").string(), "yes"));
