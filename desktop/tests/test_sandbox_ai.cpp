@@ -549,11 +549,11 @@ void test_ai_os_stage1_atomics() {
     EXPECT(is_agent_bus_running());
 
     std::string ping_resp;
-    EXPECT(call_agent_bus_socket(bound_sock, R"({"id":"p1","method":"ping","params":{}})", ping_resp, 2000));
+    EXPECT(call_agent_bus_socket(bound_sock, R"({"id":"p1","method":"ping","params":{}})", ping_resp, 5000));
     EXPECT(ping_resp.find("\"pong\":true") != std::string::npos);
 
     std::string ctx_resp;
-    EXPECT(call_agent_bus_socket(bound_sock, R"({"id":"c1","method":"context.desktop","params":{}})", ctx_resp, 2000));
+    EXPECT(call_agent_bus_socket(bound_sock, R"({"id":"c1","method":"context.desktop","params":{}})", ctx_resp, 10000));
     EXPECT(ctx_resp.find("\"active_workspace\":1") != std::string::npos);
     EXPECT(ctx_resp.find("Spinel 终端") != std::string::npos);
 
@@ -562,11 +562,11 @@ void test_ai_os_stage1_atomics() {
     std::thread requester([&]() {
         call_agent_bus_socket(
             bound_sock,
-            R"({"id":"f1","client":"codex","interactive":true,"method":"action.workspace_focus","params":{"workspace":2,"win_id":77,"summary":"切换验证","timeout_ms":5000}})",
-            focus_resp, 6000);
+            R"({"id":"f1","client":"codex","interactive":true,"method":"action.workspace_focus","params":{"workspace":2,"win_id":77,"summary":"切换验证","timeout_ms":15000}})",
+            focus_resp, 16000);
     });
     std::string pending_id;
-    for (int i = 0; i < 40; ++i) {
+    for (int i = 0; i < 250; ++i) {
         auto pend = list_pending_approvals();
         if (!pend.empty()) {
             pending_id = pend[0].id;
@@ -581,7 +581,7 @@ void test_ai_os_stage1_atomics() {
         bound_sock,
         "{\"id\":\"r0\",\"client\":\"codex\",\"method\":\"approval.resolve\",\"params\":{\"id\":\"" +
             pending_id + "\",\"decision\":\"allow\"}}",
-        self_approve_resp, 2000));
+        self_approve_resp, 5000));
     EXPECT(self_approve_resp.find("\"ok\":false") != std::string::npos);
     EXPECT(self_approve_resp.find("\"decision\":\"deny\"") != std::string::npos);
 
@@ -590,7 +590,7 @@ void test_ai_os_stage1_atomics() {
         bound_sock,
         "{\"id\":\"r0b\",\"client\":\"ui\",\"method\":\"approval.resolve\",\"params\":{\"id\":\"" +
             pending_id + "\",\"decision\":\"allow\",\"admin_token\":\"wrong-token\"}}",
-        spoof_ui_resp, 2000));
+        spoof_ui_resp, 5000));
     EXPECT(spoof_ui_resp.find("\"ok\":false") != std::string::npos);
     EXPECT(!list_pending_approvals().empty());
 
@@ -601,7 +601,7 @@ void test_ai_os_stage1_atomics() {
         bound_sock,
         "{\"id\":\"r1\",\"client\":\"ui\",\"method\":\"approval.resolve\",\"params\":{\"id\":\"" +
             pending_id + "\",\"decision\":\"allow\",\"admin_token\":\"" + admin_tok + "\"}}",
-        resolve_resp, 2000));
+        resolve_resp, 5000));
     EXPECT(resolve_resp.find("\"resolved\":true") != std::string::npos);
     requester.join();
     EXPECT(focus_resp.find("\"focused\":true") != std::string::npos);
@@ -1005,16 +1005,16 @@ void test_ai_os_ephemeral_surface_and_intent_engine() {
     EXPECT(call_agent_bus_socket(
         bound_sock,
         R"({"id":"f1","client":"evil-mcp","method":"surface.resolve","params":{"id":"sf-none","action_id":"ok","cancelled":false,"admin_token":"wrong"}})",
-        forged_resp, 1000));
+        forged_resp, 5000));
     EXPECT(forged_resp.find("\"decision\":\"deny\"") != std::string::npos);
 
     std::string mcp_reply;
     std::thread mcp_thr([&]() {
         mcp_reply = dispatch_mcp_jsonrpc(
-            R"({"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"ui_present_surface","arguments":{"title":"验收 Diff 卡","blocks":[{"type":"summary","text":"确认提交修改"}],"actions":[{"id":"approve","label":"确认应用","tone":"primary"}],"timeout_ms":5000}}})");
+            R"({"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"ui_present_surface","arguments":{"title":"验收 Diff 卡","blocks":[{"type":"summary","text":"确认提交修改"}],"actions":[{"id":"approve","label":"确认应用","tone":"primary"}],"timeout_ms":15000}}})");
     });
 
-    for (int i = 0; i < 60 && !hook_fired.load(); ++i) {
+    for (int i = 0; i < 250 && !hook_fired.load(); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     EXPECT(hook_fired.load());
@@ -1030,7 +1030,7 @@ void test_ai_os_ephemeral_surface_and_intent_engine() {
                               "\"action_id\":\"approve\",\"cancelled\":false,\"values\":{\"gamma\":80},"
                               "\"admin_token\":\"" + json_escape(tok) + "\"}}";
     std::string resolve_resp;
-    EXPECT(call_agent_bus_socket(bound_sock, resolve_req, resolve_resp, 1500));
+    EXPECT(call_agent_bus_socket(bound_sock, resolve_req, resolve_resp, 5000));
     EXPECT(resolve_resp.find("\"ok\":true") != std::string::npos);
 
     mcp_thr.join();

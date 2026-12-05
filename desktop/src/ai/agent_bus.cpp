@@ -152,7 +152,7 @@ void handle_client_socket(int cfd) {
     char chunk[4096];
     while (g_srv_running.load()) {
         pollfd pfd{cfd, POLLIN, 0};
-        int pr = ::poll(&pfd, 1, 2000);
+        int pr = ::poll(&pfd, 1, 5000);
         if (pr <= 0) {
             if (pr < 0 && errno == EINTR) continue;
             break;
@@ -199,7 +199,7 @@ void bus_accept_loop() {
             break;
         }
         if (pfds[0].revents & POLLIN) {
-            int cfd = ::accept(g_listen_fd, nullptr, nullptr);
+            int cfd = ::accept4(g_listen_fd, nullptr, nullptr, SOCK_CLOEXEC);
             if (cfd >= 0) {
                 std::thread(handle_client_socket, cfd).detach();
             }
@@ -631,7 +631,7 @@ bool start_agent_bus_server(std::string *bound_path_out) {
         ::close(tfd);
     }
 
-    if (::pipe(g_wake_pipe) != 0) {
+    if (::pipe2(g_wake_pipe, O_CLOEXEC) != 0) {
         g_wake_pipe[0] = g_wake_pipe[1] = -1;
         fs::remove(admin_path, ec);
         std::lock_guard<std::mutex> alock(g_admin_mu);
@@ -639,7 +639,7 @@ bool start_agent_bus_server(std::string *bound_path_out) {
         return false;
     }
 
-    int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) {
         ::close(g_wake_pipe[0]);
         ::close(g_wake_pipe[1]);
