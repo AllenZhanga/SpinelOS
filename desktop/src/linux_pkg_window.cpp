@@ -3,8 +3,11 @@
 #include "file_associations.hpp"
 #include "files_theme.hpp"
 #include "spinel_dialog.hpp"
+#include "app_management.hpp"
+#include "process_task.hpp"
 
 #include <gio/gio.h>
+#include <gio/gdesktopappinfo.h>
 
 #include <memory>
 #include <sstream>
@@ -233,15 +236,81 @@ void on_uninstall_btn_clicked(GtkButton *, gpointer d) {
         });
 }
 
+struct EntryCtx {
+    std::shared_ptr<WeakWindowCtx> owner;
+    std::string path;
+};
+
+void on_open_entry(GtkButton *, gpointer data) {
+    auto *ctx = static_cast<EntryCtx *>(data);
+    g_autoptr(GtkWindow) window = GTK_WINDOW(g_weak_ref_get(&ctx->owner->win));
+    if (!window) return;
+    g_autoptr(GDesktopAppInfo) entry = g_desktop_app_info_new_from_filename(ctx->path.c_str());
+    g_autoptr(GError) error = nullptr;
+    if (!entry || !g_app_info_launch(G_APP_INFO(entry), nullptr, nullptr, &error))
+        spinel_show_alert(window, "无法打开应用", error ? error->message : "应用入口已失效，请修复后重试。");
+}
+
+GtkWidget *icon_button(const char *icon, const char *description, bool danger = false) {
+    auto *button = gtk_button_new_from_icon_name(icon);
+    gtk_widget_add_css_class(button, danger ? "sf-tool-danger" : "sf-tool-btn");
+    gtk_widget_set_tooltip_text(button, description);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_PROPERTY_LABEL, description, -1);
+    gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
+    return button;
+}
+
+void on_repair_entry(GtkButton *, gpointer data) {
+    auto *ctx = static_cast<UninstallRowCtx *>(data);
+    if (!ctx || !ctx->ms || ctx->ms->busy) return;
+    auto owner = std::make_shared<WeakWindowCtx>(ctx->ms->window, ctx->pkg);
+    auto *ms = ctx->ms;
+    set_manager_busy(ms, true, "正在修复应用入口 …");
+    spinel::process::Options options;
+    options.argv = {resolve_spinel_pkg_bin(), "export", ctx->pkg.distro, ctx->pkg.pkg};
+    options.timeout_ms = 60000;
+    options.output_limit = 8192;
+    options.keep_output_tail = true;
+    options.own_process_group = true;
+    options.application = G_APPLICATION(ms->app);
+    g_autoptr(GError) error = nullptr;
+    if (!spinel::process::start(options, {}, [owner](spinel::process::Result result) {
+        g_autoptr(GtkWindow) window = GTK_WINDOW(g_weak_ref_get(&owner->win));
+        if (!window || !gtk_widget_get_realized(GTK_WIDGET(window))) return;
+        auto *state = static_cast<ManagerState *>(g_object_get_data(G_OBJECT(window), kManagerKey));
+        if (!state) return;
+        set_manager_busy(state, false, "");
+        refresh_manager_list(state);
+        const bool partial = result.ok() && result.err.find("[WARN]") != std::string::npos;
+        gtk_label_set_text(state->status, result.ok()
+            ? (partial ? "部分入口已修复，仍有入口导出失败。" : "应用入口已修复，可在此打开或通过 Alt+Space 搜索。")
+            : "入口修复失败，安装的软件和个人数据保留。");
+        if (partial) {
+            g_autofree char *valid = g_utf8_make_valid(result.err.c_str(), -1);
+            spinel_show_alert(window, "部分入口未能导出", valid);
+        }
+        if (!result.ok()) {
+            std::string detail = result.err.empty() ? result.message : result.err;
+            g_autofree char *valid = g_utf8_make_valid(detail.c_str(), -1);
+            spinel_show_alert(window, "无法修复应用入口", valid);
+        }
+    }, &error)) set_manager_busy(ms, false, error ? error->message : "无法启动入口修复。");
+}
+
 void populate_manager_rows(ManagerState *ms, const std::vector<InstalledPkg> &pkgs) {
     if (!ms || !ms->list) return;
     gtk_list_box_remove_all(ms->list);
     gtk_widget_set_visible(GTK_WIDGET(ms->list), !pkgs.empty());
     for (const auto &p : pkgs) {
+        const auto paths = container_desktop_paths(p.distro, p.desktops,
+            {fs::path(g_get_user_data_dir()) / "applications", fs::path(home_dir()) / ".local/share/applications"});
+        g_autoptr(GDesktopAppInfo) first = paths.empty() ? nullptr : g_desktop_app_info_new_from_filename(paths.front().c_str());
         GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
         gtk_widget_add_css_class(row, "windows-app-row");
 
         GtkWidget *icon = gtk_image_new_from_icon_name("package-x-generic");
+        if (first && g_app_info_get_icon(G_APP_INFO(first)))
+            gtk_image_set_from_gicon(GTK_IMAGE(icon), g_app_info_get_icon(G_APP_INFO(first)));
         gtk_image_set_pixel_size(GTK_IMAGE(icon), 28);
         gtk_box_append(GTK_BOX(row), icon);
 
@@ -253,8 +322,8 @@ void populate_manager_rows(ManagerState *ms, const std::vector<InstalledPkg> &pk
         gtk_label_set_xalign(GTK_LABEL(name_lbl), 0.0f);
         gtk_label_set_ellipsize(GTK_LABEL(name_lbl), PANGO_ELLIPSIZE_END);
 
-        std::string sub_txt = p.desktops.empty()
-            ? ("无桌面图标 · 安装包: " + p.source)
+        std::string sub_txt = paths.empty()
+            ? ("尚无可用入口，请尝试修复 · " + p.source)
             : ("已导出快捷方式: " + p.desktops);
         GtkWidget *sub_lbl = gtk_label_new(sub_txt.c_str());
         gtk_widget_add_css_class(sub_lbl, "sf-muted");
@@ -265,11 +334,40 @@ void populate_manager_rows(ManagerState *ms, const std::vector<InstalledPkg> &pk
         gtk_box_append(GTK_BOX(col), sub_lbl);
         gtk_box_append(GTK_BOX(row), col);
 
-        GtkWidget *rm_btn = gtk_button_new_with_label("卸载");
-        gtk_widget_add_css_class(rm_btn, "sf-tool-danger");
-        gtk_widget_set_valign(rm_btn, GTK_ALIGN_CENTER);
         auto *ctx = new UninstallRowCtx{ms, p};
         g_object_set_data_full(G_OBJECT(row), "pkg-ctx", ctx, +[](gpointer d) { delete static_cast<UninstallRowCtx *>(d); });
+        auto owner = std::make_shared<WeakWindowCtx>(ms->window, p);
+        if (paths.size() <= 1) {
+            auto *open = icon_button("system-run-symbolic", "打开应用");
+            gtk_widget_set_sensitive(open, first && !g_desktop_app_info_get_is_hidden(first));
+            auto *entry = new EntryCtx{owner, paths.empty() ? "" : paths.front().string()};
+            g_signal_connect_data(open, "clicked", G_CALLBACK(on_open_entry), entry,
+                +[](gpointer d, GClosure *) { delete static_cast<EntryCtx *>(d); }, GConnectFlags(0));
+            gtk_box_append(GTK_BOX(row), open);
+        } else {
+            auto *menu = gtk_menu_button_new();
+            gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(menu), "system-run-symbolic");
+            gtk_widget_set_tooltip_text(menu, "选择要打开的应用入口");
+            gtk_accessible_update_property(GTK_ACCESSIBLE(menu), GTK_ACCESSIBLE_PROPERTY_LABEL, "选择要打开的应用入口", -1);
+            gtk_widget_set_valign(menu, GTK_ALIGN_CENTER);
+            auto *popover = gtk_popover_new();
+            auto *entries = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+            for (const auto &path : paths) {
+                g_autoptr(GDesktopAppInfo) info = g_desktop_app_info_new_from_filename(path.c_str());
+                if (!info || g_desktop_app_info_get_is_hidden(info)) continue;
+                auto *button = gtk_button_new_with_label(g_app_info_get_display_name(G_APP_INFO(info)));
+                g_signal_connect_data(button, "clicked", G_CALLBACK(on_open_entry), new EntryCtx{owner, path.string()},
+                    +[](gpointer d, GClosure *) { delete static_cast<EntryCtx *>(d); }, GConnectFlags(0));
+                gtk_box_append(GTK_BOX(entries), button);
+            }
+            gtk_popover_set_child(GTK_POPOVER(popover), entries);
+            gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
+            gtk_box_append(GTK_BOX(row), menu);
+        }
+        auto *repair = icon_button("view-refresh-symbolic", "修复应用入口");
+        g_signal_connect(repair, "clicked", G_CALLBACK(on_repair_entry), ctx);
+        gtk_box_append(GTK_BOX(row), repair);
+        GtkWidget *rm_btn = icon_button("user-trash-symbolic", "卸载应用（保留个人文件和配置）", true);
         g_signal_connect(rm_btn, "clicked", G_CALLBACK(on_uninstall_btn_clicked), ctx);
 
         gtk_box_append(GTK_BOX(row), rm_btn);
@@ -425,7 +523,7 @@ void show_linux_pkg_install_window(GtkApplication *app, const fs::path &pkg_path
         if (ref->st->cancelled) {
             finish_install_ui(ref->st.get(), false, "已取消安装。");
         } else if (ok) {
-            finish_install_ui(ref->st.get(), true, "安装完成！桌面快捷方式已自动导出，可在启动器打开。");
+            finish_install_ui(ref->st.get(), true, "软件包安装完成。可在「已安装管理」中打开应用或修复入口；导出结果见上方日志。");
         } else {
             finish_install_ui(ref->st.get(), false,
                               werr ? ("安装失败: " + std::string(werr->message)) : "安装失败，请查看上方日志。");
@@ -461,8 +559,7 @@ void show_linux_pkgs_window(GtkApplication *app) {
     ms->install_btn = inst_btn;
     gtk_box_append(GTK_BOX(header), inst_btn);
 
-    GtkWidget *ref_btn = gtk_button_new_with_label("刷新");
-    gtk_widget_add_css_class(ref_btn, "sf-tool-btn");
+    GtkWidget *ref_btn = icon_button("view-refresh-symbolic", "刷新已安装应用");
     ms->refresh_btn = ref_btn;
     gtk_box_append(GTK_BOX(header), ref_btn);
     gtk_box_append(GTK_BOX(content), header);

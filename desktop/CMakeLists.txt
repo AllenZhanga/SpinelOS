@@ -516,7 +516,7 @@ if(BUILD_TESTING)
     include(cmake/Tests.cmake)
 endif()
 
-foreach(target spinel-shell spinel-webui spinel-tests)
+foreach(target spinel-shell spinel-webui spinel-files spinel-tests)
     if(TARGET ${target})
         target_link_libraries(${target} PRIVATE spinel-app-management)
     endif()

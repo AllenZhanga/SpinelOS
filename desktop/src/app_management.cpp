@@ -42,3 +42,24 @@ std::map<std::string, ContainerAppPackage> registered_container_apps(const std::
     for (const auto &id : ambiguous) result.erase(id);
     return result;
 }
+
+std::vector<std::filesystem::path> container_desktop_paths(const std::string &distro,
+    const std::string &desktops, const std::vector<std::filesystem::path> &application_dirs) {
+    namespace fs = std::filesystem;
+    std::vector<fs::path> result;
+    if (distro != "ubuntu" && distro != "fedora") return result;
+    std::istringstream input(desktops);
+    std::set<std::string> seen;
+    for (std::string stem; std::getline(input, stem, ',');) {
+        if (!token(stem, false) || !seen.insert(stem).second) continue;
+        for (const auto &directory : application_dirs) {
+            const auto path = directory / ("spinel-" + distro + "-" + stem + ".desktop");
+            std::error_code ec;
+            const auto status = fs::symlink_status(path, ec);
+            if (status.type() == fs::file_type::not_found) continue;
+            if (!ec && fs::is_regular_file(status)) result.push_back(path);
+            break;  // A higher-priority override must not fall through.
+        }
+    }
+    return result;
+}

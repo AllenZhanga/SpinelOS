@@ -21,6 +21,22 @@ void run_app_management_tests() {
     fs::create_symlink(root / "ubuntu--fixture.meta", root / "ubuntu--symlink.meta");
     EXPECT(registered_container_apps(root).size() == 3);
 
+    const auto entries = root / "entries", fallback = root / "fallback";
+    fs::create_directory(entries); fs::create_directory(fallback);
+    EXPECT(write_text_file((entries / "spinel-ubuntu-org.vendor.App.desktop").string(), "[Desktop Entry]\nType=Application\nName=Fixture\nExec=fixture\n"));
+    EXPECT(write_text_file((fallback / "spinel-ubuntu-settings.desktop").string(), "[Desktop Entry]\n"));
+    auto paths = container_desktop_paths("ubuntu", "org.vendor.App,settings,../../escape,org.vendor.App,missing", {entries, fallback});
+    EXPECT(paths.size() == 2);
+    EXPECT(paths[0] == entries / "spinel-ubuntu-org.vendor.App.desktop");
+    EXPECT(paths[1] == fallback / "spinel-ubuntu-settings.desktop");
+    EXPECT(container_desktop_paths("unknown", "org.vendor.App", {entries}).empty());
+    fs::create_symlink(root / "missing-target", entries / "spinel-ubuntu-settings.desktop");
+    EXPECT(container_desktop_paths("ubuntu", "settings", {entries, fallback}).empty());
+    fs::remove(entries / "spinel-ubuntu-settings.desktop");
+    EXPECT(write_text_file((entries / "spinel-ubuntu-settings.desktop").string(), "[Desktop Entry]\nHidden=true\n"));
+    EXPECT(container_desktop_paths("ubuntu", "settings", {entries, fallback}) ==
+        std::vector<fs::path>{entries / "spinel-ubuntu-settings.desktop"});
+
     const auto registry = fs::path(g_get_user_data_dir()) / "spinelos/linux-pkgs";
     fs::create_directories(registry);
     fs::copy_file(root / "ubuntu--fixture.meta", registry / "ubuntu--fixture.meta");

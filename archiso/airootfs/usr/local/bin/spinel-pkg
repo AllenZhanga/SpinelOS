@@ -15,6 +15,7 @@ SpinelOS 兼容容器软件包工具 (spinel-pkg)
 用法:
   spinel-pkg install <file.deb|file.rpm>   安装 .deb / .rpm 到兼容容器并导出桌面图标
   spinel-pkg uninstall <ubuntu|fedora> <pkg> 卸载容器应用并移除桌面快捷方式
+  spinel-pkg export <ubuntu|fedora> <pkg>    修复已登记应用的桌面入口（不重装）
   spinel-pkg list                          列出已安装的 .deb / .rpm 容器应用
   spinel-pkg status                        查看容器环境与工具状态
 EOF
@@ -222,6 +223,37 @@ installed_at=$(date '+%Y-%m-%d %H:%M:%S')
 EOF
 }
 
+# Runs inside the container. Only desktop files owned by the selected package
+# are exported; use exact filenames, not distrobox-export's Name/Exec search.
+export_package_desktops() {
+  local distro="$1" pkg="$2" files df stem exported=""
+  if [[ $distro == ubuntu ]]; then
+    [[ $(dpkg-query -W -f='${Status}' "$pkg") == 'install ok installed' ]] || return 1
+    files="$(dpkg -L "$pkg")" || return $?
+  else
+    files="$(rpm -ql "$pkg")" || return $?
+  fi
+  while IFS= read -r df; do
+    [[ $df =~ ^/([^/]+/)*share/applications/([a-zA-Z0-9][a-zA-Z0-9._-]*)\.desktop$ ]] || continue
+    stem="${BASH_REMATCH[2]}"
+    [[ ${#stem} -le 160 && -f $df ]] || continue
+    grep -qiE '^(NoDisplay|Hidden)[[:space:]]*=[[:space:]]*true' "$df" && continue
+    if distrobox-export --app "$df" >&2; then
+      case ",$exported," in
+        *",$stem,"*) ;;
+        *) exported="${exported:+$exported,}$stem" ;;
+      esac
+    else
+      echo "[WARN] 导出失败: $df" >&2
+    fi
+  done <<< "$files"
+  [[ -n $exported ]] || {
+    echo "没有成功导出的桌面入口：软件包可能没有 GUI，或导出失败；请查看上方原因。" >&2
+    return 1
+  }
+  printf '%s\n' "$exported"
+}
+
 cmd_install() {
   local raw_file="${1:-}"
   if [[ -z "$raw_file" || ! -f "$raw_file" ]]; then
@@ -264,18 +296,15 @@ cmd_install() {
   log "==> 正在进入 ${ctr} 容器安装 $(basename "$abs_file") ..."
 
   if [[ "$distro" == "ubuntu" ]]; then
-    distrobox enter --yes --no-tty "$ctr" -- bash -euo pipefail -s "$stage_file" "$res_file" <<'INNER_DEB'
+    { declare -f export_package_desktops; cat <<'INNER_DEB'
 pkg_host="$1"
 res_host="$2"
 tmp_pkg="/tmp/spinel-pkg-$$.deb"
-before_list="$(mktemp)"
-after_list="$(mktemp)"
-trap 'rm -f "$tmp_pkg" "$before_list" "$after_list"' EXIT
+trap 'rm -f "$tmp_pkg"' EXIT
 cp -f "$pkg_host" "$tmp_pkg"
 chmod 0644 "$tmp_pkg"
 
 pkg_name="$(dpkg-deb -f "$tmp_pkg" Package | tr -d ' \t\r\n')"
-ls -1 /usr/share/applications/*.desktop 2>/dev/null | sort > "$before_list" || true
 
 apt_proxy_opts=()
 [ -n "${http_proxy:-}" ] && apt_proxy_opts+=(-o "Acquire::http::Proxy=${http_proxy}")
@@ -314,39 +343,20 @@ if [ -n "$pkg_name" ]; then
   fi
 fi
 
-ls -1 /usr/share/applications/*.desktop 2>/dev/null | sort > "$after_list" || true
-new_desktops="$(comm -13 "$before_list" "$after_list" || true)"
-if [ -z "$new_desktops" ] && [ -n "$pkg_name" ]; then
-  new_desktops="$(dpkg -L "$pkg_name" 2>/dev/null | grep -E '^/usr/share/applications/[^/]+\.desktop$' || true)"
-fi
-
-exported=""
-while IFS= read -r df; do
-  [ -f "$df" ] || continue
-  if grep -qiE '^NoDisplay[[:space:]]*=[[:space:]]*true' "$df"; then
-    continue
-  fi
-  app_stem="$(basename "$df" .desktop)"
-  if distrobox-export --app "$app_stem" >/dev/null 2>&1; then
-    exported="${exported:+${exported},}${app_stem}"
-  fi
-done <<< "$new_desktops"
-
+exported="$(export_package_desktops ubuntu "$pkg_name")" || exported=""
 printf '%s\n%s\n' "$pkg_name" "$exported" > "$res_host"
 INNER_DEB
+    } | distrobox enter --yes --no-tty "$ctr" -- bash -euo pipefail -s "$stage_file" "$res_file"
   else
-    distrobox enter --yes --no-tty "$ctr" -- bash -euo pipefail -s "$stage_file" "$res_file" <<'INNER_RPM'
+    { declare -f export_package_desktops; cat <<'INNER_RPM'
 pkg_host="$1"
 res_host="$2"
 tmp_pkg="/tmp/spinel-pkg-$$.rpm"
-before_list="$(mktemp)"
-after_list="$(mktemp)"
-trap 'rm -f "$tmp_pkg" "$before_list" "$after_list"' EXIT
+trap 'rm -f "$tmp_pkg"' EXIT
 cp -f "$pkg_host" "$tmp_pkg"
 chmod 0644 "$tmp_pkg"
 
 pkg_name="$(rpm -qp --queryformat '%{NAME}' "$tmp_pkg" 2>/dev/null | tr -d ' \t\r\n')"
-ls -1 /usr/share/applications/*.desktop 2>/dev/null | sort > "$before_list" || true
 
 if [ ! -f /var/tmp/.spinel-desktop-deps-v3 ]; then
   sudo --preserve-env=http_proxy,https_proxy,HTTP_PROXY,HTTPS_PROXY,all_proxy,ALL_PROXY,no_proxy,NO_PROXY \
@@ -365,26 +375,10 @@ if [ -n "$pkg_name" ] && ! rpm -q "$pkg_name" >/dev/null 2>&1; then
   exit 1
 fi
 
-ls -1 /usr/share/applications/*.desktop 2>/dev/null | sort > "$after_list" || true
-new_desktops="$(comm -13 "$before_list" "$after_list" || true)"
-if [ -z "$new_desktops" ] && [ -n "$pkg_name" ]; then
-  new_desktops="$(rpm -ql "$pkg_name" 2>/dev/null | grep -E '^/usr/share/applications/[^/]+\.desktop$' || true)"
-fi
-
-exported=""
-while IFS= read -r df; do
-  [ -f "$df" ] || continue
-  if grep -qiE '^NoDisplay[[:space:]]*=[[:space:]]*true' "$df"; then
-    continue
-  fi
-  app_stem="$(basename "$df" .desktop)"
-  if distrobox-export --app "$app_stem" >/dev/null 2>&1; then
-    exported="${exported:+${exported},}${app_stem}"
-  fi
-done <<< "$new_desktops"
-
+exported="$(export_package_desktops fedora "$pkg_name")" || exported=""
 printf '%s\n%s\n' "$pkg_name" "$exported" > "$res_host"
 INNER_RPM
+    } | distrobox enter --yes --no-tty "$ctr" -- bash -euo pipefail -s "$stage_file" "$res_file"
   fi
 
   local pkg_name="" exported=""
@@ -403,8 +397,79 @@ INNER_RPM
   if [[ -n "$exported" ]]; then
     log "==> 安装完成！已导出桌面快捷方式 (${exported})，现在可在启动器或桌面直接打开。"
   else
-    log "==> 安装完成！软件包 ${pkg_name} 已安装到 ${ctr} 容器（该包未提供桌面 GUI 入口，可通过 distrobox enter ${ctr} 调用）。"
+    log "==> 安装完成！软件包 ${pkg_name} 已安装到 ${ctr} 容器（尚未导出桌面入口，可在已安装管理中修复；命令行软件可能没有 GUI 入口）。"
   fi
+}
+
+cmd_export() {
+  local distro="${1:-}" pkg="${2:-}"
+  if [[ ( "$distro" != "ubuntu" && "$distro" != "fedora" ) ||
+        ! "$pkg" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ || ${#pkg} -gt 160 ]]; then
+    err "用法: spinel-pkg export <ubuntu|fedora> <package_name>"
+    return 1
+  fi
+  local mf ctr k v record_distro="" record_pkg="" old_desktops=""
+  mf="$(meta_path_for "$distro" "$pkg")"
+  [[ -f $mf && ! -L $mf && $(wc -c < "$mf") -le 65536 ]] || {
+    err "找不到有效的应用安装登记。"; return 1;
+  }
+  local -A fields=()
+  while IFS='=' read -r k v; do
+    [[ -n $k ]] || continue
+    [[ $k =~ ^[a-z_]+$ ]] || { err "安装登记字段无效。"; return 1; }
+    [[ ! ${fields[$k]+present} ]] || { err "安装登记包含重复字段。"; return 1; }
+    fields[$k]="$v"
+  done < "$mf"
+  record_distro="${fields[distro]:-}" record_pkg="${fields[pkg]:-}"
+  old_desktops="${fields[desktops]:-}"
+  [[ $record_distro == "$distro" && $record_pkg == "$pkg" ]] || {
+    err "应用安装登记不匹配。"; return 1;
+  }
+  local d
+  local -a entries=()
+  IFS=',' read -ra entries <<< "$old_desktops"
+  for d in "${entries[@]}"; do
+    [[ -z $d || ( $d =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ && ${#d} -le 160 ) ]] || {
+      err "应用快捷方式登记无效。"; return 1;
+    }
+  done
+  check_runtime_deps
+  ctr="$([[ $distro == ubuntu ]] && echo "$UBUNTU_CTR" || echo "$FEDORA_CTR")"
+  podman container exists "$ctr" >/dev/null 2>&1 || {
+    err "兼容环境不存在，已保留安装登记。"; return 1;
+  }
+  local exported
+  # Query this package only. Desktop filenames need not match Name= or Exec=.
+  exported="$(
+    { declare -f export_package_desktops; printf '%s\n' 'export_package_desktops "$1" "$2"'; } |
+      distrobox enter --yes --no-tty "$ctr" -- bash -euo pipefail -s "$distro" "$pkg"
+  )" || return $?
+  # Verify actual host launchers before registering them. Preserve previous
+  # ownership and installation facts; partial export must not orphan old entries.
+  local combined="$old_desktops" app_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+  IFS=',' read -ra entries <<< "$exported"
+  for d in "${entries[@]}"; do
+    [[ $d =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ && ${#d} -le 160 ]] || return 1
+    [[ -f $app_dir/$ctr-$d.desktop || -f $HOME/.local/share/applications/$ctr-$d.desktop ]] || {
+      err "导出工具未生成可用的宿主机入口，已保留原登记。"; return 1;
+    }
+    case ",$combined," in
+      *",$d,"*) ;;
+      *) combined="${combined:+$combined,}$d" ;;
+    esac
+  done
+  local temp
+  temp="$(mktemp "$DATA_DIR/.export-XXXXXX")"
+  for k in "${!fields[@]}"; do
+    [[ $k == desktops ]] && continue
+    printf '%s=%s\n' "$k" "${fields[$k]}"
+  done > "$temp"
+  printf 'desktops=%s\n' "$combined" >> "$temp"
+  mv -f -- "$temp" "$mf"
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$app_dir" >/dev/null 2>&1 || true
+  fi
+  log "已修复应用入口，可在应用中心「我的应用」和 Alt+Space 启动器中打开。"
 }
 
 cmd_list() {
@@ -506,6 +571,10 @@ case "$sub" in
   install)
     shift
     cmd_install "$@"
+    ;;
+  export)
+    shift
+    cmd_export "$@"
     ;;
   uninstall)
     shift
