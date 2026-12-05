@@ -56,10 +56,10 @@ Most Arch derivatives simply bundle themes or pre-installed packages on top of K
   - **Granular Settings**: Network/Wi-Fi/VPN & Bluetooth, Display & scaling, Audio & Power, interactive global shortcut recording (synced to `labwc`), Btrfs `snapper` snapshots, and categorized Security & Permissions.
 
 ### 3. AI-Native OS Infrastructure & Parallel Sandbox
-> Full specification and CLI usage: [docs/AI_OS_GUIDE.md](docs/AI_OS_GUIDE.md) · [docs/AI_OS_PLAN.md](docs/AI_OS_PLAN.md)
+> Existing tools and CLI usage: [docs/AI_OS_GUIDE.md](docs/AI_OS_GUIDE.md) · [docs/AI_OS_PLAN.md](docs/AI_OS_PLAN.md). New system assistant architecture and 24 person-hour validation plan: [proposal under review](docs/SYSTEM_ASSISTANT_PLAN.md), not implemented.
 
 - **Top-Bar AI Dynamic Island**: Automatically aggregates live coding-agent sessions (e.g., Antigravity, Codex, Claude Code, `spinel-os-mcp` tool calls, or `/proc` probes), supports instant workspace/window jumping or sandbox PiP takeover, and surfaces **Tier 3 interactive approval cards** (`Allow`, `Snapshot + Allow`, `Run in Sandbox`, `Deny`).
-- **`spinel-os-mcp` Gateway (`stdio`) & One-Click Setup**: Exposes 18 OS capabilities (desktop context, screenshots, clipboard, Doctor diagnostics, sandbox launch, Btrfs checkpoints, service control) guarded by `Tier 0–3` permissions and denoised audit logging. Configure **Antigravity** (`~/.gemini/config/mcp_config.json`), **Codex**, **Claude Code**, **DeepSeekHarness**, or **Gemini CLI** non-destructively via **Settings → Permissions & Security** or `spinel-agent-ctl mcp-install <client>`.
+- **`spinel-os-mcp` Gateway (`stdio`) & One-Click Setup**: Registers 22 tools for desktop context, screenshots, clipboard, diagnostics, sandbox launch, checkpoints and other OS operations; see the guide for permissions and auditing. These tools do not yet include the proposed task-bound computer controls. Configure **Antigravity** (`~/.gemini/config/mcp_config.json`), **Codex**, **Claude Code**, **DeepSeekHarness**, or **Gemini CLI** non-destructively via **Settings → Permissions & Security** or `spinel-agent-ctl mcp-install <client>`.
 - **Parallel Sandbox (`spinel-sandbox`) & Cloud Relay**: Isolated sandboxed desktop sessions with PiP preview, network/clipboard toggles, plus optional `spinel-relay` ([server/spinel-relay](server/spinel-relay)) for remote session continuity and cloud OTA distribution.
 
 ### 4. Ready-to-Play PC & Handheld Gaming

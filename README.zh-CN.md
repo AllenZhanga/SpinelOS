@@ -58,10 +58,10 @@
   - **[默认应用](docs/DEFAULT_APPLICATIONS.md)**：按 Linux MIME 标准选择默认浏览器和常见文件类型的打开应用，统一系统打开入口，升级保留账户选择。
 
 ### 3. AI 原生 OS 基础设施与平行沙箱
-> 完整使用与排查说明见 [docs/AI_OS_GUIDE.md](docs/AI_OS_GUIDE.md) · [docs/AI_OS_PLAN.md](docs/AI_OS_PLAN.md)
+> 已有工具使用与排查见 [docs/AI_OS_GUIDE.md](docs/AI_OS_GUIDE.md) · [docs/AI_OS_PLAN.md](docs/AI_OS_PLAN.md)。新增[系统助手架构与 24 人时验证计划](docs/SYSTEM_ASSISTANT_PLAN.md)仍是待审查方案，尚未实现。
 
 - **顶栏 AI 灵动岛**：实时聚合运行中的 AI Coding 会话（自动识别 Antigravity、Codex、Claude Code、`spinel-os-mcp` 工具调用及 `/proc` 探针），支持一键跳转对应窗口/工作区或沙箱 PiP 接管，并弹出 **Tier 3 交互审批卡片**（允许 / 快照后允许 / 沙箱运行 / 拒绝）。
-- **`spinel-os-mcp` (`stdio`) 与一键无损写入配置**：向外部 Agent 暴露 18 项受控系统能力（桌面上下文、截图、剪贴板、体检、沙箱、Btrfs 还原点、本地服务控制），配合 `Tier 0–3` 分级权限与去噪审计日志；支持在 **系统设置 → 权限与安全** 或 `spinel-agent-ctl mcp-install <client>` 一键无损写入 **Antigravity**（`~/.gemini/config/mcp_config.json`）、**Codex**、**Claude Code**、**DeepSeekHarness**、**Gemini CLI** 配置。
+- **`spinel-os-mcp` (`stdio`) 与一键无损写入配置**：当前注册 22 项工具，覆盖上下文、截图、剪贴板、体检、沙箱、还原点等操作，权限和审计见操作手册；尚不包含新方案的任务级桌面操作工具。支持在 **系统设置 → 权限与安全** 或 `spinel-agent-ctl mcp-install <client>` 一键无损写入 **Antigravity**（`~/.gemini/config/mcp_config.json`）、**Codex**、**Claude Code**、**DeepSeekHarness**、**Gemini CLI** 配置。
 - **平行沙箱 (`spinel-sandbox`) 与 Cloud Relay**：支持隔离桌面环境与画中画预览、网络/剪贴板开关，并可搭配 [server/spinel-relay](server/spinel-relay) 实现远程桌面连续性与云端 OTA 分发。
 
 ### 4. 开箱即用的 PC / 掌机游戏环境

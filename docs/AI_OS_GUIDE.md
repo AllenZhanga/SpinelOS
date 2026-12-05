@@ -1,5 +1,7 @@
 # Spinel AI OS 操作与验证手册 (`AI_OS_GUIDE`)
 
+> 系统助手的新执行闭环仍是[待审查方案](SYSTEM_ASSISTANT_PLAN.md)，不属于下述现有工具能力。尤其不要把启动沙箱、PiP 人工输入或通用 MCP 权限等同于已具备框架派单、任务级桌面控制及强接管。
+
 本手册面向 SpinelOS 用户与开发者，说明如何管理 **AI Agent 会话感知、灵动岛、Task Inbox、`spinel-os-mcp`、分级权限审计、GameMode 显存协同与远程连续性**，以及如何通过 `spinel-agent-ctl doctor` 快速自检整条链路。
 
 ---
@@ -65,7 +67,7 @@ spinel-agent-ctl doctor
 spinel-agent-ctl doctor --json
 ```
 
-自检覆盖 8 个关键节点：`agent_bus` Socket 连通性、`desktop_context` 合成器窗口/工作区钩子、`spinel-os-mcp` stdio 握手与 19 工具声明、`agent_tracker` 目录与 `/proc` 探针、`task_inbox` 读写、`perms_audit` 配置与日志、`os_primitives`（`grim` / `bwrap` / `spinel-sandbox` / `snapper`）及本地服务（`ollama` / `spinel-vllm` / `docker`）。
+自检覆盖 8 个关键节点：`agent_bus` Socket 连通性、`desktop_context` 合成器窗口/工作区钩子、`spinel-os-mcp` stdio 握手与工具声明（当前注册 22 项）、`agent_tracker` 目录与 `/proc` 探针、`task_inbox` 读写、`perms_audit` 配置与日志、`os_primitives`（`grim` / `bwrap` / `spinel-sandbox` / `snapper`）及本地服务（`ollama` / `spinel-vllm` / `docker`）。
 
 同时也可在桌面打开 **「Spinel Doctor」** 查看「**AI OS 总线与 MCP 网关**」体检条目。
 
@@ -103,10 +105,11 @@ spinel-agent-ctl mcp-snippet claude
 
 ---
 
-## 五、`spinel-os-mcp` 开放工具列表（19 项）
+## 五、`spinel-os-mcp` 开放工具列表（22 项）
 
 - **会话与待办（Tier 0）**：`agent_report`、`agent_list`、`todo_list`、`todo_create`、`todo_claim`、`todo_complete`
 - **桌面情境与代理（Tier 0 / Tier 1）**：`desktop_get_context`、`proxy_status`、`clipboard_recent`、`screenshot_capture`（支持 PNG Base64 多模态回传）、`doctor_diagnose`、`logs_tail`
 - **瞬态交互界面（Tier 0 · Ephemeral UI）**：`ui_present_surface`（声明式渲染 `summary`、`kv_metrics`、`diff`、`table_preview`、`image_compare`、`controls`、`note` 并返回用户勾选结果）
-- **安全沙箱与还原点（Tier 0 / Tier 2）**：`sandbox_status`、`sandbox_launch`、`snapshot_checkpoint`
+- **安全沙箱与还原点（Tier 0 / Tier 2）**：`sandbox_status`、`sandbox_launch`、`sandbox_diff_surface`、`snapshot_checkpoint`
 - **宿主机与交互审批（Tier 3）**：`workspace_focus`、`service_control`（`ollama` / `vllm` / `docker` / `cups`，其中 `status` 为 Tier 0）、`request_user_approval`
+- **桌面组件**：`desktop_pin_widget`、`desktop_remove_widget`；具体调用限制以实现与审计记录为准，不把工具注册等同于任务级隔离。

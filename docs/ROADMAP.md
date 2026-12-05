@@ -1,5 +1,7 @@
 # SpinelOS 演进路线图 (`ROADMAP`)
 
+> **当前优先级（2026-12-06）**：先审查[系统助手：持久化沙箱执行方案与 24 人时验证](SYSTEM_ASSISTANT_PLAN.md)，本轮不开发。下文是此前方向储备，不作为已实现清单或并行开发授权；其中时间、覆盖率和“可逆”等目标尚未由本轮试验证明。当前不做登录态复制、主桌面多 seat、长期记忆及 OTA。
+
 > **愿景定位**：将 SpinelOS 打造成面向 Agent 时代的 **下一代可逆桌面操作系统宿主（Office + Game + AI-Native OS Host）** —— 不靠塞入聊天侧边栏“装饰 AI”，而是通过 **「按需瞬间生成的瞬态界面（Ephemeral / Generative UI）」** 与 **「以异步监督与拍板为核心的人机交互转移」**，让普通桌面真正具备执行力、隔离安全性与零恐惧后悔药。
 
 > 当前底座架构审计、接入规范与视觉标准见 [ARCHITECTURE_AUDIT.md](ARCHITECTURE_AUDIT.md)、[AI_OS_PLAN.md](AI_OS_PLAN.md)、[AI_OS_GUIDE.md](AI_OS_GUIDE.md) 与 [UI_SPEC.md](UI_SPEC.md)。（历史重构步骤均已落地并封存，本路线图聚焦 2026-12 起的新一阶段产品与技术演进。）
