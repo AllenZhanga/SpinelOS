@@ -1,4 +1,5 @@
 #include "test_harness.hpp"
+#include "files_ops.hpp"
 #include "greeter_ipc.hpp"
 #include "steam_runtime.hpp"
 #include "windows_runtime.hpp"
@@ -1219,6 +1220,79 @@ void test_greeter_ipc() {
     ::unlink(sock_path.c_str());
 }
 
+void test_portable_app_url_scheme_detection() {
+    using namespace spinel::files;
+
+    std::error_code ec;
+    fs::path base = fs::temp_directory_path() / ("spinel-scheme-test-" + std::to_string(::getpid()));
+    fs::remove_all(base, ec);
+
+    // 1. Multi-scheme input parsing & safety filtering
+    auto multi = parse_url_schemes_input("antigravity://, https:// , feishu; lark 123bad");
+    EXPECT(multi.size() == 3);
+    EXPECT(multi[0] == "antigravity" && multi[1] == "feishu" && multi[2] == "lark");
+
+    // 2. Unquoted vs quoted Exec= formatting (keeps xdg-open first_word working)
+    EXPECT(format_desktop_exec_path("/home/user/Downloads/Antigravity-x64/antigravity") ==
+           "/home/user/Downloads/Antigravity-x64/antigravity");
+    EXPECT(format_desktop_exec_path("/home/user/My Apps/antigravity") ==
+           "\"/home/user/My Apps/antigravity\"");
+
+    std::string desk = build_user_desktop_entry_content(
+        "/opt/Antigravity/antigravity", "Antigravity", "antigravity", "antigravity, antigravity-alt", false);
+    EXPECT(desk.find("Exec=/opt/Antigravity/antigravity %U\n") != std::string::npos);
+    EXPECT(desk.find("MimeType=x-scheme-handler/antigravity;x-scheme-handler/antigravity-alt;\n") != std::string::npos);
+
+    // 3. Nearby .desktop scheme detection
+    fs::path app1 = base / "app_desktop";
+    fs::create_directories(app1, ec);
+    EXPECT(write_text_file((app1 / "demo.desktop").string(),
+                           "[Desktop Entry]\nName=Demo\nMimeType=text/plain;x-scheme-handler/cursor;\n"));
+    auto d1 = detect_app_url_schemes(app1 / "cursor");
+    EXPECT(d1.size() == 1 && d1[0] == "cursor");
+
+    // 4. Unpacked Electron resources/app/product.json urlProtocol detection
+    fs::path app2 = base / "app_product";
+    fs::create_directories(app2 / "resources/app", ec);
+    EXPECT(write_text_file((app2 / "resources/app/product.json").string(),
+                           "{\"nameShort\":\"Code\",\"urlProtocol\":\"vscode\"}\n"));
+    auto d2 = detect_app_url_schemes(app2 / "code");
+    EXPECT(d2.size() == 1 && d2[0] == "vscode");
+
+    // 5. Packed Electron resources/app.asar package.json name detection
+    fs::path app3 = base / "app_asar";
+    fs::create_directories(app3 / "resources", ec);
+    std::string pkg = R"({"name":"antigravity","productName":"Antigravity"})";
+    std::string header_json = std::string(R"({"files":{"package.json":{"size":)") +
+                              std::to_string(pkg.size()) + R"(,"offset":"0"}}})";
+    auto pad4 = [](uint32_t n) -> uint32_t { return (n + 3u) & ~3u; };
+    uint32_t jlen = static_cast<uint32_t>(header_json.size());
+    uint32_t jaligned = pad4(jlen);
+    uint32_t pickle_sz = 8u + jaligned;
+    auto push_u32 = [](std::string &buf, uint32_t v) {
+        buf.push_back(static_cast<char>(v & 0xFF));
+        buf.push_back(static_cast<char>((v >> 8) & 0xFF));
+        buf.push_back(static_cast<char>((v >> 16) & 0xFF));
+        buf.push_back(static_cast<char>((v >> 24) & 0xFF));
+    };
+    std::string asar_bytes;
+    push_u32(asar_bytes, 4u);
+    push_u32(asar_bytes, pickle_sz);
+    push_u32(asar_bytes, pickle_sz - 4u);
+    push_u32(asar_bytes, jlen);
+    asar_bytes += header_json;
+    asar_bytes.append(jaligned - jlen, '\0');
+    asar_bytes += pkg;
+    {
+        std::ofstream ofs(app3 / "resources/app.asar", std::ios::binary);
+        ofs.write(asar_bytes.data(), static_cast<std::streamsize>(asar_bytes.size()));
+    }
+    auto d3 = detect_app_url_schemes(app3 / "antigravity");
+    EXPECT(d3.size() == 1 && d3[0] == "antigravity");
+
+    fs::remove_all(base, ec);
+}
+
 
 }  // namespace
 
@@ -1241,6 +1315,7 @@ void run_core_tests() {
     test_steam_library();
     test_async_tasks_and_files_ops();
     test_greeter_ipc();
+    test_portable_app_url_scheme_detection();
     run_store_tests();
     run_app_management_tests();
 }
