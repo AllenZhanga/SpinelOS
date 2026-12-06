@@ -18,67 +18,22 @@ namespace spinel::files {
 namespace {
 
 std::string extract_asar_png_icon(const fs::path &asar_path, const std::string &slug) {
-    std::ifstream ifs(asar_path, std::ios::binary | std::ios::ate);
-    if (!ifs.is_open()) return "";
-    std::streamsize total_sz = ifs.tellg();
-    if (total_sz < 32) return "";
-    ifs.seekg(0, std::ios::beg);
-
-    uint8_t hdr[16]{};
-    if (!ifs.read(reinterpret_cast<char *>(hdr), 16)) return "";
-    auto u32le = [](const uint8_t *p) -> uint32_t {
-        return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
-               (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
-    };
-    uint32_t pickle_sz = u32le(hdr + 4);
-    uint32_t jlen = u32le(hdr + 12);
-    if (jlen == 0 || jlen > 4u * 1024u * 1024u || 8ULL + pickle_sz > static_cast<uint64_t>(total_sz)) {
+    std::string matched, bytes;
+    if (!read_asar_entry_bytes(asar_path, {"icon.png", "code.png", "logo.png", "app.png"},
+                               4ULL * 1024 * 1024, matched, bytes)) {
         return "";
     }
+    static const uint8_t kPngMagic[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+    if (bytes.size() < 16 || std::memcmp(bytes.data(), kPngMagic, 8) != 0) return "";
 
-    std::string jstr(jlen, '\0');
-    if (!ifs.read(&jstr[0], jlen)) return "";
-    uint64_t base_offset = 8ULL + pickle_sz;
-
-    for (const char *key : {"\"icon.png\":{", "\"code.png\":{", "\"logo.png\":{", "\"app.png\":{"}) {
-        size_t pos = jstr.find(key);
-        if (pos == std::string::npos) continue;
-        size_t obj_start = jstr.find('{', pos);
-        size_t obj_end = jstr.find('}', obj_start);
-        if (obj_start == std::string::npos || obj_end == std::string::npos) continue;
-        std::string sub = jstr.substr(obj_start, obj_end - obj_start + 1);
-
-        auto find_uint = [&](const char *field, uint64_t &out_val) -> bool {
-            size_t fp = sub.find(field);
-            if (fp == std::string::npos) return false;
-            fp = sub.find(':', fp);
-            if (fp == std::string::npos) return false;
-            ++fp;
-            while (fp < sub.size() && (sub[fp] == ' ' || sub[fp] == '"')) ++fp;
-            if (fp >= sub.size() || !std::isdigit(static_cast<unsigned char>(sub[fp]))) return false;
-            out_val = std::strtoull(sub.c_str() + fp, nullptr, 10);
-            return true;
-        };
-
-        uint64_t sz = 0, off = 0;
-        if (!find_uint("\"size\"", sz) || !find_uint("\"offset\"", off)) continue;
-        if (sz < 16 || sz > 4ULL * 1024 * 1024 || base_offset + off + sz > static_cast<uint64_t>(total_sz)) continue;
-
-        std::string bytes(sz, '\0');
-        ifs.seekg(static_cast<std::streamoff>(base_offset + off), std::ios::beg);
-        if (!ifs.read(&bytes[0], static_cast<std::streamsize>(sz))) continue;
-        static const uint8_t kPngMagic[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
-        if (std::memcmp(bytes.data(), kPngMagic, 8) != 0) continue;
-
-        std::error_code ec;
-        fs::path icon_dir = fs::path(home_dir()) / ".local/share/icons/hicolor/256x256/apps";
-        fs::create_directories(icon_dir, ec);
-        fs::path out_png = icon_dir / ("spinelos-user-" + slug + ".png");
-        std::ofstream ofs(out_png, std::ios::binary);
-        if (ofs.is_open()) {
-            ofs.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-            return out_png.string();
-        }
+    std::error_code ec;
+    fs::path icon_dir = fs::path(home_dir()) / ".local/share/icons/hicolor/256x256/apps";
+    fs::create_directories(icon_dir, ec);
+    fs::path out_png = icon_dir / ("spinelos-user-" + slug + ".png");
+    std::ofstream ofs(out_png, std::ios::binary);
+    if (ofs.is_open()) {
+        ofs.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        return out_png.string();
     }
     return "";
 }
@@ -176,12 +131,23 @@ void show_add_to_app_center_dialog(GtkWindow *parent,
     gtk_widget_add_css_class(name_entry, "sf-entry");
     gtk_editable_set_text(GTK_EDITABLE(name_entry), guess_friendly_app_name(target).c_str());
 
-    GtkWidget *scheme_lbl = gtk_label_new("URL 协议（选填，例如 antigravity，用于浏览器登录回调）");
+    GtkWidget *scheme_lbl = gtk_label_new("URL 协议（可自动识别，多个可用逗号分隔，如 antigravity）");
     gtk_widget_set_halign(scheme_lbl, GTK_ALIGN_START);
     gtk_widget_add_css_class(scheme_lbl, "sf-muted");
     GtkWidget *scheme_entry = gtk_entry_new();
     gtk_widget_add_css_class(scheme_entry, "sf-entry");
     gtk_entry_set_placeholder_text(GTK_ENTRY(scheme_entry), "留空则只创建普通应用快捷方式");
+    {
+        auto detected_schemes = detect_app_url_schemes(target);
+        if (!detected_schemes.empty()) {
+            std::string prefill;
+            for (size_t i = 0; i < detected_schemes.size(); ++i) {
+                if (i > 0) prefill += ", ";
+                prefill += detected_schemes[i];
+            }
+            gtk_editable_set_text(GTK_EDITABLE(scheme_entry), prefill.c_str());
+        }
+    }
 
     GtkWidget *term_chk = gtk_check_button_new_with_label("在终端中运行（CLI 脚本或命令行程序勾选）");
     std::string ext_low = to_lower_copy(target.extension().string());
@@ -229,7 +195,8 @@ void show_add_to_app_center_dialog(GtkWindow *parent,
         for (char &ch : app_name) {
             if (ch == '\n' || ch == '\r') ch = ' ';
         }
-        std::string scheme = sanitize_url_scheme(gtk_editable_get_text(GTK_EDITABLE(c->scheme_entry)));
+        std::string schemes_raw = trim_copy(gtk_editable_get_text(GTK_EDITABLE(c->scheme_entry)));
+        auto schemes = parse_url_schemes_input(schemes_raw);
         bool in_term = gtk_check_button_get_active(GTK_CHECK_BUTTON(c->term_chk)) == TRUE;
 
         std::error_code ec;
@@ -243,36 +210,15 @@ void show_add_to_app_center_dialog(GtkWindow *parent,
         fs::path desk_path = user_desktop_entry_path(c->target);
         std::string desk_id = desk_path.filename().string();
 
-        std::string exe_str = c->target.string();
-        std::string quoted_exe;
-        quoted_exe.reserve(exe_str.size() + 4);
-        quoted_exe += '"';
-        for (char ch : exe_str) {
-            if (ch == '"' || ch == '\\') quoted_exe += '\\';
-            quoted_exe += ch;
-        }
-        quoted_exe += '"';
-
         std::string slug = sanitize_app_slug(c->target.filename().string());
         std::string icon = find_nearby_app_icon(c->target, slug);
-        std::ostringstream oss;
-        oss << "[Desktop Entry]\n"
-            << "Name=" << app_name << "\n"
-            << "Exec=" << quoted_exe << " %U\n"
-            << "Path=" << c->target.parent_path().string() << "\n"
-            << "Icon=" << icon << "\n"
-            << "Terminal=" << (in_term ? "true" : "false") << "\n"
-            << "Type=Application\n"
-            << "Categories=Utility;Application;\n"
-            << "StartupWMClass=" << app_name << "\n";
-        if (!scheme.empty()) {
-            oss << "MimeType=x-scheme-handler/" << scheme << ";\n";
-        }
+        std::string desk_content = build_user_desktop_entry_content(
+            c->target, app_name, icon, schemes_raw, in_term);
 
         std::ofstream ofs(desk_path);
         bool ok = ofs.is_open();
         if (ok) {
-            ofs << oss.str();
+            ofs << desk_content;
             ofs.close();
         }
         GtkWindow *owner_parent = c->parent;
@@ -289,15 +235,24 @@ void show_add_to_app_center_dialog(GtkWindow *parent,
             int rc = 1;
             run_argv_capture({"update-desktop-database", apps_dir.string()}, out, rc);
         }
-        if (!scheme.empty() && has_executable("xdg-mime")) {
-            std::string out;
-            int rc = 1;
-            run_argv_capture({"xdg-mime", "default", desk_id, "x-scheme-handler/" + scheme}, out, rc);
+        if (!schemes.empty() && has_executable("xdg-mime")) {
+            for (const auto &s : schemes) {
+                std::string out;
+                int rc = 1;
+                run_argv_capture({"xdg-mime", "default", desk_id, "x-scheme-handler/" + s}, out, rc);
+            }
         }
         notify_shell_apps_changed();
         if (owner_status) {
             std::string msg = "已添加到应用中心与 Alt+Space 启动器: " + app_name;
-            if (!scheme.empty()) msg += "（已绑定 " + scheme + "://）";
+            if (!schemes.empty()) {
+                msg += "（已绑定 ";
+                for (size_t i = 0; i < schemes.size(); ++i) {
+                    if (i > 0) msg += ", ";
+                    msg += schemes[i] + "://";
+                }
+                msg += "）";
+            }
             gtk_label_set_text(owner_status, msg.c_str());
         }
     };
