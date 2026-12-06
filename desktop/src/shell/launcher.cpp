@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace shell_internal {
@@ -186,25 +187,42 @@ void populate_launcher_results(NativeShellState *ns, const std::string &query) {
     std::string widget_query;
     std::string ai_query = raw_trimmed;
     if (!raw_trimmed.empty()) {
-        if (raw_trimmed.rfind("微件 ", 0) == 0 || raw_trimmed.rfind("微件：", 0) == 0 || raw_trimmed.rfind("微件:", 0) == 0) {
-            explicit_widget = true;
-            widget_query = trim_copy(raw_trimmed.substr(raw_trimmed.rfind("微件 ", 0) == 0 ? 7 : 7));
-            if (widget_query.empty() && raw_trimmed.size() > 6) widget_query = trim_copy(raw_trimmed.substr(6));
-        } else if (q.rfind("widget ", 0) == 0) {
-            explicit_widget = true;
-            widget_query = trim_copy(raw_trimmed.substr(7));
-        } else if (q.rfind("w: ", 0) == 0 || q.rfind("w:", 0) == 0) {
-            explicit_widget = true;
-            widget_query = trim_copy(raw_trimmed.substr(2));
-        } else if (raw_trimmed[0] == '?') {
-            explicit_ai = true;
-            ai_query = trim_copy(raw_trimmed.substr(1));
-        } else if (raw_trimmed.rfind("？", 0) == 0) {
-            explicit_ai = true;
-            ai_query = trim_copy(raw_trimmed.substr(3));
-        } else if (q.rfind("ai ", 0) == 0) {
-            explicit_ai = true;
-            ai_query = trim_copy(raw_trimmed.substr(3));
+        static constexpr std::string_view kUtf8WidgetPrefixes[] = {
+            "微件 ", "微件：", "微件:",
+            "捏微件 ", "捏微件：", "捏微件:",
+            "小组件 ", "小组件：", "小组件:",
+            "捏一个", "捏个"
+        };
+        static constexpr std::string_view kAsciiWidgetPrefixes[] = {
+            "widget ", "widget:", "w: ", "w:"
+        };
+        for (std::string_view pfx : kUtf8WidgetPrefixes) {
+            if (raw_trimmed.rfind(pfx.data(), 0) == 0) {
+                explicit_widget = true;
+                widget_query = trim_copy(raw_trimmed.substr(pfx.size()));
+                break;
+            }
+        }
+        if (!explicit_widget) {
+            for (std::string_view pfx : kAsciiWidgetPrefixes) {
+                if (q.rfind(pfx.data(), 0) == 0) {
+                    explicit_widget = true;
+                    widget_query = trim_copy(raw_trimmed.substr(pfx.size()));
+                    break;
+                }
+            }
+        }
+        if (!explicit_widget) {
+            if (raw_trimmed[0] == '?') {
+                explicit_ai = true;
+                ai_query = trim_copy(raw_trimmed.substr(1));
+            } else if (raw_trimmed.rfind("？", 0) == 0) {
+                explicit_ai = true;
+                ai_query = trim_copy(raw_trimmed.substr(3));
+            } else if (q.rfind("ai ", 0) == 0) {
+                explicit_ai = true;
+                ai_query = trim_copy(raw_trimmed.substr(3));
+            }
         }
     }
 
@@ -274,14 +292,23 @@ void populate_launcher_results(NativeShellState *ns, const std::string &query) {
         gtk_list_box_append(GTK_LIST_BOX(ns->launcher_list), row);
     };
 
-    const bool show_widget_row = explicit_widget ||
-        (!q.empty() && (q.find("微件") != std::string::npos || q.find("widget") != std::string::npos));
+    auto has_widget_kw = [&]() {
+        static constexpr const char *kKws[] = {
+            "微件", "小组件", "widget", "捏一个", "捏个",
+            "倒计时", "番茄钟", "网速", "投递盒", "桌面时钟", "桌面便签", "待办清单"
+        };
+        for (const char *kw : kKws) {
+            if (q.find(kw) != std::string::npos) return true;
+        }
+        return false;
+    };
+    const bool show_widget_row = explicit_widget || (!q.empty() && has_widget_kw());
     if (show_widget_row) {
         std::string wdesc = explicit_widget ? widget_query : raw_trimmed;
         append_action_row(
-            wdesc.empty() ? "✦ 捏出桌面常驻微件（输入：GPU监控 / 25分钟倒计时 / 图片转WebP）"
+            wdesc.empty() ? "✦ 捏出桌面常驻微件（GPU监控 / 15分钟倒计时 / 网速 / 磁盘 / 待办清单 / 文件打包）"
                           : ("✦ 捏出桌面常驻微件: " + wdesc),
-            "实时生成玻璃态桌面小组件，钉在壁纸右上角（支持拖拽与右击融化移除）",
+            "实时生成玻璃态桌面小组件，钉在壁纸上（直接拖拽移动 · 右上角 × 融化移除）",
             wdesc.empty() ? "widget:add:system_hud" : ("widget:forge:" + wdesc),
             "钉到桌面 ↵",
             "",

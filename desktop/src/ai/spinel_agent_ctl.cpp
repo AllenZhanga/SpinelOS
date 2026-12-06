@@ -614,10 +614,11 @@ int main(int argc, char **argv) {
         std::string raw_out, err;
         const std::string sys =
             "Compile the user request into ONE SpinelOS desktop widget JSON object and output raw JSON ONLY: "
-            "{\"kind\":\"system_hud|clock_countdown|agent_radar|sticky_note|command_watch|drop_tool\","
-            "\"title\":\"short title\",\"subtitle\":\"short hint\",\"content\":\"note body if sticky_note\","
-            "\"command\":\"safe read-only command if command_watch (nvidia-smi/df/free/ss/docker ps/ip/sensors)\","
-            "\"duration_sec\":1500}";
+            "{\"kind\":\"system_hud|live_clock|clock_countdown|net_speed|agent_radar|checklist|sticky_note|command_watch|drop_tool\","
+            "\"title\":\"short title\",\"subtitle\":\"short hint\","
+            "\"content\":\"note body if sticky_note; newline-separated '[ ] item' lines if checklist; webp|png|jpg|zip|sha256 if drop_tool\","
+            "\"command\":\"safe read-only command if command_watch (nvidia-smi/df/free/ss/docker ps/docker stats --no-stream/ip/sensors/lsblk/uptime/ps/nmcli dev status/systemctl --failed/journalctl/uname/date/hostname/nproc)\","
+            "\"duration_sec\":1500,\"accent\":\"#38bdf8\"}";
         if (!trim_copy(prompt).empty() && run_ctl_llm_prompt(sys, prompt, 256, 10000, raw_out, err)) {
             size_t b = raw_out.find('{');
             size_t e = raw_out.rfind('}');
@@ -630,6 +631,7 @@ int main(int argc, char **argv) {
                     else if (k == "subtitle") ai_spec.subtitle = v;
                     else if (k == "content") ai_spec.content = v;
                     else if (k == "command") ai_spec.command = v;
+                    else if (k == "accent" && v.size() == 7 && v[0] == '#') ai_spec.accent = v;
                     else if (k == "duration_sec") {
                         int d = static_cast<int>(spinel::ai::json_scalar_i64(v, 1500));
                         if (d >= 10 && d <= 86400) ai_spec.duration_sec = d;

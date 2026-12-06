@@ -207,8 +207,8 @@ constexpr McpToolDef kMcpTools[] = {
     },
     {
         "desktop_pin_widget",
-        "Pin a live glass desktop widget onto the SpinelOS wallpaper (system_hud, clock_countdown, agent_radar, sticky_note, command_watch, drop_tool).",
-        R"({"type":"object","properties":{"id":{"type":"string"},"kind":{"type":"string"},"title":{"type":"string"},"subtitle":{"type":"string"},"content":{"type":"string"},"command":{"type":"string"},"duration_sec":{"type":"integer"}}})"
+        "Pin a live glass desktop widget onto the SpinelOS wallpaper (system_hud, live_clock, clock_countdown, net_speed, agent_radar, checklist, sticky_note, command_watch, drop_tool).",
+        R"({"type":"object","properties":{"id":{"type":"string"},"kind":{"type":"string"},"title":{"type":"string"},"subtitle":{"type":"string"},"content":{"type":"string"},"command":{"type":"string"},"duration_sec":{"type":"integer"},"accent":{"type":"string"}}})"
     },
     {
         "desktop_remove_widget",

@@ -7,6 +7,7 @@
 #include "common.hpp"
 #include "desktop_widgets_model.hpp"
 #include "process_task.hpp"
+#include "system_control.hpp"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -45,8 +46,15 @@ struct TelemetrySample {
     int gpu_temp_c = -1;
 };
 
+struct NetSpeedSample {
+    double rx_bps = 0.0;
+    double tx_bps = 0.0;
+    std::string iface;
+};
+
 struct WidgetCardRuntime {
     spinel::widgets::DesktopWidgetSpec spec;
+    NativeShellState *ns = nullptr;
     GtkWidget *card = nullptr;
     GtkWidget *primary_lbl = nullptr;
     GtkWidget *secondary_lbl = nullptr;
@@ -62,6 +70,10 @@ struct WidgetCardRuntime {
     std::shared_ptr<std::atomic<bool>> watch_in_flight = std::make_shared<std::atomic<bool>>(false);
     int drag_start_x = 0;
     int drag_start_y = 0;
+    double drag_ptr_start_x = 0.0;
+    double drag_ptr_start_y = 0.0;
+    bool dragging = false;
+    bool drag_moved = false;
 };
 
 struct WidgetTransientState {
@@ -77,6 +89,11 @@ struct WidgetsRuntime {
     std::vector<std::unique_ptr<WidgetCardRuntime>> cards;
     unsigned long long prev_cpu_total = 0;
     unsigned long long prev_cpu_idle = 0;
+    unsigned long long prev_net_rx = 0;
+    unsigned long long prev_net_tx = 0;
+    int64_t prev_net_ms = 0;
+    int dragging_count = 0;
+    bool reload_deferred = false;
     int64_t ignore_monitor_until_ms = 0;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(false);
 };
@@ -235,6 +252,149 @@ std::string format_mm_ss(int sec) {
     return buf;
 }
 
+std::string format_rate_bps(double bps) {
+    char buf[48]{};
+    if (bps < 1024.0) {
+        std::snprintf(buf, sizeof(buf), "%.0f B/s", std::max(0.0, bps));
+    } else if (bps < 1024.0 * 1024.0) {
+        std::snprintf(buf, sizeof(buf), "%.1f KB/s", bps / 1024.0);
+    } else if (bps < 1024.0 * 1024.0 * 1024.0) {
+        std::snprintf(buf, sizeof(buf), "%.2f MB/s", bps / (1024.0 * 1024.0));
+    } else {
+        std::snprintf(buf, sizeof(buf), "%.2f GB/s", bps / (1024.0 * 1024.0 * 1024.0));
+    }
+    return buf;
+}
+
+NetSpeedSample sample_host_net_speed(int64_t now_ms) {
+    NetSpeedSample sample;
+    std::ifstream ifs("/proc/net/dev");
+    if (!ifs.is_open()) return sample;
+
+    std::string line;
+    unsigned long long total_rx = 0;
+    unsigned long long total_tx = 0;
+    unsigned long long top_bytes = 0;
+    while (std::getline(ifs, line)) {
+        auto colon = line.find(':');
+        if (colon == std::string::npos) continue;
+        std::string iface = trim_copy(line.substr(0, colon));
+        if (iface == "lo" || iface.rfind("docker", 0) == 0 ||
+            iface.rfind("veth", 0) == 0 || iface.rfind("br-", 0) == 0) {
+            continue;
+        }
+        std::istringstream iss(line.substr(colon + 1));
+        unsigned long long rx_bytes = 0, rx_pkts = 0, rx_errs = 0, rx_drop = 0,
+                           rx_fifo = 0, rx_frame = 0, rx_comp = 0, rx_multi = 0,
+                           tx_bytes = 0;
+        if (iss >> rx_bytes >> rx_pkts >> rx_errs >> rx_drop >> rx_fifo >> rx_frame >> rx_comp >> rx_multi >> tx_bytes) {
+            total_rx += rx_bytes;
+            total_tx += tx_bytes;
+            if (rx_bytes + tx_bytes >= top_bytes) {
+                top_bytes = rx_bytes + tx_bytes;
+                sample.iface = iface;
+            }
+        }
+    }
+
+    auto &rt = widgets_rt();
+    if (rt.prev_net_ms > 0 && now_ms > rt.prev_net_ms) {
+        double dt = static_cast<double>(now_ms - rt.prev_net_ms) / 1000.0;
+        if (dt > 0.05) {
+            if (total_rx >= rt.prev_net_rx) {
+                sample.rx_bps = static_cast<double>(total_rx - rt.prev_net_rx) / dt;
+            }
+            if (total_tx >= rt.prev_net_tx) {
+                sample.tx_bps = static_cast<double>(total_tx - rt.prev_net_tx) / dt;
+            }
+        }
+    }
+    rt.prev_net_rx = total_rx;
+    rt.prev_net_tx = total_tx;
+    rt.prev_net_ms = now_ms;
+    return sample;
+}
+
+struct ChecklistEntry {
+    bool checked = false;
+    std::string text;
+};
+
+std::vector<ChecklistEntry> parse_checklist_entries(const std::string &content) {
+    std::vector<ChecklistEntry> out;
+    for (const auto &raw_ln : split_lines(content)) {
+        std::string ln = trim_copy(raw_ln);
+        if (ln.empty()) continue;
+        ChecklistEntry e;
+        if (ln.rfind("[x] ", 0) == 0 || ln.rfind("[X] ", 0) == 0) {
+            e.checked = true;
+            e.text = trim_copy(ln.substr(4));
+        } else if (ln.rfind("[ ] ", 0) == 0) {
+            e.checked = false;
+            e.text = trim_copy(ln.substr(4));
+        } else {
+            e.checked = false;
+            e.text = ln;
+        }
+        if (!e.text.empty()) out.push_back(std::move(e));
+        if (out.size() >= 8) break;
+    }
+    return out;
+}
+
+std::string serialize_checklist_entries(const std::vector<ChecklistEntry> &items) {
+    std::ostringstream oss;
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (i > 0) oss << "\n";
+        oss << (items[i].checked ? "[x] " : "[ ] ") << items[i].text;
+    }
+    return oss.str();
+}
+
+std::string normalized_drop_mode(const std::string &raw) {
+    std::string m = to_lower_copy(trim_copy(raw));
+    if (m == "png" || m == "jpg" || m == "jpeg" || m == "zip" || m == "sha256" || m == "webp") {
+        return (m == "jpeg") ? "jpg" : m;
+    }
+    return "webp";
+}
+
+const char *drop_mode_prompt(const std::string &mode) {
+    if (mode == "png") return "⬇ 拖入 JPG / WebP / BMP\n自动就地转存为无损 .png";
+    if (mode == "jpg") return "⬇ 拖入 PNG / WebP / BMP\n自动就地转存为高质量 .jpg";
+    if (mode == "zip") return "⬇ 拖入文件或文件夹\n一键就地打包生成 .zip 归档";
+    if (mode == "sha256") return "⬇ 拖入任意本地文件\n实时计算 SHA256 并自动复制";
+    return "⬇ 拖入 PNG / JPG / BMP\n自动就地转存为高质量 .webp";
+}
+
+void finish_card_drag(WidgetCardRuntime *cr) {
+    if (!cr || !cr->dragging) return;
+    cr->dragging = false;
+    auto &rt = widgets_rt();
+    if (rt.dragging_count > 0) --rt.dragging_count;
+    if (cr->card) {
+        gtk_widget_remove_css_class(cr->card, "is-dragging");
+        gtk_widget_set_cursor(cr->card, nullptr);
+    }
+    if (cr->drag_moved) {
+        rt.ignore_monitor_until_ms = now_mono_ms() + 600;
+        spinel::widgets::upsert_desktop_widget(cr->spec);
+    }
+    if (rt.dragging_count == 0 && rt.reload_deferred && cr->ns) {
+        rt.reload_deferred = false;
+        NativeShellState *ns = cr->ns;
+        auto alive = rt.alive;
+        g_idle_add(+[](gpointer d) -> gboolean {
+            auto *p = static_cast<std::pair<std::shared_ptr<std::atomic<bool>>, NativeShellState *> *>(d);
+            std::unique_ptr<std::pair<std::shared_ptr<std::atomic<bool>>, NativeShellState *>> own(p);
+            if (own->first && own->first->load() && own->second) {
+                reload_desktop_widgets(own->second);
+            }
+            return G_SOURCE_REMOVE;
+        }, new std::pair<std::shared_ptr<std::atomic<bool>>, NativeShellState *>(alive, ns));
+    }
+}
+
 void draw_hud_bars_cb(GtkDrawingArea *, cairo_t *cr, int w, int h, gpointer d) {
     auto *card_rt = static_cast<WidgetCardRuntime *>(d);
     if (!card_rt || w <= 10 || h <= 6) return;
@@ -306,14 +466,20 @@ void refresh_widget_cards_data(NativeShellState *ns) {
 
     bool need_hud = false;
     bool need_radar = false;
+    bool need_net = false;
     for (const auto &c : rt.cards) {
         if (!c->card) continue;
         if (c->spec.kind == "system_hud") need_hud = true;
         else if (c->spec.kind == "agent_radar") need_radar = true;
+        else if (c->spec.kind == "net_speed") need_net = true;
     }
 
+    const int64_t now_ms = now_mono_ms();
     TelemetrySample hud;
     if (need_hud) hud = sample_host_hud();
+
+    NetSpeedSample net_spd;
+    if (need_net) net_spd = sample_host_net_speed(now_ms);
 
     std::vector<spinel::ai::WindowBindingRef> wins;
     std::vector<spinel::ai::AgentSessionInfo> sessions;
@@ -326,7 +492,6 @@ void refresh_widget_cards_data(NativeShellState *ns) {
         approvals = spinel::ai::list_pending_approvals();
     }
 
-    const int64_t now_ms = now_mono_ms();
     auto alive_tok = rt.alive;
 
     for (auto &c : rt.cards) {
@@ -344,6 +509,37 @@ void refresh_widget_cards_data(NativeShellState *ns) {
                     ? ("GPU 核心温度 " + std::to_string(hud.gpu_temp_c) + "°C")
                     : "实时系统负载监测中";
                 gtk_label_set_text(GTK_LABEL(c->secondary_lbl), gtxt.c_str());
+            }
+            if (c->meter_da) gtk_widget_queue_draw(c->meter_da);
+        } else if (kind == "live_clock") {
+            std::time_t now = std::time(nullptr);
+            std::tm lt{};
+            localtime_r(&now, &lt);
+            char tbuf[32]{};
+            char dbuf[64]{};
+            std::strftime(tbuf, sizeof(tbuf), "%H:%M:%S", &lt);
+            static const char *const kWeekdays[] = {"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"};
+            std::snprintf(dbuf, sizeof(dbuf), "%04d年%02d月%02d日 · %s",
+                          lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
+                          kWeekdays[std::clamp(lt.tm_wday, 0, 6)]);
+            if (c->primary_lbl) gtk_label_set_text(GTK_LABEL(c->primary_lbl), tbuf);
+            if (c->secondary_lbl) gtk_label_set_text(GTK_LABEL(c->secondary_lbl), dbuf);
+        } else if (kind == "net_speed") {
+            auto scale_net_pct = [](double bps) {
+                if (bps <= 0.0) return 2.0;
+                double mbps = (bps * 8.0) / (1000.0 * 1000.0);
+                double norm = std::log10(1.0 + mbps * 10.0) / std::log10(1.0 + 1000.0 * 10.0);
+                return std::clamp(norm * 100.0, 4.0, 100.0);
+            };
+            c->cpu_pct = scale_net_pct(net_spd.rx_bps);
+            c->ram_pct = scale_net_pct(net_spd.tx_bps);
+            std::string ptxt = "↓ " + format_rate_bps(net_spd.rx_bps) + "   ↑ " + format_rate_bps(net_spd.tx_bps);
+            if (c->primary_lbl) gtk_label_set_text(GTK_LABEL(c->primary_lbl), ptxt.c_str());
+            if (c->secondary_lbl) {
+                std::string stxt = net_spd.iface.empty()
+                    ? "未检测到活跃网卡"
+                    : ("活跃接口: " + net_spd.iface);
+                gtk_label_set_text(GTK_LABEL(c->secondary_lbl), stxt.c_str());
             }
             if (c->meter_da) gtk_widget_queue_draw(c->meter_da);
         } else if (kind == "clock_countdown") {
@@ -465,6 +661,8 @@ void reload_desktop_widgets(NativeShellState *ns) {
         }
     }
     rt.cards.clear();
+    rt.dragging_count = 0;
+    rt.reload_deferred = false;
 
     auto specs = spinel::widgets::load_desktop_widgets();
     int area_w = std::max(800, ns->desktop_grid_width + 32);
@@ -474,6 +672,7 @@ void reload_desktop_widgets(NativeShellState *ns) {
     for (const auto &spec : specs) {
         auto card_rt = std::make_unique<WidgetCardRuntime>();
         card_rt->spec = spec;
+        card_rt->ns = ns;
         card_rt->remaining_sec = spec.duration_sec;
         auto pit = preserved.find(spec.id);
         if (pit != preserved.end() && pit->second.kind == spec.kind) {
@@ -493,6 +692,7 @@ void reload_desktop_widgets(NativeShellState *ns) {
         // Header bar (drag handle + title + melt close button)
         GtkWidget *hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
         gtk_widget_add_css_class(hdr, "spinel-desk-widget-hdr");
+        gtk_widget_set_cursor_from_name(hdr, "grab");
 
         GtkWidget *dot = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
         gtk_widget_add_css_class(dot, "spinel-desk-widget-dot");
@@ -548,6 +748,65 @@ void reload_desktop_widgets(NativeShellState *ns) {
             card_rt->primary_lbl = p;
             card_rt->secondary_lbl = s;
             card_rt->meter_da = da;
+        } else if (spec.kind == "live_clock") {
+            GtkWidget *p = gtk_label_new("--:--:--");
+            gtk_widget_add_css_class(p, "spinel-desk-widget-big");
+            gtk_widget_set_halign(p, GTK_ALIGN_START);
+            GtkWidget *s = gtk_label_new("同步系统时间中...");
+            gtk_widget_add_css_class(s, "spinel-desk-widget-sub");
+            gtk_widget_set_halign(s, GTK_ALIGN_START);
+            gtk_box_append(GTK_BOX(card), p);
+            gtk_box_append(GTK_BOX(card), s);
+            card_rt->primary_lbl = p;
+            card_rt->secondary_lbl = s;
+        } else if (spec.kind == "net_speed") {
+            GtkWidget *p = gtk_label_new("↓ 0 B/s   ↑ 0 B/s");
+            gtk_widget_add_css_class(p, "spinel-desk-widget-mono");
+            gtk_widget_set_halign(p, GTK_ALIGN_START);
+            GtkWidget *da = gtk_drawing_area_new();
+            gtk_widget_set_size_request(da, 220, 24);
+            gtk_widget_set_hexpand(da, TRUE);
+            gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(da), draw_hud_bars_cb, card_rt.get(), nullptr);
+            GtkWidget *s = gtk_label_new("正在采样网络速率...");
+            gtk_widget_add_css_class(s, "spinel-desk-widget-sub");
+            gtk_widget_set_halign(s, GTK_ALIGN_START);
+            gtk_box_append(GTK_BOX(card), p);
+            gtk_box_append(GTK_BOX(card), da);
+            gtk_box_append(GTK_BOX(card), s);
+            card_rt->primary_lbl = p;
+            card_rt->secondary_lbl = s;
+            card_rt->meter_da = da;
+        } else if (spec.kind == "checklist") {
+            auto entries = parse_checklist_entries(spec.content);
+            if (entries.empty()) {
+                entries = {{false, "点击勾选实时保存进度"}};
+            }
+            GtkWidget *list_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+            for (size_t idx = 0; idx < entries.size(); ++idx) {
+                GtkWidget *chk = gtk_check_button_new_with_label(entries[idx].text.c_str());
+                gtk_widget_add_css_class(chk, "spinel-desk-widget-check");
+                gtk_check_button_set_active(GTK_CHECK_BUTTON(chk), entries[idx].checked ? TRUE : FALSE);
+                if (GtkWidget *lbl = gtk_check_button_get_child(GTK_CHECK_BUTTON(chk))) {
+                    gtk_label_set_wrap(GTK_LABEL(lbl), TRUE);
+                    gtk_label_set_wrap_mode(GTK_LABEL(lbl), PANGO_WRAP_WORD_CHAR);
+                }
+                g_object_set_data(G_OBJECT(chk), "chk-idx", GINT_TO_POINTER(static_cast<int>(idx)));
+                g_signal_connect(chk, "toggled", G_CALLBACK(+[](GtkCheckButton *btn, gpointer d) {
+                    auto *cr = static_cast<WidgetCardRuntime *>(d);
+                    if (!cr) return;
+                    int item_idx = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "chk-idx"));
+                    auto cur_items = parse_checklist_entries(cr->spec.content);
+                    if (item_idx >= 0 && static_cast<size_t>(item_idx) < cur_items.size()) {
+                        cur_items[static_cast<size_t>(item_idx)].checked =
+                            (gtk_check_button_get_active(btn) == TRUE);
+                        cr->spec.content = serialize_checklist_entries(cur_items);
+                        widgets_rt().ignore_monitor_until_ms = now_mono_ms() + 600;
+                        spinel::widgets::upsert_desktop_widget(cr->spec);
+                    }
+                }), card_rt.get());
+                gtk_box_append(GTK_BOX(list_box), chk);
+            }
+            gtk_box_append(GTK_BOX(card), list_box);
         } else if (spec.kind == "clock_countdown") {
             GtkWidget *p = gtk_label_new(format_mm_ss(card_rt->remaining_sec).c_str());
             gtk_widget_add_css_class(p, "spinel-desk-widget-big");
@@ -601,9 +860,10 @@ void reload_desktop_widgets(NativeShellState *ns) {
             gtk_box_append(GTK_BOX(card), p);
             card_rt->primary_lbl = p;
         } else if (spec.kind == "drop_tool") {
+            const std::string mode = normalized_drop_mode(spec.content);
             GtkWidget *zone = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
             gtk_widget_add_css_class(zone, "spinel-desk-widget-drop");
-            GtkWidget *p = gtk_label_new("⬇ 拖入 PNG / JPG / BMP\n自动就地转存为高质量 .webp");
+            GtkWidget *p = gtk_label_new(drop_mode_prompt(mode));
             gtk_label_set_justify(GTK_LABEL(p), GTK_JUSTIFY_CENTER);
             gtk_widget_add_css_class(p, "spinel-desk-widget-body");
             GtkWidget *s = gtk_label_new(
@@ -624,43 +884,114 @@ void reload_desktop_widgets(NativeShellState *ns) {
                 if (!cr) return FALSE;
                 auto paths = parse_dropped_file_paths(val);
                 if (paths.empty()) return FALSE;
-                if (cr->secondary_lbl) gtk_label_set_text(GTK_LABEL(cr->secondary_lbl), "正在批处理转换...");
+                const std::string mode = normalized_drop_mode(cr->spec.content);
+                if (cr->secondary_lbl) gtk_label_set_text(GTK_LABEL(cr->secondary_lbl), "正在处理拖入文件...");
                 std::string wid = cr->spec.id;
                 auto alive = widgets_rt().alive;
-                launch_async_task("widget:drop:" + wid, [wid, paths, alive]() {
-                    int converted = 0;
-                    for (const auto &p : paths) {
+                launch_async_task("widget:drop:" + wid, [wid, mode, paths, alive]() {
+                    int ok_count = 0;
+                    std::string status_text;
+                    std::string clip_text;
+
+                    if (mode == "sha256") {
+                        for (const auto &p : paths) {
+                            std::error_code ec;
+                            if (!fs::is_regular_file(p, ec)) continue;
+                            std::string out;
+                            int rc = 1;
+                            if (run_argv_capture({"sha256sum", p}, out, rc) && rc == 0) {
+                                std::istringstream iss(out);
+                                std::string digest;
+                                if (iss >> digest && digest.size() >= 16) {
+                                    clip_text = digest;
+                                    status_text = "✓ " + digest.substr(0, 12) + "…" +
+                                                  digest.substr(digest.size() - 8) + " (已复制)";
+                                    ok_count = 1;
+                                    break;
+                                }
+                            }
+                        }
+                        if (ok_count == 0) status_text = "请拖入普通文件以计算 SHA256";
+                    } else if (mode == "zip") {
                         std::error_code ec;
-                        if (!fs::is_regular_file(p, ec)) continue;
-                        fs::path src(p);
-                        std::string ext = to_lower_copy(src.extension().string());
-                        if (ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".bmp") continue;
-                        fs::path dst = src;
-                        dst.replace_extension(".webp");
+                        fs::path first_p(paths[0]);
+                        fs::path parent = first_p.parent_path();
+                        std::string stem = first_p.filename().string();
+                        if (stem.empty()) stem = "archive";
+                        fs::path dst = parent / (stem + ".zip");
+                        for (int idx = 2; fs::exists(dst, ec) && idx < 50; ++idx) {
+                            dst = parent / (stem + "-" + std::to_string(idx) + ".zip");
+                        }
+                        std::vector<std::string> argv;
+                        if (has_executable("bsdtar")) {
+                            argv = {"bsdtar", "-a", "-cf", dst.string(), "-C", parent.string()};
+                            for (const auto &p : paths) {
+                                fs::path pp(p);
+                                if (pp.parent_path() == parent) argv.push_back(pp.filename().string());
+                                else argv.push_back(p);
+                            }
+                        } else if (has_executable("zip")) {
+                            argv = {"zip", "-rq", dst.string()};
+                            for (const auto &p : paths) argv.push_back(p);
+                        }
                         std::string out;
                         int rc = 1;
-                        if (has_executable("cwebp")) {
-                            run_argv_capture({"cwebp", "-quiet", "-q", "85", src.string(), "-o", dst.string()}, out, rc);
-                        } else if (has_executable("ffmpeg")) {
-                            run_argv_capture({"ffmpeg", "-y", "-v", "error", "-i", src.string(), "-quality", "85", dst.string()}, out, rc);
+                        if (!argv.empty() && run_argv_capture(argv, out, rc) && rc == 0 && fs::exists(dst, ec)) {
+                            ok_count = static_cast<int>(paths.size());
+                            status_text = "✓ 已打包 " + dst.filename().string();
+                        } else {
+                            status_text = "打包失败或缺少 bsdtar/zip";
                         }
-                        if (rc == 0 && fs::exists(dst, ec)) ++converted;
+                    } else {
+                        for (const auto &p : paths) {
+                            std::error_code ec;
+                            if (!fs::is_regular_file(p, ec)) continue;
+                            fs::path src(p);
+                            std::string ext = to_lower_copy(src.extension().string());
+                            bool valid_src = false;
+                            if (mode == "png") {
+                                valid_src = (ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".bmp");
+                            } else if (mode == "jpg") {
+                                valid_src = (ext == ".png" || ext == ".webp" || ext == ".bmp");
+                            } else {
+                                valid_src = (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp");
+                            }
+                            if (!valid_src) continue;
+                            fs::path dst = src;
+                            dst.replace_extension("." + mode);
+                            std::string out;
+                            int rc = 1;
+                            if (mode == "webp" && has_executable("cwebp")) {
+                                run_argv_capture({"cwebp", "-quiet", "-q", "85", src.string(), "-o", dst.string()}, out, rc);
+                            } else if (has_executable("ffmpeg")) {
+                                if (mode == "webp") {
+                                    run_argv_capture({"ffmpeg", "-y", "-v", "error", "-i", src.string(), "-quality", "85", dst.string()}, out, rc);
+                                } else {
+                                    run_argv_capture({"ffmpeg", "-y", "-v", "error", "-i", src.string(), dst.string()}, out, rc);
+                                }
+                            }
+                            if (rc == 0 && fs::exists(dst, ec)) ++ok_count;
+                        }
+                        std::string upper_mode = (mode == "png") ? "PNG" : (mode == "jpg" ? "JPG" : "WebP");
+                        status_text = ok_count > 0
+                            ? ("✓ 已转换 " + std::to_string(ok_count) + " 个 " + upper_mode + "（保存于原目录）")
+                            : "未发现支持的图片或缺少 cwebp/ffmpeg";
                     }
+
                     struct DoneMsg {
                         std::shared_ptr<std::atomic<bool>> alive;
                         std::string wid;
-                        int count;
-                        size_t total;
+                        std::string status;
+                        std::string clip;
                     };
-                    auto *msg = new DoneMsg{alive, wid, converted, paths.size()};
+                    auto *msg = new DoneMsg{alive, wid, std::move(status_text), std::move(clip_text)};
                     g_idle_add(+[](gpointer ptr) -> gboolean {
                         std::unique_ptr<DoneMsg> dm(static_cast<DoneMsg *>(ptr));
                         if (!dm->alive || !dm->alive->load()) return G_SOURCE_REMOVE;
+                        if (!dm->clip.empty()) copy_text_to_clipboard(dm->clip);
                         for (auto &c : widgets_rt().cards) {
                             if (c->spec.id == dm->wid) {
-                                c->drop_status = dm->count > 0
-                                    ? ("✓ 已转换 " + std::to_string(dm->count) + " 个 WebP（保存于原目录）")
-                                    : "未发现支持的图片或缺少 cwebp/ffmpeg";
+                                c->drop_status = dm->status;
                                 if (c->secondary_lbl) gtk_label_set_text(GTK_LABEL(c->secondary_lbl), c->drop_status.c_str());
                                 break;
                             }
@@ -685,31 +1016,69 @@ void reload_desktop_widgets(NativeShellState *ns) {
         int py = (spec.y >= 0) ? spec.y : next_y;
         if (spec.y < 0) next_y += 148;
 
-        // Drag widget header to reposition freely across the desktop overlay
+        // Drag anywhere on the card (except interactive buttons/checks) using stationary surface coordinates
+        // to avoid local-coordinate oscillation when mutating margins during drag-update.
         GtkGesture *drag = gtk_gesture_drag_new();
-        g_signal_connect(drag, "drag-begin", G_CALLBACK(+[](GtkGestureDrag *, double, double, gpointer d) {
+        gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(drag), GDK_BUTTON_PRIMARY);
+        auto on_drag_begin = +[](GtkGestureDrag *g, double start_x, double start_y, gpointer d) {
             auto *cr = static_cast<WidgetCardRuntime *>(d);
             if (!cr || !cr->card) return;
+            GtkWidget *hit = gtk_widget_pick(cr->card, start_x, start_y, GTK_PICK_DEFAULT);
+            for (GtkWidget *w = hit; w && w != cr->card; w = gtk_widget_get_parent(w)) {
+                if (GTK_IS_BUTTON(w) || GTK_IS_CHECK_BUTTON(w) || GTK_IS_EDITABLE(w)) {
+                    gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_DENIED);
+                    return;
+                }
+            }
+            GdkEvent *ev = gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(g));
+            double sx = 0.0, sy = 0.0;
+            if (!ev || !gdk_event_get_position(ev, &sx, &sy)) {
+                gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_DENIED);
+                return;
+            }
             cr->drag_start_x = gtk_widget_get_margin_start(cr->card);
             cr->drag_start_y = gtk_widget_get_margin_top(cr->card);
-        }), card_rt.get());
-        g_signal_connect(drag, "drag-update", G_CALLBACK(+[](GtkGestureDrag *, double ox, double oy, gpointer d) {
+            cr->drag_ptr_start_x = sx;
+            cr->drag_ptr_start_y = sy;
+            cr->dragging = true;
+            cr->drag_moved = false;
+            ++widgets_rt().dragging_count;
+            gtk_widget_add_css_class(cr->card, "is-dragging");
+            gtk_widget_set_cursor_from_name(cr->card, "grabbing");
+        };
+        auto on_drag_update = +[](GtkGestureDrag *g, double, double, gpointer d) {
             auto *cr = static_cast<WidgetCardRuntime *>(d);
-            if (!cr || !cr->card) return;
-            int nx = std::max(8, cr->drag_start_x + static_cast<int>(ox));
-            int ny = std::max(40, cr->drag_start_y + static_cast<int>(oy));
-            gtk_widget_set_margin_start(cr->card, nx);
-            gtk_widget_set_margin_top(cr->card, ny);
-            cr->spec.x = nx;
-            cr->spec.y = ny;
-        }), card_rt.get());
+            if (!cr || !cr->card || !cr->dragging) return;
+            GdkEvent *ev = gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(g));
+            double sx = 0.0, sy = 0.0;
+            if (!ev || !gdk_event_get_position(ev, &sx, &sy)) return;
+            int dx = static_cast<int>(std::lround(sx - cr->drag_ptr_start_x));
+            int dy = static_cast<int>(std::lround(sy - cr->drag_ptr_start_y));
+            int ov_w = cr->ns && cr->ns->desktop_overlay ? gtk_widget_get_width(cr->ns->desktop_overlay) : 0;
+            int ov_h = cr->ns && cr->ns->desktop_overlay ? gtk_widget_get_height(cr->ns->desktop_overlay) : 0;
+            int card_w = std::max(gtk_widget_get_width(cr->card), std::clamp(cr->spec.width, 220, 400));
+            int card_h = std::max(gtk_widget_get_height(cr->card), 80);
+            int max_x = (ov_w > card_w + 16) ? (ov_w - card_w - 8) : 4096;
+            int max_y = (ov_h > card_h + 96) ? (ov_h - card_h - 84) : 4096;
+            int nx = std::clamp(cr->drag_start_x + dx, 8, std::max(8, max_x));
+            int ny = std::clamp(cr->drag_start_y + dy, 40, std::max(40, max_y));
+            if (nx != cr->spec.x || ny != cr->spec.y) {
+                cr->drag_moved = true;
+                gtk_widget_set_margin_start(cr->card, nx);
+                gtk_widget_set_margin_top(cr->card, ny);
+                cr->spec.x = nx;
+                cr->spec.y = ny;
+            }
+        };
+        g_signal_connect(drag, "drag-begin", G_CALLBACK(on_drag_begin), card_rt.get());
+        g_signal_connect(drag, "drag-update", G_CALLBACK(on_drag_update), card_rt.get());
         g_signal_connect(drag, "drag-end", G_CALLBACK(+[](GtkGestureDrag *, double, double, gpointer d) {
-            auto *cr = static_cast<WidgetCardRuntime *>(d);
-            if (!cr) return;
-            widgets_rt().ignore_monitor_until_ms = now_mono_ms() + 600;
-            spinel::widgets::upsert_desktop_widget(cr->spec);
+            finish_card_drag(static_cast<WidgetCardRuntime *>(d));
         }), card_rt.get());
-        gtk_widget_add_controller(hdr, GTK_EVENT_CONTROLLER(drag));
+        g_signal_connect(drag, "cancel", G_CALLBACK(+[](GtkGesture *, GdkEventSequence *, gpointer d) {
+            finish_card_drag(static_cast<WidgetCardRuntime *>(d));
+        }), card_rt.get());
+        gtk_widget_add_controller(card, GTK_EVENT_CONTROLLER(drag));
 
         card_rt->card = card;
         gtk_widget_set_margin_start(card, px);
@@ -740,6 +1109,10 @@ void init_desktop_widgets(NativeShellState *ns) {
                              auto *n = static_cast<NativeShellState *>(d);
                              if (!n) return;
                              if (now_mono_ms() < widgets_rt().ignore_monitor_until_ms) return;
+                             if (widgets_rt().dragging_count > 0) {
+                                 widgets_rt().reload_deferred = true;
+                                 return;
+                             }
                              if (ev != G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT &&
                                  ev != G_FILE_MONITOR_EVENT_CREATED &&
                                  ev != G_FILE_MONITOR_EVENT_DELETED) {
@@ -810,6 +1183,12 @@ std::string desktop_widgets_css(const NativeShellState *ns) {
         "  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);\n"
         "  transition: opacity 180ms ease, transform 180ms ease;\n"
         "}\n"
+        ".spinel-desk-widget.is-dragging {\n"
+        "  border-color: " + t.cc_accent + ";\n"
+        "  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.36);\n"
+        "  transition: none;\n"
+        "}\n"
+        ".spinel-desk-widget-check { font-size: 12px; color: " + t.bar_fg + "; }\n"
         ".spinel-desk-widget.is-melting {\n"
         "  opacity: 0;\n"
         "  transform: scale(0.92);\n"

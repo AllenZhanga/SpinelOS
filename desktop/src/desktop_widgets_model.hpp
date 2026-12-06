@@ -7,7 +7,7 @@ namespace spinel::widgets {
 
 struct DesktopWidgetSpec {
     std::string id;
-    std::string kind = "sticky_note";  // system_hud | clock_countdown | agent_radar | sticky_note | command_watch | drop_tool
+    std::string kind = "sticky_note";  // system_hud | live_clock | clock_countdown | net_speed | agent_radar | checklist | sticky_note | command_watch | drop_tool
     std::string title;
     std::string subtitle;
     std::string content;
