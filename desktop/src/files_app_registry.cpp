@@ -1,120 +1,17 @@
 #include "files_app_registry.hpp"
 #include "common.hpp"
 #include "files_ops.hpp"
+#include "icon_resolver.hpp"
 #include "spinel_dialog.hpp"
 
-#include <cctype>
-#include <cstdint>
-#include <cstdlib>
-#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <string>
-#include <vector>
 
 namespace fs = std::filesystem;
 
 namespace spinel::files {
 namespace {
-
-std::string extract_asar_png_icon(const fs::path &asar_path, const std::string &slug) {
-    std::ifstream ifs(asar_path, std::ios::binary | std::ios::ate);
-    if (!ifs.is_open()) return "";
-    std::streamsize total_sz = ifs.tellg();
-    if (total_sz < 32) return "";
-    ifs.seekg(0, std::ios::beg);
-
-    uint8_t hdr[16]{};
-    if (!ifs.read(reinterpret_cast<char *>(hdr), 16)) return "";
-    auto u32le = [](const uint8_t *p) -> uint32_t {
-        return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
-               (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
-    };
-    uint32_t pickle_sz = u32le(hdr + 4);
-    uint32_t jlen = u32le(hdr + 12);
-    if (jlen == 0 || jlen > 4u * 1024u * 1024u || 8ULL + pickle_sz > static_cast<uint64_t>(total_sz)) {
-        return "";
-    }
-
-    std::string jstr(jlen, '\0');
-    if (!ifs.read(&jstr[0], jlen)) return "";
-    uint64_t base_offset = 8ULL + pickle_sz;
-
-    for (const char *key : {"\"icon.png\":{", "\"code.png\":{", "\"logo.png\":{", "\"app.png\":{"}) {
-        size_t pos = jstr.find(key);
-        if (pos == std::string::npos) continue;
-        size_t obj_start = jstr.find('{', pos);
-        size_t obj_end = jstr.find('}', obj_start);
-        if (obj_start == std::string::npos || obj_end == std::string::npos) continue;
-        std::string sub = jstr.substr(obj_start, obj_end - obj_start + 1);
-
-        auto find_uint = [&](const char *field, uint64_t &out_val) -> bool {
-            size_t fp = sub.find(field);
-            if (fp == std::string::npos) return false;
-            fp = sub.find(':', fp);
-            if (fp == std::string::npos) return false;
-            ++fp;
-            while (fp < sub.size() && (sub[fp] == ' ' || sub[fp] == '"')) ++fp;
-            if (fp >= sub.size() || !std::isdigit(static_cast<unsigned char>(sub[fp]))) return false;
-            out_val = std::strtoull(sub.c_str() + fp, nullptr, 10);
-            return true;
-        };
-
-        uint64_t sz = 0, off = 0;
-        if (!find_uint("\"size\"", sz) || !find_uint("\"offset\"", off)) continue;
-        if (sz < 16 || sz > 4ULL * 1024 * 1024 || base_offset + off + sz > static_cast<uint64_t>(total_sz)) continue;
-
-        std::string bytes(sz, '\0');
-        ifs.seekg(static_cast<std::streamoff>(base_offset + off), std::ios::beg);
-        if (!ifs.read(&bytes[0], static_cast<std::streamsize>(sz))) continue;
-        static const uint8_t kPngMagic[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
-        if (std::memcmp(bytes.data(), kPngMagic, 8) != 0) continue;
-
-        std::error_code ec;
-        fs::path icon_dir = fs::path(home_dir()) / ".local/share/icons/hicolor/256x256/apps";
-        fs::create_directories(icon_dir, ec);
-        fs::path out_png = icon_dir / ("spinelos-user-" + slug + ".png");
-        std::ofstream ofs(out_png, std::ios::binary);
-        if (ofs.is_open()) {
-            ofs.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-            return out_png.string();
-        }
-    }
-    return "";
-}
-
-std::string find_nearby_app_icon(const fs::path &exe_path, const std::string &slug) {
-    std::error_code ec;
-    fs::path dir = exe_path.parent_path();
-    std::string stem_low = to_lower_copy(exe_path.stem().string());
-    const std::vector<fs::path> probe_dirs = {dir, dir / "resources", dir / "icons"};
-    std::string fallback;
-    for (const auto &d : probe_dirs) {
-        if (!fs::is_directory(d, ec)) continue;
-        for (const auto &ent : fs::directory_iterator(d, ec)) {
-            if (!ent.is_regular_file(ec)) continue;
-            std::string fn = ent.path().filename().string();
-            std::string fn_low = to_lower_copy(fn);
-            std::string ext = to_lower_copy(ent.path().extension().string());
-            if (fn == ".DirIcon" || ext == ".png" || ext == ".svg") {
-                if (!stem_low.empty() && fn_low.find(stem_low) != std::string::npos) {
-                    return ent.path().string();
-                }
-                if (fn == ".DirIcon" || fn_low == "icon.png" || fn_low == "icon.svg") {
-                    return ent.path().string();
-                }
-                if (fallback.empty()) fallback = ent.path().string();
-            }
-        }
-    }
-    if (!fallback.empty()) return fallback;
-    fs::path asar = dir / "resources/app.asar";
-    if (fs::is_regular_file(asar, ec)) {
-        std::string extracted = extract_asar_png_icon(asar, slug);
-        if (!extracted.empty()) return extracted;
-    }
-    return "application-x-executable";
-}
 
 void notify_shell_apps_changed() {
     GError *err = nullptr;
@@ -254,7 +151,8 @@ void show_add_to_app_center_dialog(GtkWindow *parent,
         quoted_exe += '"';
 
         std::string slug = sanitize_app_slug(c->target.filename().string());
-        std::string icon = find_nearby_app_icon(c->target, slug);
+        std::string icon = spinel::icons::resolve_executable_nearby_icon(c->target, slug);
+        if (icon.empty()) icon = "application-x-executable";
         std::ostringstream oss;
         oss << "[Desktop Entry]\n"
             << "Name=" << app_name << "\n"

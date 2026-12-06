@@ -1,5 +1,6 @@
 #include "shell/sni_tray.hpp"
 #include "common.hpp"
+#include "icon_resolver.hpp"
 
 #include <gio/gio.h>
 #include <unistd.h>
@@ -529,7 +530,7 @@ std::string find_tray_icon_file(const std::string &icon_name, const std::string 
         std::string found = probe_dir(sys_dir);
         if (!found.empty()) return found;
     }
-    return "";
+    return spinel::icons::resolve_icon_path(icon_name, theme_path);
 }
 
 struct TrayIconDrawData {

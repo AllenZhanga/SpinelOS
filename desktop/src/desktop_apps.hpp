@@ -13,6 +13,7 @@ struct DesktopAppInfo {
     std::string icon_uri;
     std::string category;
     std::string startup_wm_class;
+    std::string exec_name;
 };
 
 std::vector<DesktopAppInfo> list_desktop_apps();

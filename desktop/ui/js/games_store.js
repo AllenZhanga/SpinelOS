@@ -395,7 +395,8 @@
       const iconWrap = document.createElement("div");
       iconWrap.className = "store-card-icon";
       const iconKeys = app.id === "wine" ? ["org.spinelos.WindowsApps"] : [app.id, app.pkg, app.name];
-      fillIconContainer(iconWrap, findAppIconUri(iconKeys), matchAppKind(`${app.id} ${app.pkg} ${app.name}`), app.name);
+      const resolvedIconUri = app.icon_uri || findAppIconUri(iconKeys);
+      fillIconContainer(iconWrap, resolvedIconUri, matchAppKind(`${app.id} ${app.pkg} ${app.name}`), app.name);
 
       const info = document.createElement("div");
       info.className = "store-card-info";

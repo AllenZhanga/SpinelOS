@@ -15,6 +15,7 @@ struct WineShortcut {
     std::string folder;
     std::filesystem::path link;
     std::filesystem::path working_dir;
+    std::string wm_class;
 };
 
 struct WineInstalledApp {
@@ -22,6 +23,7 @@ struct WineInstalledApp {
     std::string name;
     std::filesystem::path target;
     std::filesystem::path prefix;
+    std::string display_icon;
 };
 
 bool is_windows_executable(const std::filesystem::path &path);

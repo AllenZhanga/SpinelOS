@@ -3,6 +3,7 @@
 #include "shell/sandbox_pip.hpp"
 #include "common.hpp"
 #include "steam_library.hpp"
+#include "window_identity.hpp"
 
 #include <gtk4-layer-shell.h>
 
@@ -532,15 +533,13 @@ std::string resolve_switcher_app_name(const NativeShellState *ns, const TrackedW
     if (hay.find("monocloud") != std::string::npos) return "MonoCloud";
 
     if (ns) {
-        std::string laid = to_lower_copy(trim_copy(w.app_id));
-        std::string ltitle = to_lower_copy(trim_copy(w.title));
-        for (const auto &a : ns->desktop_apps) {
-            std::string aid = to_lower_copy(a.id);
-            std::string aname = to_lower_copy(a.name);
-            if ((!laid.empty() && (aid == laid || (!aid.empty() && laid.find(aid) != std::string::npos))) ||
-                (!ltitle.empty() && aname.size() >= 3 && ltitle.find(aname) != std::string::npos)) {
-                return a.name;
+        if (std::string appid = spinel::window_identity::extract_steam_appid(w.app_id); !appid.empty()) {
+            for (const auto &g : ns->steam_games) {
+                if (g.appid == appid && !g.name.empty()) return g.name;
             }
+        }
+        if (const auto *app = find_desktop_app_for_window(ns->desktop_apps, w.app_id, w.title)) {
+            return app->name;
         }
     }
     return !w.app_id.empty() ? w.app_id : (!w.title.empty() ? w.title : "应用窗口");
@@ -916,19 +915,17 @@ void native_shell_step_switcher(AppState *state, bool prev) {
     shell_internal::set_launcher_visible(ns, false);
     native_shell_set_cc_visible(state, false);
     ns->desktop_apps = list_desktop_apps();
+    ns->steam_games = list_steam_games();
     ns->switcher_items.clear();
     for (const auto &w : wins) {
+        const auto vis = shell_internal::resolve_window_visual(ns, w);
         NativeShellState::SwitcherItem item;
         item.win_id = w.id;
         item.app_name = shell_internal::resolve_switcher_app_name(ns, w);
+        if (item.app_name == w.app_id && !vis.app_name.empty()) item.app_name = vis.app_name;
         item.title = w.title;
-        item.icon_path = shell_internal::find_app_icon_path(ns->desktop_apps, {w.app_id, item.app_name, w.title});
-        item.kind = shell_internal::match_app_kind(w.app_id + " " + w.title);
-        if (item.kind == "files" &&
-            (shell_internal::contains_ci(item.icon_path, "system-file-manager") ||
-             shell_internal::contains_ci(item.icon_path, "thunar"))) {
-            item.icon_path.clear();
-        }
+        item.icon_path = vis.icon_path;
+        item.kind = vis.fallback_kind;
         item.minimized = w.minimized;
         item.activated = w.activated;
         item.maximized = w.maximized;

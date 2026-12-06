@@ -1,4 +1,5 @@
 #include "shell_internal.hpp"
+#include "icon_resolver.hpp"
 #include "window_identity.hpp"
 #include "common.hpp"
 
@@ -378,6 +379,22 @@ DockPinSpec resolve_pin_spec_from_item(const NativeShellState *ns, const DockIte
     if (hay.find("gamescope") != std::string::npos) {
         return {"Gamescope 主机大屏", "launch:steam-gamepadui", "gamepad", {}, {"gamescope"}};
     }
+    if (auto appid = spinel::window_identity::extract_steam_appid(item.app_id); !appid.empty()) {
+        std::string label = item.label;
+        if (ns) {
+            for (const auto &g : ns->steam_games) {
+                if (g.appid == appid && !g.name.empty()) {
+                    label = g.name;
+                    break;
+                }
+            }
+        }
+        return {label.empty() ? ("Steam 游戏 " + appid) : label,
+                "steam:launch:" + appid,
+                "gamepad",
+                {"steam_icon_" + appid},
+                {"steam_app_" + appid}};
+    }
     if (hay.find("steam") != std::string::npos) {
         return {"Steam", "launch:steam", "steam", {"steam"}, {"steam"}};
     }
@@ -401,6 +418,7 @@ DockPinSpec resolve_pin_spec_from_item(const NativeShellState *ns, const DockIte
             if (!found->icon_name.empty()) spec.icon_keys.push_back(found->icon_name);
             if (!item.app_id.empty()) spec.win_match.push_back(to_lower_copy(item.app_id));
             if (!found->startup_wm_class.empty()) spec.win_match.push_back(to_lower_copy(found->startup_wm_class));
+            if (!found->exec_name.empty()) spec.win_match.push_back(to_lower_copy(found->exec_name));
             if (!found->name.empty()) spec.win_match.push_back(to_lower_copy(found->name));
             if (item.app_id.empty() && !item.label.empty()) spec.win_match.push_back(to_lower_copy(item.label));
             return spec;
@@ -1029,15 +1047,12 @@ void rebuild_dock_items(NativeShellState *ns, const std::vector<TrackedWindowInf
     ns->extra_items.clear();
     for (const auto &w : windows) {
         if (std::find(matched_ids.begin(), matched_ids.end(), w.id) != matched_ids.end()) continue;
+        const auto vis = resolve_window_visual(ns, w);
         DockItem item;
-        item.label = !w.title.empty() ? w.title : (!w.app_id.empty() ? w.app_id : "应用窗口");
+        item.label = (!w.title.empty() && w.title != w.app_id) ? w.title : vis.app_name;
         item.cmd = "window:toggle:" + std::to_string(w.id);
-        item.icon_path = find_app_icon_path(ns->desktop_apps, {w.app_id, w.title});
-        item.fallback_kind = match_app_kind(w.app_id + " " + w.title);
-        if (item.fallback_kind == "files" &&
-            (contains_ci(item.icon_path, "system-file-manager") || contains_ci(item.icon_path, "thunar"))) {
-            item.icon_path.clear();
-        }
+        item.icon_path = vis.icon_path;
+        item.fallback_kind = vis.fallback_kind;
         item.app_id = w.app_id;
         item.pinned = false;
         item.win_id = w.id;
@@ -1211,6 +1226,24 @@ void native_shell_notify_launching(AppState *state, const std::string &cmd) {
             entry.label = "Steam 大屏";
             entry.kind = "gamepad";
             entry.win_match = {"gamescope", "steam"};
+        }
+    } else if (cmd.rfind("steam:launch:", 0) == 0) {
+        std::string appid = cmd.substr(13);
+        entry.tag = "SteamGame:" + appid;
+        std::string game_name;
+        for (const auto &g : ns->steam_games) {
+            if (g.appid == appid) {
+                game_name = g.name;
+                if (entry.icon_path.empty()) entry.icon_path = !g.icon_path.empty() ? g.icon_path : g.cover_path;
+                break;
+            }
+        }
+        if (entry.label.empty()) entry.label = !game_name.empty() ? game_name : ("Steam 游戏 " + appid);
+        if (entry.kind.empty()) entry.kind = "gamepad";
+        if (entry.icon_path.empty()) entry.icon_path = spinel::icons::resolve_steam_game_icon(appid);
+        if (entry.win_match.empty()) {
+            entry.win_match.push_back("steam_app_" + appid);
+            if (!game_name.empty()) entry.win_match.push_back(shell_internal::to_lower_copy(game_name));
         }
     } else if (cmd == "launch:browser") {
         entry.tag = "Browser";

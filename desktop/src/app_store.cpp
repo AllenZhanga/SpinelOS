@@ -4,6 +4,7 @@
 #include "process_task.hpp"
 #include "store_task.hpp"
 #include "desktop_apps.hpp"
+#include "icon_resolver.hpp"
 #include "steam_library.hpp"
 #include "system_control.hpp"
 
@@ -565,6 +566,42 @@ const StoreAppEntry *find_catalog_entry(const std::string &id) {
     return nullptr;
 }
 
+std::string resolve_store_entry_icon_uri(const StoreAppEntry &app) {
+    static const std::unordered_map<std::string, std::vector<const char *>> kAliases = {
+        {"libreoffice", {"libreoffice-startcenter", "libreoffice-main", "libreoffice"}},
+        {"papers", {"org.gnome.Papers", "papers"}},
+        {"xournalpp", {"com.github.xournalpp.xournalpp", "xournalpp"}},
+        {"printing", {"system-config-printer", "printer"}},
+        {"amberol", {"io.bassi.Amberol", "amberol"}},
+        {"obs", {"com.obsproject.Studio", "obs"}},
+        {"kdenlive", {"org.kde.kdenlive", "kdenlive"}},
+        {"gimp", {"gimp"}},
+        {"vscode", {"vscode", "code", "visual-studio-code"}},
+        {"gitg", {"org.gnome.gitg", "gitg"}},
+        {"heroic", {"com.heroicgameslauncher.hgl", "heroic"}},
+        {"protonup", {"net.davidotek.pupgui2", "protonup-qt"}},
+        {"clash-verge", {"clash-verge", "clash-verge-rev"}},
+        {"chrome", {"google-chrome", "com.google.Chrome"}},
+        {"telegram", {"org.telegram.desktop", "telegram"}},
+        {"qbittorrent", {"org.qbittorrent.qBittorrent", "qbittorrent"}},
+    };
+    auto try_key = [](const std::string &k) -> std::string {
+        if (k.empty() || k.find("://") != std::string::npos || k.find(' ') != std::string::npos) return "";
+        return spinel::icons::resolve_icon_path(k);
+    };
+    if (auto it = kAliases.find(app.id); it != kAliases.end()) {
+        for (const char *alias : it->second) {
+            if (std::string p = try_key(alias); !p.empty()) return "file://" + p;
+        }
+    }
+    for (const char *cand : {app.id, app.pkg, app.launch_cmd}) {
+        if (cand) {
+            if (std::string p = try_key(cand); !p.empty()) return "file://" + p;
+        }
+    }
+    return "";
+}
+
 std::string build_store_catalog_js(bool busy,
                                    bool flatpak_ok,
                                    bool sudo_nopass,
@@ -620,6 +657,7 @@ std::string build_store_catalog_js(bool busy,
            << "\"pkg\":\"" << json_escape(app.pkg) << "\","
            << "\"summary\":\"" << json_escape(app.summary) << "\","
            << "\"badge\":\"" << json_escape(app.badge) << "\","
+           << "\"icon_uri\":\"" << json_escape(resolve_store_entry_icon_uri(app)) << "\","
            << "\"service_unit\":\"" << json_escape(app.service_unit ? app.service_unit : "") << "\","
            << "\"service_active\":" << (svc_active ? "true" : "false") << ","
            << "\"webapp_capable\":" << (app.webapp_capable ? "true" : "false") << ","

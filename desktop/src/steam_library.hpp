@@ -14,6 +14,8 @@ struct SteamGameInfo {
     long long last_updated = 0;
     std::string cover_path;
     std::string cover_uri;
+    std::string icon_path;
+    std::string icon_uri;
 };
 
 struct GamePerfOverride {

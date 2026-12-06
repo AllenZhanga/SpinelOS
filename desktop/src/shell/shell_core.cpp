@@ -7,6 +7,7 @@
 #include "ai/agent_bus.hpp"
 #include "ai/os_atomics.hpp"
 #include "common.hpp"
+#include "icon_resolver.hpp"
 #include "window_identity.hpp"
 
 #include <pango/pangocairo.h>
@@ -72,37 +73,101 @@ std::string match_app_kind(const std::string &s) {
 std::string find_app_icon_path(const std::vector<DesktopAppInfo> &apps,
                                const std::vector<std::string> &keys) {
     for (const auto &k : keys) {
-        std::string lk = to_lower_copy(trim_copy(k));
-        if (lk.empty()) continue;
+        std::string trimmed = trim_copy(k);
+        if (trimmed.empty()) continue;
+        std::string lk = to_lower_copy(trimmed);
         if (spinel::window_identity::is_generic_proton_app_id(lk)) continue;
-        if (const auto *app = find_desktop_app_for_window(apps, k, k); app && !app->icon_path.empty())
+        if (std::string steam_appid = spinel::window_identity::extract_steam_appid_from_text(trimmed);
+            !steam_appid.empty()) {
+            std::string ico = spinel::icons::resolve_steam_game_icon(steam_appid);
+            if (!ico.empty()) return ico;
+        }
+        if (const auto *app = find_desktop_app_for_window(apps, trimmed, trimmed); app && !app->icon_path.empty()) {
             return app->icon_path;
+        }
         for (const auto &a : apps) {
             if (a.icon_path.empty()) continue;
-            if (to_lower_copy(a.id) == lk || to_lower_copy(a.icon_name) == lk || to_lower_copy(a.name) == lk) {
+            if (to_lower_copy(a.id) == lk || to_lower_copy(a.icon_name) == lk ||
+                to_lower_copy(a.startup_wm_class) == lk || to_lower_copy(a.exec_name) == lk ||
+                to_lower_copy(a.name) == lk) {
                 return a.icon_path;
             }
         }
-    }
-    for (const auto &k : keys) {
-        std::string lk = to_lower_copy(trim_copy(k));
-        if (lk.size() < 2) continue;
-        if (spinel::window_identity::is_proton_app_id(lk)) continue;
-        for (const auto &a : apps) {
-            if (a.icon_path.empty()) continue;
-            std::string lid = to_lower_copy(a.id);
-            std::string licon = to_lower_copy(a.icon_name);
-            std::string lname = to_lower_copy(a.name);
-            std::string hay = lid + " " + licon + " " + lname;
-            if (hay.find(lk) != std::string::npos ||
-                (lid.size() >= 3 && lk.find(lid) != std::string::npos) ||
-                (licon.size() >= 3 && lk.find(licon) != std::string::npos) ||
-                (lname.size() >= 3 && lk.find(lname) != std::string::npos)) {
-                return a.icon_path;
+        if (!spinel::window_identity::is_proton_app_id(lk)) {
+            if (std::string direct = spinel::icons::resolve_icon_path(trimmed); !direct.empty()) {
+                return direct;
             }
         }
     }
     return "";
+}
+
+WindowVisualInfo resolve_window_visual(NativeShellState *ns, const TrackedWindowInfo &w) {
+    WindowVisualInfo vis;
+    std::string steam_appid = spinel::window_identity::extract_steam_appid(w.app_id);
+    auto lookup_steam_game = [&](const std::string &appid) -> const SteamGameInfo * {
+        if (!ns) return nullptr;
+        for (const auto &g : ns->steam_games) {
+            if (g.appid == appid) return &g;
+        }
+        return nullptr;
+    };
+    if (!steam_appid.empty()) {
+        const SteamGameInfo *game = lookup_steam_game(steam_appid);
+        if (!game && ns) {
+            ns->steam_games = list_steam_games();
+            game = lookup_steam_game(steam_appid);
+        }
+        if (game) {
+            vis.icon_path = !game->icon_path.empty() ? game->icon_path : game->cover_path;
+            vis.app_name = game->name;
+        }
+        if (vis.icon_path.empty()) {
+            vis.icon_path = spinel::icons::resolve_steam_game_icon(steam_appid);
+        }
+        if (vis.app_name.empty()) {
+            vis.app_name = !w.title.empty() ? w.title : ("Steam 游戏 " + steam_appid);
+        }
+        vis.fallback_kind = "gamepad";
+        vis.steam_appid = steam_appid;
+        return vis;
+    }
+
+    if (ns) {
+        if (const auto *app = find_desktop_app_for_window(ns->desktop_apps, w.app_id, w.title)) {
+            vis.icon_path = app->icon_path;
+            vis.app_name = app->name;
+            vis.fallback_kind = match_app_kind(app->id + " " + app->name);
+        }
+        if (vis.icon_path.empty() && !w.title.empty()) {
+            std::string ltitle = to_lower_copy(trim_copy(w.title));
+            for (const auto &g : ns->steam_games) {
+                if (!g.name.empty() && to_lower_copy(trim_copy(g.name)) == ltitle) {
+                    vis.icon_path = !g.icon_path.empty() ? g.icon_path : g.cover_path;
+                    if (vis.icon_path.empty()) vis.icon_path = spinel::icons::resolve_steam_game_icon(g.appid);
+                    if (vis.app_name.empty()) vis.app_name = g.name;
+                    vis.fallback_kind = "gamepad";
+                    vis.steam_appid = g.appid;
+                    break;
+                }
+            }
+        }
+        if (vis.icon_path.empty() && !w.app_id.empty() && !spinel::window_identity::is_proton_app_id(w.app_id)) {
+            vis.icon_path = spinel::icons::resolve_icon_path(w.app_id);
+        }
+    }
+
+    if (vis.fallback_kind.empty()) {
+        vis.fallback_kind = match_app_kind(w.app_id + " " + w.title);
+    }
+    if (vis.fallback_kind == "files" &&
+        (contains_ci(vis.icon_path, "system-file-manager") || contains_ci(vis.icon_path, "thunar"))) {
+        vis.icon_path.clear();
+    }
+    if (vis.app_name.empty()) {
+        vis.app_name = !w.title.empty() ? w.title : (!w.app_id.empty() ? w.app_id : "应用窗口");
+    }
+    return vis;
 }
 
 cairo_surface_t *pixbuf_to_cairo_surface(GdkPixbuf *pb) {
@@ -146,6 +211,7 @@ cairo_surface_t *get_cached_surface(NativeShellState *ns, const std::string &pat
     if (it != ns->surface_cache.end()) return it->second;
 
     GdkPixbuf *pb = nullptr;
+    bool clip_opaque_squircle = false;
     if (contains_ci(path, ".svg")) {
         pb = gdk_pixbuf_new_from_file_at_scale(path.c_str(), target_px, target_px, TRUE, nullptr);
     } else {
@@ -153,6 +219,21 @@ cairo_surface_t *get_cached_surface(NativeShellState *ns, const std::string &pat
         if (raw) {
             int rw = gdk_pixbuf_get_width(raw);
             int rh = gdk_pixbuf_get_height(raw);
+            if (!gdk_pixbuf_get_has_alpha(raw)) {
+                clip_opaque_squircle = true;
+                if (rw != rh && rw > 0 && rh > 0) {
+                    int side = std::min(rw, rh);
+                    int ox = (rw - side) / 2;
+                    int oy = (rh - side) / 2;
+                    GdkPixbuf *cropped = gdk_pixbuf_new_subpixbuf(raw, ox, oy, side, side);
+                    if (cropped) {
+                        g_object_unref(raw);
+                        raw = cropped;
+                        rw = side;
+                        rh = side;
+                    }
+                }
+            }
             if (rw == target_px && rh == target_px) {
                 pb = raw;
             } else {
@@ -166,6 +247,25 @@ cairo_surface_t *get_cached_surface(NativeShellState *ns, const std::string &pat
     }
     cairo_surface_t *surf = pixbuf_to_cairo_surface(pb);
     if (pb) g_object_unref(pb);
+    if (surf && clip_opaque_squircle) {
+        int pw = cairo_image_surface_get_width(surf);
+        int ph = cairo_image_surface_get_height(surf);
+        if (pw > 0 && ph > 0) {
+            cairo_surface_t *clipped = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph);
+            if (cairo_surface_status(clipped) == CAIRO_STATUS_SUCCESS) {
+                cairo_t *ccr = cairo_create(clipped);
+                cairo_rounded_rect(ccr, 0, 0, pw, ph, std::min(pw, ph) * 0.22);
+                cairo_clip(ccr);
+                cairo_set_source_surface(ccr, surf, 0, 0);
+                cairo_paint(ccr);
+                cairo_destroy(ccr);
+                cairo_surface_destroy(surf);
+                surf = clipped;
+            } else {
+                cairo_surface_destroy(clipped);
+            }
+        }
+    }
     ns->surface_cache[key] = surf;
     return surf;
 }
@@ -244,20 +344,6 @@ void draw_system_squircle(cairo_t *cr, double x, double y, double sz, const std:
         set_rgb_hex(bg, 0.0, 0x38BDF8);
         set_rgb_hex(bg, 0.55, 0x2563EB);
         set_rgb_hex(bg, 1.0, 0x1D4ED8);
-    } else if (kind == "browser") {
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.94);
-        cairo_set_line_width(cr, 2.4);
-        cairo_arc(cr, 32, 32, 14, 0, 2 * M_PI);
-        cairo_stroke(cr);
-        cairo_move_to(cr, 18, 32);
-        cairo_line_to(cr, 46, 32);
-        cairo_stroke(cr);
-        cairo_save(cr);
-        cairo_translate(cr, 32, 32);
-        cairo_scale(cr, 0.46, 1.0);
-        cairo_arc(cr, 0, 0, 14, 0, 2 * M_PI);
-        cairo_restore(cr);
-        cairo_stroke(cr);
     } else if (kind == "installer") {
         set_rgb_hex(bg, 0.0, 0x34D399);
         set_rgb_hex(bg, 1.0, 0x059669);
@@ -411,10 +497,6 @@ void draw_system_squircle(cairo_t *cr, double x, double y, double sz, const std:
         cairo_move_to(cr, 29, 37);
         cairo_line_to(cr, 43, 37);
         cairo_stroke(cr);
-    } else if (kind == "browser") {
-        set_rgb_hex(bg, 0.0, 0x38BDF8);
-        set_rgb_hex(bg, 0.55, 0x2563EB);
-        set_rgb_hex(bg, 1.0, 0x1D4ED8);
     } else if (kind == "browser") {
         cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.94);
         cairo_set_line_width(cr, 2.4);
@@ -1136,6 +1218,7 @@ void init_native_shell(GtkApplication *app, AppState *state) {
     shell_internal::apply_native_css(ns);
     ns->telemetry = collect_telemetry();
     ns->desktop_apps = list_desktop_apps();
+    ns->steam_games = list_steam_games();
 
     bool sb_mode = state->sandbox_shell_mode;
     shell_internal::build_native_desktop(app, ns);
@@ -1331,9 +1414,34 @@ void native_shell_sync_telemetry(AppState *state) {
     static int app_refresh_tick = 0;
     if (++app_refresh_tick >= 5) {
         app_refresh_tick = 0;
-        auto fresh = list_desktop_apps();
-        if (fresh.size() != ns->desktop_apps.size()) {
-            ns->desktop_apps = std::move(fresh);
+        auto fresh_apps = list_desktop_apps();
+        auto fresh_games = list_steam_games();
+        auto apps_changed = [&]() {
+            if (fresh_apps.size() != ns->desktop_apps.size()) return true;
+            for (size_t i = 0; i < fresh_apps.size(); ++i) {
+                if (fresh_apps[i].id != ns->desktop_apps[i].id ||
+                    fresh_apps[i].name != ns->desktop_apps[i].name ||
+                    fresh_apps[i].icon_path != ns->desktop_apps[i].icon_path ||
+                    fresh_apps[i].startup_wm_class != ns->desktop_apps[i].startup_wm_class) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        auto games_changed = [&]() {
+            if (fresh_games.size() != ns->steam_games.size()) return true;
+            for (size_t i = 0; i < fresh_games.size(); ++i) {
+                if (fresh_games[i].appid != ns->steam_games[i].appid ||
+                    fresh_games[i].name != ns->steam_games[i].name ||
+                    fresh_games[i].icon_path != ns->steam_games[i].icon_path) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (apps_changed() || games_changed()) {
+            ns->desktop_apps = std::move(fresh_apps);
+            ns->steam_games = std::move(fresh_games);
             shell_internal::rebuild_desktop_shortcuts(ns);
             shell_internal::rebuild_dock_items(ns, list_tracked_windows());
         }
@@ -1497,8 +1605,16 @@ void native_shell_sync_windows(AppState *state) {
 
 void native_shell_sync_desktop(AppState *state) {
     if (!state || !state->native) return;
-    state->native->desktop_apps = list_desktop_apps();
-    shell_internal::rebuild_desktop_shortcuts(state->native);
+    NativeShellState *ns = state->native;
+    spinel::icons::invalidate_icon_cache();
+    for (auto &kv : ns->surface_cache) {
+        if (kv.second) cairo_surface_destroy(kv.second);
+    }
+    ns->surface_cache.clear();
+    ns->desktop_apps = list_desktop_apps();
+    ns->steam_games = list_steam_games();
+    shell_internal::rebuild_desktop_shortcuts(ns);
+    shell_internal::rebuild_dock_items(ns, list_tracked_windows());
 }
 
 void native_shell_sync_workspaces(AppState *state) {

@@ -490,24 +490,45 @@
   }
 
   function findAppIconUri(keys) {
-    if (!Array.isArray(keys) || keys.length === 0 || state.desktopApps.length === 0) return "";
+    if (!Array.isArray(keys) || keys.length === 0) return "";
     const lowerKeys = keys.map((k) => String(k || "").trim().toLowerCase()).filter(Boolean);
     if (lowerKeys.length === 0) return "";
+
     for (const k of lowerKeys) {
-      const exact = state.desktopApps.find((a) => a.id.toLowerCase() === k && a.icon_uri);
-      if (exact) return exact.icon_uri;
+      if (k === "steam_app_default" || k === "steam_app_0") continue;
+      const m = k.match(/^(?:steam_icon_|steam_app_)(\d+)$/);
+      if (m && Array.isArray(state.steamGames)) {
+        const g = state.steamGames.find((item) => String(item.appid) === m[1]);
+        if (g && (g.icon_uri || g.cover_uri)) return g.icon_uri || g.cover_uri;
+      }
     }
+
+    if (state.desktopApps.length === 0) return "";
+    const rdnsTail = (v) => {
+      if (!v || v.endsWith(".exe")) return "";
+      const idx = v.lastIndexOf(".");
+      return idx >= 0 && idx + 1 < v.length ? v.slice(idx + 1) : "";
+    };
     for (const k of lowerKeys) {
-      const hit = state.desktopApps.find((a) => {
+      if (k === "steam_app_default" || k === "steam_app_0") continue;
+      const exact = state.desktopApps.find((a) => {
         if (!a.icon_uri) return false;
         const aid = a.id.toLowerCase();
         const aico = String(a.icon || "").toLowerCase();
+        const awm = String(a.startup_wm_class || "").toLowerCase();
+        const aexec = String(a.exec_name || "").toLowerCase();
         const aname = a.name.toLowerCase();
-        const hay = `${aid} ${aico} ${aname}`;
-        return hay.includes(k) ||
-          (aid.length >= 3 && k.includes(aid)) ||
-          (aico.length >= 3 && k.includes(aico)) ||
-          (aname.length >= 3 && k.includes(aname));
+        return aid === k || aico === k || awm === k || aexec === k || aname === k;
+      });
+      if (exact) return exact.icon_uri;
+    }
+    for (const k of lowerKeys) {
+      if (k.length < 3 || k === "steam_app_default" || k === "steam_app_0") continue;
+      const hit = state.desktopApps.find((a) => {
+        if (!a.icon_uri) return false;
+        const aid = a.id.toLowerCase();
+        const tail = rdnsTail(aid);
+        return tail && tail === k;
       });
       if (hit) return hit.icon_uri;
     }
@@ -968,6 +989,7 @@
         const img = document.createElement("img");
         img.src = app.icon_uri;
         img.alt = app.name;
+        if (/\.(jpe?g|webp)$/i.test(app.icon_uri)) img.classList.add("icon-cover");
         img.onerror = () => { img.outerHTML = makeSvgIcon(kind); };
         btn.appendChild(img);
       } else {

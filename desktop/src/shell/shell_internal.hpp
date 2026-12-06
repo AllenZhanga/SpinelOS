@@ -2,6 +2,7 @@
 
 #include "native_shell.hpp"
 #include "desktop_apps.hpp"
+#include "steam_library.hpp"
 #include "system_control.hpp"
 #include "theme_manager.hpp"
 #include "window_tracker.hpp"
@@ -296,11 +297,19 @@ struct NativeShellState {
     struct SandboxPipState *sandbox_pip = nullptr;
     TelemetrySnapshot telemetry;
     std::vector<DesktopAppInfo> desktop_apps;
+    std::vector<SteamGameInfo> steam_games;
     std::map<std::string, cairo_surface_t *> surface_cache;
     std::vector<shell_internal::CcSliderCtx *> slider_ctxs;
 };
 
 namespace shell_internal {
+
+struct WindowVisualInfo {
+    std::string icon_path;
+    std::string app_name;
+    std::string fallback_kind;
+    std::string steam_appid;
+};
 
 // Geometry, Color & String Helpers
 void cairo_rounded_rect(cairo_t *cr, double x, double y, double w, double h, double r);
@@ -309,6 +318,7 @@ bool contains_ci(const std::string &hay, const std::string &needle);
 std::string match_app_kind(const std::string &s);
 std::string find_app_icon_path(const std::vector<DesktopAppInfo> &apps,
                                const std::vector<std::string> &keys);
+WindowVisualInfo resolve_window_visual(NativeShellState *ns, const TrackedWindowInfo &w);
 cairo_surface_t *pixbuf_to_cairo_surface(GdkPixbuf *pb);
 cairo_surface_t *get_cached_surface(NativeShellState *ns, const std::string &path, int target_px);
 void set_rgb_hex(cairo_pattern_t *pat, double offset, uint32_t hex, double alpha = 1.0);

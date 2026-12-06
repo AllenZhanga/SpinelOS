@@ -2,6 +2,7 @@
 #include "steam_compat_config.hpp"
 #include "steam_library.hpp"
 #include "common.hpp"
+#include "icon_resolver.hpp"
 #include "native_shell.hpp"
 #include "spinel_dialog.hpp"
 #include "system_control.hpp"
@@ -61,38 +62,7 @@ bool is_runtime_or_tool(const std::string &appid, const std::string &name) {
 
 
 std::string find_local_cover_path(const std::vector<fs::path> &roots, const std::string &appid) {
-    for (const auto &root : roots) {
-        fs::path cache = root / "appcache/librarycache";
-        std::vector<fs::path> candidates = {
-            cache / (appid + "_library_600x900.jpg"),
-            cache / appid / "library_600x900.jpg",
-            cache / (appid + "_library_capsule.jpg"),
-            cache / appid / "library_capsule.jpg",
-            cache / (appid + "_header.jpg"),
-            cache / appid / "header.jpg"
-        };
-        std::error_code ec;
-        for (const auto &c : candidates) {
-            if (fs::exists(c, ec) && fs::is_regular_file(c, ec)) {
-                return fs::absolute(c, ec).string();
-            }
-        }
-        // Scan per-appid directory for hashed/variant capsule image if present
-        fs::path app_dir = cache / appid;
-        if (fs::is_directory(app_dir, ec)) {
-            for (const auto &entry : fs::directory_iterator(app_dir, ec)) {
-                if (!entry.is_regular_file(ec)) continue;
-                std::string ext = entry.path().extension().string();
-                if (ext == ".jpg" || ext == ".png" || ext == ".webp") {
-                    std::string fname = entry.path().filename().string();
-                    if (fname.find("library") != std::string::npos || fname.find("header") != std::string::npos) {
-                        return fs::absolute(entry.path(), ec).string();
-                    }
-                }
-            }
-        }
-    }
-    return "";
+    return spinel::icons::resolve_steam_game_cover(appid, roots);
 }
 
 bool parse_app_manifest(const fs::path &manifest, SteamGame &game) {
@@ -176,6 +146,7 @@ std::vector<SteamGameInfo> list_steam_games() {
             SteamGame g;
             if (parse_app_manifest(entry.path(), g) && seen_appids.insert(g.appid).second) {
                 std::string cover_path = find_local_cover_path(roots, g.appid);
+                std::string icon_path = spinel::icons::resolve_steam_game_icon(g.appid, roots);
                 SteamGameInfo info;
                 info.appid = std::move(g.appid);
                 info.name = std::move(g.name);
@@ -183,6 +154,8 @@ std::vector<SteamGameInfo> list_steam_games() {
                 info.last_updated = g.last_updated;
                 info.cover_path = cover_path;
                 info.cover_uri = cover_path.empty() ? "" : ("file://" + cover_path);
+                info.icon_path = icon_path;
+                info.icon_uri = icon_path.empty() ? "" : ("file://" + icon_path);
                 games.push_back(std::move(info));
             }
         }
@@ -222,6 +195,7 @@ void push_steam_library(AppState *state) {
            << "\"name\":\"" << json_escape(games[i].name) << "\","
            << "\"size_bytes\":" << games[i].size_bytes << ","
            << "\"cover_uri\":\"" << json_escape(games[i].cover_uri) << "\","
+           << "\"icon_uri\":\"" << json_escape(games[i].icon_uri) << "\","
            << "\"compatdata\":" << (has_compat(games[i].appid) ? "true" : "false") << ","
            << "\"has_override\":" << (has_ov ? "true" : "false");
         if (has_ov) {

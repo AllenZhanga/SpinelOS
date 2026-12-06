@@ -1,5 +1,6 @@
 #include "windows_apps_window.hpp"
 #include "files_theme.hpp"
+#include "icon_resolver.hpp"
 #include "spinel_dialog.hpp"
 #include "wine_launcher.hpp"
 #include "windows_runtime.hpp"
@@ -201,12 +202,25 @@ void populate_rows(WindowState &state, const std::vector<WineInstalledApp> &apps
         auto *data = new AppRow{&state, app, shortcut ? *shortcut : WineShortcut{}};
         g_object_set_data_full(G_OBJECT(row), "app", data, +[](gpointer p) { delete static_cast<AppRow *>(p); });
 
-        const char *icon = "application-x-executable";
+        std::string icon_path;
         if (shortcut && !shortcut->icon.empty()) {
-            auto *theme = gtk_icon_theme_get_for_display(gtk_widget_get_display(GTK_WIDGET(state.window)));
-            if (gtk_icon_theme_has_icon(theme, shortcut->icon.c_str())) icon = shortcut->icon.c_str();
+            icon_path = spinel::icons::resolve_icon_path(shortcut->icon);
         }
-        GtkWidget *image = gtk_image_new_from_icon_name(icon);
+        if (icon_path.empty() && shortcut && !shortcut->link.empty() && !app.prefix.empty()) {
+            icon_path = spinel::icons::resolve_windows_lnk_icon(shortcut->link, app.prefix / "drive_c");
+        }
+        if (icon_path.empty() && !app.display_icon.empty() && !app.prefix.empty()) {
+            fs::path icon_src;
+            int icon_idx = 0;
+            if (spinel::icons::parse_windows_icon_spec(app.display_icon, app.prefix / "drive_c", icon_src, icon_idx)) {
+                icon_path = spinel::icons::extract_windows_icon(icon_src, icon_idx);
+            }
+        }
+        if (icon_path.empty() && !app.target.empty()) {
+            icon_path = spinel::icons::extract_windows_icon(app.target, 0);
+        }
+        GtkWidget *image = !icon_path.empty() ? gtk_image_new_from_file(icon_path.c_str())
+                                              : gtk_image_new_from_icon_name("application-x-executable");
         gtk_image_set_pixel_size(GTK_IMAGE(image), 28);
         gtk_box_append(GTK_BOX(row), image);
 

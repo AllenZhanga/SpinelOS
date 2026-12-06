@@ -33,6 +33,8 @@ struct TempHomeGuard {
     bool had_data_home = false;
     std::string old_config_home;
     bool had_config_home = false;
+    std::string old_cache_home;
+    bool had_cache_home = false;
     std::string old_dbus;
     bool had_dbus = false;
     std::string old_wayland;
@@ -59,6 +61,10 @@ struct TempHomeGuard {
             had_config_home = true;
             old_config_home = config_home;
         }
+        if (const char *cache_home = std::getenv("XDG_CACHE_HOME")) {
+            had_cache_home = true;
+            old_cache_home = cache_home;
+        }
         if (const char *dbus = std::getenv("DBUS_SESSION_BUS_ADDRESS")) {
             had_dbus = true;
             old_dbus = dbus;
@@ -84,6 +90,7 @@ struct TempHomeGuard {
         setenv("HOME", tmp_dir.c_str(), 1);
         setenv("XDG_DATA_HOME", (tmp_dir / "data").c_str(), 1);
         setenv("XDG_CONFIG_HOME", (tmp_dir / "config").c_str(), 1);
+        setenv("XDG_CACHE_HOME", (tmp_dir / "cache").c_str(), 1);
         setenv("SPINEL_TEST_ISOLATED", "1", 1);
         // Theme tests must never write to the developer's real desktop settings.
         setenv("GSETTINGS_BACKEND", "memory", 1);
@@ -106,6 +113,8 @@ struct TempHomeGuard {
         else unsetenv("XDG_DATA_HOME");
         if (had_config_home) setenv("XDG_CONFIG_HOME", old_config_home.c_str(), 1);
         else unsetenv("XDG_CONFIG_HOME");
+        if (had_cache_home) setenv("XDG_CACHE_HOME", old_cache_home.c_str(), 1);
+        else unsetenv("XDG_CACHE_HOME");
         if (had_dbus) setenv("DBUS_SESSION_BUS_ADDRESS", old_dbus.c_str(), 1);
         else unsetenv("DBUS_SESSION_BUS_ADDRESS");
         if (had_wayland) setenv("WAYLAND_DISPLAY", old_wayland.c_str(), 1);
@@ -217,6 +226,7 @@ int main(int argc, char **argv) {
         EXPECT(opened_defaults_tab == "background");
 
         spinel_test::run_core_tests();
+        spinel_test::run_icon_resolver_tests();
         spinel_test::test_builtin_wallpaper_ipc();
         spinel_test::test_desktop_icon_layout();
     }

@@ -2072,6 +2072,13 @@ body.low-fx .lg-orb {
   width: 44px;
   height: 44px;
   border-radius: 11px;
+  object-fit: contain;
+}
+
+.launchpad-item img.icon-cover,
+.store-card-icon img.icon-cover {
+  object-fit: cover;
+  border-radius: 11px;
 }
 
 .launchpad-item span {

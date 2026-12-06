@@ -89,6 +89,7 @@ add_executable(spinel-tests
     tests/test_background_services.cpp
     tests/test_sys.cpp
     tests/test_sandbox_ai.cpp
+    tests/test_icon_resolver.cpp
     src/file_associations.cpp
     src/greeter_ipc.cpp
     src/ipc_router.cpp

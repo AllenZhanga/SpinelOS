@@ -1,6 +1,7 @@
 #include "app_management.hpp"
 #include "default_apps.hpp"
 #include "desktop_apps.hpp"
+#include "icon_resolver.hpp"
 #include "window_identity.hpp"
 #include "common.hpp"
 #include "native_shell.hpp"
@@ -43,6 +44,7 @@ struct DesktopApp {
     std::string icon_uri;
     std::string category;
     std::string startup_wm_class;
+    std::string exec_name;
     fs::path desktop_file;
     std::string working_dir;
     std::string try_exec;
@@ -51,109 +53,6 @@ struct DesktopApp {
     bool user_shortcut = false;
     std::optional<WineShortcut> wine_shortcut;
 };
-
-std::string resolve_icon_path(const std::string &icon_raw) {
-    std::string icon = trim_copy(icon_raw);
-    if (icon.empty()) return "";
-    if (icon.size() >= 2 && ((icon.front() == '"' && icon.back() == '"') ||
-                              (icon.front() == '\'' && icon.back() == '\''))) {
-        icon = icon.substr(1, icon.size() - 2);
-    }
-    const std::string home = home_dir();
-    const std::string cache_key = home + "\n" + icon;
-    static std::mutex s_icon_mu;
-    static std::unordered_map<std::string, std::string> s_icon_cache;
-    {
-        std::lock_guard<std::mutex> lock(s_icon_mu);
-        auto it = s_icon_cache.find(cache_key);
-        if (it != s_icon_cache.end()) return it->second;
-    }
-
-    auto cache_return = [&](std::string result) {
-        std::lock_guard<std::mutex> lock(s_icon_mu);
-        if (s_icon_cache.size() > 1024) s_icon_cache.clear();
-        s_icon_cache[cache_key] = result;
-        return result;
-    };
-
-    std::error_code ec;
-    if (icon.front() == '/' && fs::exists(icon, ec) && fs::is_regular_file(icon, ec)) {
-        return cache_return(icon);
-    }
-
-    const fs::path local_icons = fs::path(g_get_user_data_dir()) / "icons/hicolor";
-    const fs::path flatpak_user_icons = fs::path(home) / ".local/share/flatpak/exports/share/icons/hicolor";
-    const fs::path flatpak_sys_icons = "/var/lib/flatpak/exports/share/icons/hicolor";
-    const std::vector<fs::path> icon_roots = {
-        local_icons,
-        flatpak_user_icons,
-        flatpak_sys_icons,
-        "/usr/local/share/icons/hicolor",
-        "/usr/share/icons/hicolor",
-        "/usr/share/icons/Adwaita"
-    };
-    const std::vector<const char *> subdirs = {
-        "scalable/apps", "512x512/apps", "256x256/apps", "192x192/apps",
-        "128x128/apps", "96x96/apps", "64x64/apps", "48x48/apps",
-        "32x32/apps", "0x0/apps", "scalable/places"
-    };
-    const std::vector<std::string> exts = {"", ".svg", ".png"};
-
-    for (const auto &root : icon_roots) {
-        if (!fs::is_directory(root, ec)) continue;
-        for (const char *sub : subdirs) {
-            fs::path dir = root / sub;
-            for (const auto &ext : exts) {
-                fs::path p = dir / (icon + ext);
-                if (fs::exists(p, ec) && fs::is_regular_file(p, ec)) {
-                    return cache_return(p.string());
-                }
-            }
-        }
-    }
-
-    for (const fs::path &pdir : {fs::path(home) / ".local/share/pixmaps", fs::path("/usr/share/pixmaps")}) {
-        if (!fs::is_directory(pdir, ec)) continue;
-        for (const auto &ext : exts) {
-            fs::path p = pdir / (icon + ext);
-            if (fs::exists(p, ec) && fs::is_regular_file(p, ec)) {
-                return cache_return(p.string());
-            }
-        }
-    }
-
-    if (GdkDisplay *disp = gdk_display_get_default()) {
-        if (GtkIconTheme *theme = gtk_icon_theme_get_for_display(disp)) {
-            std::string lookup_name = icon;
-            for (const char *sfx : {".png", ".svg", ".xpm"}) {
-                std::string s(sfx);
-                if (lookup_name.size() > s.size() &&
-                    lookup_name.compare(lookup_name.size() - s.size(), s.size(), s) == 0) {
-                    lookup_name = lookup_name.substr(0, lookup_name.size() - s.size());
-                    break;
-                }
-            }
-            // This lookup only extracts a filename. Preloading needlessly starts
-            // SVG decoding on GTK workers before the shell's first CSS/window
-            // initialization (observed to race in GTK 4.24 Live sessions).
-            GtkIconPaintable *paintable = gtk_icon_theme_lookup_icon(
-                theme, lookup_name.c_str(), nullptr, 128, 1, GTK_TEXT_DIR_NONE, static_cast<GtkIconLookupFlags>(0));
-            if (paintable) {
-                std::string resolved;
-                if (GFile *gf = gtk_icon_paintable_get_file(paintable)) {
-                    g_autofree char *fpath = g_file_get_path(gf);
-                    if (fpath && fs::exists(fpath, ec) && fs::is_regular_file(fpath, ec)) {
-                        resolved = fpath;
-                    }
-                    g_object_unref(gf);
-                }
-                g_object_unref(paintable);
-                if (!resolved.empty()) return cache_return(resolved);
-            }
-        }
-    }
-    return cache_return("");
-}
 
 std::vector<std::string> split_exec_args(const std::string &exec, const DesktopApp *app = nullptr) {
     int count = 0;
@@ -436,8 +335,45 @@ bool parse_desktop_file(const fs::path &path, DesktopApp &app, bool for_catalog 
 
     if (app.name.empty()) app.name = app.id;
     app.desktop_file = path;
+    if (!app.exec.empty()) {
+        const auto argv = split_exec_args(app.exec, &app);
+        if (!argv.empty()) {
+            const auto target = desktop_exec_target(argv);
+            size_t idx = target.index;
+            const std::string launcher = fs::path(argv[idx]).filename().string();
+            if (launcher == "distrobox-enter") {
+                auto sep = std::find(argv.begin() + idx + 1, argv.end(), "--");
+                if (sep != argv.end() && std::next(sep) != argv.end()) {
+                    idx = static_cast<size_t>(std::next(sep) - argv.begin());
+                }
+            }
+            if (idx < argv.size()) {
+                app.exec_name = fs::path(argv[idx]).filename().string();
+            }
+        }
+    }
+    std::string steam_appid = spinel::window_identity::extract_steam_appid_from_text(app.icon_name);
+    if (steam_appid.empty()) {
+        steam_appid = spinel::window_identity::extract_steam_appid_from_text(app.exec);
+    }
+    if (app.startup_wm_class.empty() && !steam_appid.empty()) {
+        app.startup_wm_class = "steam_app_" + steam_appid;
+    }
     if (for_catalog) {
-        app.icon_path = resolve_icon_path(app.icon_name);
+        app.icon_path = spinel::icons::resolve_icon_path(app.icon_name);
+        if (app.icon_path.empty() && !steam_appid.empty()) {
+            app.icon_path = spinel::icons::resolve_steam_game_icon(steam_appid);
+        }
+        if (app.icon_path.empty() && !app.exec.empty()) {
+            const auto argv = split_exec_args(app.exec, &app);
+            if (!argv.empty()) {
+                const auto target = desktop_exec_target(argv);
+                const fs::path resolved = find_launch_program(argv[target.index], app.working_dir, target.search_path);
+                if (!resolved.empty()) {
+                    app.icon_path = spinel::icons::resolve_executable_nearby_icon(resolved, app.id);
+                }
+            }
+        }
         app.icon_uri = app.icon_path.empty() ? "" : ("file://" + app.icon_path);
     }
     return true;
@@ -525,7 +461,9 @@ std::vector<DesktopApp> scan_all_apps() {
         app.name = shortcut.name;
         app.category = "Windows 应用";
         app.icon_name = shortcut.icon;
-        app.icon_path = resolve_icon_path(app.icon_name);
+        app.startup_wm_class = shortcut.wm_class;
+        app.exec_name = shortcut.wm_class;
+        app.icon_path = spinel::icons::resolve_icon_path(app.icon_name);
         if (!app.icon_path.empty()) app.icon_uri = "file://" + app.icon_path;
         app.wine_shortcut = std::move(shortcut);
         by_id.try_emplace(app.id, std::move(app));
@@ -549,7 +487,8 @@ std::vector<DesktopAppInfo> list_desktop_apps() {
     for (auto &a : apps) {
         out.push_back(DesktopAppInfo{
             std::move(a.id), std::move(a.name), std::move(a.icon_name),
-            std::move(a.icon_path), std::move(a.icon_uri), std::move(a.category), std::move(a.startup_wm_class)
+            std::move(a.icon_path), std::move(a.icon_uri), std::move(a.category),
+            std::move(a.startup_wm_class), std::move(a.exec_name)
         });
     }
     return out;
@@ -563,6 +502,32 @@ const DesktopAppInfo *find_desktop_app_for_window(const std::vector<DesktopAppIn
         if (result.ends_with(".desktop")) result.resize(result.size() - 8);
         return result;
     };
+    auto strip_container_prefix = [](std::string_view value) -> std::string_view {
+        if (value.starts_with("spinel-ubuntu-")) return value.substr(14);
+        if (value.starts_with("spinel-fedora-")) return value.substr(14);
+        return value;
+    };
+    auto strip_exe = [](std::string_view value) -> std::string_view {
+        if (value.ends_with(".exe")) return value.substr(0, value.size() - 4);
+        return value;
+    };
+    auto rdns_tail = [](std::string_view value) -> std::string_view {
+        if (value.ends_with(".exe")) return {};
+        auto dot = value.rfind('.');
+        if (dot == std::string_view::npos || dot + 1 >= value.size()) return {};
+        return value.substr(dot + 1);
+    };
+    auto title_affix_match = [](std::string_view lbl, std::string_view app_label) {
+        if (lbl.empty() || app_label.size() < 2) return false;
+        for (std::string_view sep : {" - ", " — ", " – ", " | "}) {
+            if (lbl.size() > app_label.size() + sep.size() &&
+                ((lbl.starts_with(app_label) && lbl.substr(app_label.size(), sep.size()) == sep) ||
+                 (lbl.ends_with(app_label) && lbl.substr(lbl.size() - app_label.size() - sep.size(), sep.size()) == sep))) {
+                return true;
+            }
+        }
+        return false;
+    };
     const auto id = spinel::window_identity::is_generic_proton_app_id(app_id) ? std::string{} : normalize(app_id);
     const auto label = normalize(title);
     const DesktopAppInfo *best = nullptr;
@@ -570,6 +535,7 @@ const DesktopAppInfo *find_desktop_app_for_window(const std::vector<DesktopAppIn
     bool ambiguous = false;
     for (const auto &app : apps) {
         const auto desktop_id = normalize(app.id), name = normalize(app.name);
+        const auto wm = normalize(app.startup_wm_class), exec_n = normalize(app.exec_name);
         std::string base_name = name;
         // Distrobox app exports qualify the visible name with the container.
         // Match the unqualified name, but keep the qualified desktop ID to launch.
@@ -577,8 +543,14 @@ const DesktopAppInfo *find_desktop_app_for_window(const std::vector<DesktopAppIn
         if (qualifier != std::string::npos && base_name.ends_with(')')) base_name.resize(qualifier);
         int score = 0;
         if (!id.empty() && id == desktop_id) score = 120;
-        else if (!id.empty() && id == normalize(app.startup_wm_class)) score = 110;
+        else if (!id.empty() && !wm.empty() && id == wm) score = 115;
+        else if (!id.empty() && id == strip_container_prefix(desktop_id)) score = 110;
+        else if (!id.empty() && !exec_n.empty() &&
+                 (id == exec_n || (!strip_exe(id).empty() && strip_exe(id) == strip_exe(exec_n)))) score = 105;
         else if (!label.empty() && (label == name || label == base_name)) score = 100;
+        else if (!id.empty() && id.size() >= 3 && id == rdns_tail(desktop_id)) score = 90;
+        else if (id.empty() && title_affix_match(label, base_name)) score = 85;
+        else if (id.ends_with(".exe") && desktop_id.starts_with("wine:") && title_affix_match(label, base_name)) score = 85;
         else if (id.size() >= 3 && desktop_id.find(id) != std::string::npos) score = 70;
         if (score > best_score) { best = &app; best_score = score; ambiguous = false; }
         else if (score > 0 && score == best_score) ambiguous = true;
@@ -603,6 +575,8 @@ void push_desktop_apps(AppState *state) {
            << "\"name\":\"" << json_escape(apps[i].name) << "\","
            << "\"icon\":\"" << json_escape(apps[i].icon_name) << "\","
            << "\"icon_uri\":\"" << json_escape(apps[i].icon_uri) << "\","
+           << "\"startup_wm_class\":\"" << json_escape(apps[i].startup_wm_class) << "\","
+           << "\"exec_name\":\"" << json_escape(apps[i].exec_name) << "\","
            << "\"category\":\"" << json_escape(apps[i].category) << "\","
            << "\"user_shortcut\":" << (apps[i].user_shortcut ? "true" : "false")
            << "}";

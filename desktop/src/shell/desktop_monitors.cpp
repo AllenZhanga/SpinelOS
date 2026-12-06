@@ -2,7 +2,9 @@
 #include "shell/desktop_widgets.hpp"
 #include "common.hpp"
 #include "desktop_icon_layout.hpp"
+#include "icon_resolver.hpp"
 #include "spinel_dialog.hpp"
+#include "window_identity.hpp"
 
 #include <gtk4-layer-shell.h>
 #include <unistd.h>
@@ -10,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -548,7 +551,37 @@ void rebuild_desktop_shortcuts(NativeShellState *ns) {
             bool is_df = false;
             std::string k = classify_desktop_file_kind(de.path(), is_dir, is_exec, is_df);
             std::string ico;
-            if (k == "desk-img" && !is_dir && de.file_size(ec) < 8 * 1024 * 1024) {
+            if (is_df) {
+                std::ifstream dfs(de.path());
+                bool in_entry = false;
+                std::string name_zh, name_en, icon_val, exec_val;
+                for (std::string line; std::getline(dfs, line);) {
+                    line = trim_copy(line);
+                    if (line.empty() || line[0] == '#') continue;
+                    if (line[0] == '[') {
+                        in_entry = (line == "[Desktop Entry]");
+                        continue;
+                    }
+                    if (!in_entry) continue;
+                    auto eq = line.find('=');
+                    if (eq == std::string::npos) continue;
+                    std::string key = trim_copy(line.substr(0, eq));
+                    std::string val = trim_copy(line.substr(eq + 1));
+                    if (key == "Name") name_en = val;
+                    else if (key == "Name[zh_CN]") name_zh = val;
+                    else if (key == "Icon") icon_val = val;
+                    else if (key == "Exec") exec_val = val;
+                }
+                if (!name_zh.empty()) nm = name_zh;
+                else if (!name_en.empty()) nm = name_en;
+                ico = spinel::icons::resolve_icon_path(icon_val);
+                if (ico.empty()) {
+                    std::string appid = spinel::window_identity::extract_steam_appid_from_text(icon_val);
+                    if (appid.empty()) appid = spinel::window_identity::extract_steam_appid_from_text(exec_val);
+                    if (!appid.empty()) ico = spinel::icons::resolve_steam_game_icon(appid);
+                }
+                if (!ico.empty()) k = match_app_kind(nm + " " + icon_val);
+            } else if (k == "desk-img" && !is_dir && de.file_size(ec) < 8 * 1024 * 1024) {
                 ico = de.path().string();
             }
             desk_entries.push_back({nm, "", k, ico, de.path().string(), is_dir, is_exec, is_df});

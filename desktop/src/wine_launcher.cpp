@@ -1,4 +1,5 @@
 #include "wine_launcher.hpp"
+#include "icon_resolver.hpp"
 #include "windows_runtime.hpp"
 #include "common.hpp"
 #include "temp_memory.hpp"
@@ -110,8 +111,16 @@ bool read_wine_shortcut(const fs::path &file, WineShortcut &shortcut) {
     }
     g_autofree char *icon = g_key_file_get_string(entry, group, "Icon", nullptr);
     if (icon) shortcut.icon = icon;
+    if (wm_class) shortcut.wm_class = wm_class;
     shortcut.name = name;
     shortcut.link = link;
+    if (shortcut.icon.empty() || spinel::icons::resolve_icon_path(shortcut.icon).empty()) {
+        spinel::icons::WindowsLinkInfo link_info;
+        std::string extracted = spinel::icons::resolve_windows_lnk_icon(link, drive, &link_info);
+        if (!extracted.empty()) shortcut.icon = std::move(extracted);
+        if (shortcut.wm_class.empty() && !link_info.wm_class.empty()) shortcut.wm_class = std::move(link_info.wm_class);
+        if (shortcut.working_dir.empty() && !link_info.working_dir.empty()) shortcut.working_dir = std::move(link_info.working_dir);
+    }
     return true;
 }
 
@@ -365,6 +374,11 @@ std::vector<WineShortcut> list_wine_shortcuts(GCancellable *cancel, GError **err
                 shortcut.name = link.stem().string();
                 shortcut.folder = link.parent_path().filename().string();
                 shortcut.link = link;
+                spinel::icons::WindowsLinkInfo link_info;
+                std::string extracted = spinel::icons::resolve_windows_lnk_icon(link, drive, &link_info);
+                if (!extracted.empty()) shortcut.icon = std::move(extracted);
+                if (!link_info.wm_class.empty()) shortcut.wm_class = std::move(link_info.wm_class);
+                if (!link_info.working_dir.empty()) shortcut.working_dir = std::move(link_info.working_dir);
                 shortcuts.push_back(std::move(shortcut));
             }
         }
@@ -417,6 +431,8 @@ std::vector<WineInstalledApp> parse_wine_uninstall_registry(std::string_view tex
             const std::string value = line.substr(split + 1);
             if (g_ascii_strcasecmp(name.c_str(), "\"DisplayName\"") == 0) {
                 current.name = registry_display_name(value);
+            } else if (g_ascii_strcasecmp(name.c_str(), "\"DisplayIcon\"") == 0) {
+                current.display_icon = registry_display_name(value);
             } else if (g_ascii_strcasecmp(name.c_str(), "\"SystemComponent\"") == 0) {
                 system_component = value == "dword:00000001";
             } else if (g_ascii_strcasecmp(name.c_str(), "\"UninstallString\"") == 0 ||
@@ -477,7 +493,7 @@ bool list_wine_installed_apps(std::vector<WineInstalledApp> &apps, GError **erro
             }
         }
         if (apps.size() == before && !profile.target.empty())
-            apps.push_back({{}, profile.name, profile.target, profile.prefix});
+            apps.push_back({{}, profile.name, profile.target, profile.prefix, {}});
     }
     std::ranges::sort(apps, [](const auto &left, const auto &right) {
         return g_utf8_collate(left.name.c_str(), right.name.c_str()) < 0;
