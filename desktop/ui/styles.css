@@ -17,6 +17,15 @@
   --r-sm: 8px;
   --r-pill: 999px;
   --font: "Noto Sans CJK SC", "Inter", system-ui, "Noto Color Emoji", sans-serif;
+  --help-button-size: 24px;
+  --help-icon-size: 16px;
+  --help-label-gap: 6px;
+  --help-tooltip-width: 320px;
+  --help-tooltip-padding: 12px;
+  --help-viewport-margin: 12px;
+  --help-anchor-gap: 8px;
+  --help-tooltip-shadow: 0 8px 24px rgba(15, 23, 42, 0.18);
+  --help-tooltip-layer: 12000;
 }
 
 * {
@@ -1780,6 +1789,66 @@ body.low-fx .lg-orb {
 .perf-row-info strong {
   font-size: 13px;
   font-weight: 600;
+}
+
+.settings-help-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--help-label-gap);
+  min-width: 0;
+}
+
+.settings-help-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--help-button-size);
+  height: var(--help-button-size);
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--muted);
+  cursor: help;
+}
+
+.settings-help-button svg {
+  width: var(--help-icon-size);
+  height: var(--help-icon-size);
+}
+
+.settings-help-button:hover,
+.settings-help-button[aria-expanded="true"] {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.settings-help-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.settings-help-tooltip {
+  position: fixed;
+  z-index: var(--help-tooltip-layer);
+  width: max-content;
+  max-width: min(var(--help-tooltip-width), calc(100vw - 2 * var(--help-viewport-margin)));
+  max-height: calc(100vh - 2 * var(--help-viewport-margin));
+  overflow-y: auto;
+  padding: var(--help-tooltip-padding);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--card-bg);
+  box-shadow: var(--help-tooltip-shadow);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 /* Process & Activity Monitor */
