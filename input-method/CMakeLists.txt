@@ -67,6 +67,7 @@ set(IME_PROTOCOLS "${input-method-unstable-v2_HEADER}" "${input-method-unstable-
     "${virtual-keyboard-unstable-v1_HEADER}" "${virtual-keyboard-unstable-v1_SOURCE}" "${text-input-unstable-v3_HEADER}")
 
 add_library(spinel-ime-core STATIC src/ime/preferences.cpp src/ime/dictionary.cpp
+    src/ime/voice_config.cpp
     src/ime/dictionary_binary.cpp src/ime/storage.cpp src/ime/user_dictionary.cpp src/ime/decoder.cpp src/ime/session.cpp
     src/ime/english_lexicon.cpp src/ime/mixed_candidates.cpp src/ime/magic_commands.cpp)
 file(MAKE_DIRECTORY "${SPINEL_IME_OUTPUT_DIRECTORY}/data")
@@ -76,6 +77,7 @@ if(SPINEL_IME_INSTALL)
     install(DIRECTORY data/english DESTINATION "${CMAKE_INSTALL_DATADIR}/spinel-ime/sources" COMPONENT Runtime)
 endif()
 target_include_directories(spinel-ime-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(spinel-ime-core PUBLIC PkgConfig::IME_GIO)
 add_library(spinel-ime-renderer STATIC src/ime/candidate_renderer.cpp)
 target_include_directories(spinel-ime-renderer PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(spinel-ime-renderer PUBLIC PkgConfig::IME_PANGO PkgConfig::IME_FONTCONFIG)
@@ -107,7 +109,7 @@ if(SPINEL_IME_DEFAULT_DICTIONARY)
 endif()
 add_executable(spinel-ime
     src/ime/main.cpp src/ime/environment.cpp src/ime/supervisor.cpp src/ime/runtime_support.cpp
-    src/ime/wayland_frontend.cpp src/ime/wayland_keyboard.cpp src/ime/wayland_text_sync.cpp
+    src/ime/wayland_frontend.cpp src/ime/wayland_keyboard.cpp src/ime/wayland_text_sync.cpp src/ime/wayland_voice.cpp src/ime/voice.cpp
     src/ime/candidate_window.cpp src/ime/control_server.cpp ${IME_PROTOCOLS})
 target_include_directories(spinel-ime PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(spinel-ime PRIVATE spinel-ime-core spinel-ime-input-rules spinel-ime-renderer PkgConfig::IME_WAYLAND PkgConfig::IME_XKB PkgConfig::IME_GIO)
@@ -115,6 +117,7 @@ target_compile_definitions(spinel-ime PRIVATE SPINEL_IME_VERSION="${PROJECT_VERS
     SPINEL_IME_DATA_DIR="${CMAKE_INSTALL_FULL_DATADIR}/spinel-ime")
 add_executable(spinel-ime-ctl src/ime/control_main.cpp src/ime/application_launcher.cpp)
 target_link_libraries(spinel-ime-ctl PRIVATE spinel-ime-control-client)
+configure_file(tools/spinel-ime-speech "${SPINEL_IME_OUTPUT_DIRECTORY}/spinel-ime-speech" COPYONLY)
 add_library(spinel-ime-xim-protocol STATIC src/ime/xim_protocol.cpp)
 target_link_libraries(spinel-ime-xim-protocol PUBLIC spinel-ime-core)
 if(SPINEL_IME_BUILD_XIM)
@@ -168,7 +171,7 @@ endforeach()
 
 if(SPINEL_IME_INSTALL)
     install(TARGETS spinel-ime spinel-ime-query spinel-ime-ctl RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT Runtime)
-    install(PROGRAMS tools/spinel-ime-try DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT Runtime)
+    install(PROGRAMS tools/spinel-ime-try tools/spinel-ime-speech DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT Runtime)
     install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/spinel-ime" COMPONENT Runtime)
     install(FILES protocols/input-method-unstable-v2.xml protocols/virtual-keyboard-unstable-v1.xml
         "${WAYLAND_PROTOCOLS_DATADIR}/unstable/text-input/text-input-unstable-v3.xml"
@@ -184,6 +187,8 @@ if(SPINEL_IME_INSTALL)
 endif()
 
 if(SPINEL_IME_BUILD_TESTS AND Python3_Interpreter_FOUND)
+    add_test(NAME spinel_ime_voice_worker COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_voice_worker.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/spinel-ime-speech")
     add_test(NAME spinel_ime_trial_session COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_trial_session.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/tools/spinel-ime-try")
     set_tests_properties(spinel_ime_trial_session PROPERTIES LABELS slow)

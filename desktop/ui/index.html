@@ -1290,6 +1290,39 @@
             <input id="ime-test-input" type="text" class="search-input" placeholder="试试输入 shurufa" autocomplete="off" spellcheck="false" />
           </div>
         </div>
+        <div class="set-head"><h3>云端语音输入</h3></div>
+        <div class="perf-row-list">
+          <div class="perf-row">
+            <div class="perf-row-info"><strong>按住说话，松开输入</strong><span class="muted-hint">启用后，录音会发送到所选云端服务识别。单独长按 350 毫秒开始，组合键照常使用。</span></div>
+            <button type="button" class="sp-switch" role="switch" aria-checked="false" id="ime-voice-enabled" aria-label="云端语音输入"><span class="sp-switch-thumb"></span></button>
+          </div>
+          <div class="perf-row">
+            <div class="perf-row-info"><label for="ime-voice-key"><strong>长按按键</strong></label></div>
+            <select id="ime-voice-key" class="spinel-select set-select-sm">
+              <option value="Control_R">右 Ctrl（默认）</option><option value="Control_L">左 Ctrl</option>
+              <option value="F8">F8</option><option value="F9">F9</option><option value="F10">F10</option><option value="F12">F12</option>
+            </select>
+          </div>
+          <div class="perf-row">
+            <div class="perf-row-info"><label for="ime-voice-provider"><strong>识别服务</strong></label><span class="muted-hint">DeepSeek 自动识别语言，无需选择聊天模型。</span></div>
+            <select id="ime-voice-provider" class="spinel-select set-select-sm"><option value="deepseek">DeepSeek ASR</option><option value="openai">OpenAI 兼容</option></select>
+          </div>
+          <div class="perf-row">
+            <div class="perf-row-info"><label for="ime-voice-endpoint"><strong>识别接口地址</strong></label></div>
+            <input id="ime-voice-endpoint" type="url" class="search-input" aria-label="语音识别 HTTPS 地址" autocomplete="off" spellcheck="false" />
+          </div>
+          <div class="perf-row" id="ime-voice-model-row">
+            <div class="perf-row-info"><label for="ime-voice-model"><strong>语音识别模型</strong></label></div>
+            <input id="ime-voice-model" type="text" class="search-input" autocomplete="off" spellcheck="false" />
+          </div>
+          <div class="perf-row">
+            <div class="perf-row-info"><label for="ime-voice-api-key"><strong>语音 API Key</strong></label><span class="muted-hint" id="ime-voice-key-status">尚未保存凭证</span></div>
+            <input id="ime-voice-api-key" type="password" class="search-input" placeholder="输入新 Key" autocomplete="new-password" spellcheck="false" maxlength="512" />
+            <button type="button" class="btn small" id="ime-voice-key-save">保存 Key</button>
+            <button type="button" class="btn small" id="ime-voice-key-clear">清除</button>
+          </div>
+          <p class="muted-hint">Key 独立保存在当前账户的私有凭证文件中，不回显。切换接口后请重新保存 Key。录音仅在内存中处理；最长 115 秒，Esc 或切换输入框可取消。</p>
+        </div>
         <details class="ime-maintenance" id="ime-maintenance">
           <summary>输入法维护</summary>
           <div class="footer-actions wrap">

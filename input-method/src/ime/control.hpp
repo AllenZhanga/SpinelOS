@@ -15,6 +15,7 @@ struct ControlState {
     bool present = false, running = false, chinese = true, active = false, learning = true, xim = false;
     Preferences preferences;
     std::uint64_t dictionary_entries = 0;
+    bool voice_ready = false;
 };
 
 // No auto-start: a status query must never switch the desktop's input backend.
@@ -24,7 +25,11 @@ bool stop_native_input(std::string &error);
 struct PreferencePatch {
     std::optional<std::size_t> page_size;
     std::optional<bool> shift_switch, light, fuzzy_pinyin;
+    std::optional<bool> voice_enabled;
+    std::optional<std::string> voice_key, voice_provider, voice_endpoint, voice_model;
 };
 bool set_native_input_preferences(const PreferencePatch &preferences, std::string &error);
+// Empty key clears the stored credential. Never returns the credential to clients.
+bool set_native_voice_key(const std::string &key, std::string &error);
 
 }  // namespace spinel::ime

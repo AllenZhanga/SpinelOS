@@ -316,7 +316,7 @@ if [[ -f "$SFS_PATH" ]]; then
   SPINEL_IME_NATIVE_BINS=(${SPINEL_IME_NATIVE_BINS[@]:-spinel-ime spinel-ime-query spinel-ime-ctl})
 
   for bin in "${SPINEL_NATIVE_BINS[@]}" "${SPINEL_HELPER_BINS[@]}" "${SPINEL_SESSION_SCRIPTS[@]}" \
-             "${SPINEL_IME_NATIVE_BINS[@]}" spinel-ime-try spinel-ime-session spinel-ime-install; do
+             "${SPINEL_IME_NATIVE_BINS[@]}" spinel-ime-try spinel-ime-speech spinel-ime-session spinel-ime-install; do
     [[ ! -x "/usr/local/bin/${bin}" ]] || install -Dm755 "/usr/local/bin/${bin}" "/mnt/usr/local/bin/${bin}"
   done
   if [[ -x /usr/local/bin/spinel-app-launch ]]; then

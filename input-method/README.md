@@ -114,6 +114,30 @@ Codex 位于 Distrobox 等应用环境时，在该环境中运行安装的控制
 
 当前 XIM 单次崩溃重连有回归，但连续崩溃发生在 GTK/Xlib 同步握手期间仍可挂住客户端。因此本机 Codex 日用试用优先使用上述原生 Wayland 启动器，X11 兼容模式继续作为实验选项，不按原生 Wayland 的恢复范围承诺。
 
+## 云端语音输入（第一版）
+
+默认按键为右 Ctrl，语音开关默认关闭。在 SpinelOS 的「系统设置 → 外观 → 输入法 → 云端语音输入」选择服务、保存独立的语音 API Key，再启用。单独按住 350ms 后开始录音，松开后上传识别并将文字提交到原输入框；录音和识别状态显示在原生候选窗中，中英文模式均可使用。左 Ctrl、F8/F9/F10/F12 可选。Fn 是否上报取决于硬件，第一版没有通用 Fn 绑定。
+
+Ctrl 按下、释放及修饰键不延迟、不吞键；与其他键组合时取消语音，原 Ctrl+A/C/V 等继续由应用处理。功能键为了区分短按和长按，会暂存到松开／组成组合键时再转发；单独长按则作为语音操作消费。Esc、其他按键、输入框切换或外部编辑会取消录音／待返回结果；密码、PIN 与敏感字段不录音。初版仅接入原生 Wayland 文本输入链路，不承诺 XIM 应用可用。已有拼音组合时先完成该组合，再使用语音。
+
+默认使用 [DeepSeek ASR](https://api-docs.deepseek.com/zh-cn/guides/asr/) 的 `https://api.deepseek.com/v1/tools/asr`：整段 WAV 上传，自动识别语言，不传聊天模型。也可选择 OpenAI 兼容服务，填写完整的 HTTPS 转录地址及其支持的语音模型（默认 `gpt-transcribe`）。两种服务都要求返回 JSON `text`。不自动重试上传，防止重复计费。
+
+独立安装可使用控制工具：
+
+```bash
+spinel-ime-ctl set voice-key Control_R
+spinel-ime-ctl set voice-provider deepseek
+spinel-ime-ctl set voice-endpoint https://api.deepseek.com/v1/tools/asr
+spinel-ime-ctl voice-key  # 从标准输入读取一行 Key；推荐使用设置页，避免终端回显
+spinel-ime-ctl set voice-enabled on
+```
+
+语音偏好与普通输入偏好同存 `config.conf`；凭证独立存为同目录的 `config.conf.voice-secret`，权限 0600，**为本机权限隔离的明文文件，并非加密密钥环**。设置／状态／日志不返回 Key，不自动复用其他 AI 功能的凭证或环境 Key。更换接口后须重新保存凭证；输入空行或点击「清除」撤销保存的 Key。普通设置文件不含 Key。不要将凭证加入版本管理或诊断包。
+
+按需启动的 `spinel-ime-speech` 仅需 Python 3 标准库及 PipeWire 的 `pw-record`，不链接或启动 WebKit。PCM 与上传 WAV 仅在内存中处理，不生成本地录音文件；上传后云端如何保留音频由服务商政策决定。采集为 16kHz、16bit、单声道，单次最多 115 秒；低电平／过短片段跳过上传，网络请求有超时，并继承会话的 HTTP(S) 代理环境。识别文字上限 4000 UTF-8 字节。设置仅接受 HTTPS，凭证绑定完整接口地址，不跟随重定向。
+
+`spinel_ime_voice` 在私有 headless labwc 中使用模拟 worker 验证按键与文本提交；`spinel_ime_voice_worker` 离线检查录音管道、WAV、上传格式、凭证和响应校验，不使用真实麦克风或云端 Key。这些测试不替代真机音频及服务商账号验收。
+
 ## 测试、打包与卸载
 
 ```bash

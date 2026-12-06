@@ -41,6 +41,12 @@
 
 基础服务不链接 GTK、Qt、WebKit、VTE 或 Spinel 桌面库。安装器不会为了输入法要求安装整套桌面软件。
 
+### 可选云端语音输入
+
+语音默认关闭，启用时额外需要 Python 3 标准库、PipeWire 的 `pw-record`、可用麦克风与所选服务的 HTTPS 网络访问和 API Key。`spinel-ime-speech` 必须与 `spinel-ime` 安装在同一二进制目录。独立 Arch 包将 `python`、`pipewire` 声明为可选依赖；源码／TGZ 安装需自行准备，普通拼音输入不依赖语音 worker。
+
+首版只支持原生 Wayland 文本输入链路，密码及已声明的敏感字段不录音，不承诺 XIM 应用支持语音。具体配置、凭证存储边界与测试范围见 [云端语音输入](../README.md#云端语音输入第一版)。
+
 ## 可选应用适配
 
 ### GTK

@@ -157,6 +157,11 @@ void test_builtin_wallpaper_ipc() {
     setenv("SPINEL_UI_DIR", ui.c_str(), 1);
 
     AppState state;
+    // The voice-key route must recognize credential updates without returning
+    // the credential in an IPC reply, even when no input service is present.
+    std::string voice_reply;
+    EXPECT(dispatch_ipc_command(&state, R"({"id":901,"method":"ime:voice-key-set","params":{"api_key":"voice-test-secret"}})", {}, &voice_reply));
+    EXPECT(voice_reply.find("voice-test-secret") == std::string::npos);
     EXPECT(dispatch_ipc_command(&state, "wallpaper:builtin:mist", {}));
     EXPECT(get_custom_wallpaper_image() == (ui / "wallpapers/mist.png").string());
     EXPECT(dispatch_ipc_command(&state, "wallpaper:builtin:../../other", {}));

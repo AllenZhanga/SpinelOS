@@ -11,6 +11,7 @@ struct ControlServer::Impl {
     std::function<bool(const Preferences &, std::string &)> preferences;
     std::function<void()> disconnected;
     std::function<void()> shutdown;
+    std::function<bool(const std::string &, std::string &)> voice_key;
     GDBusConnection *bus = nullptr;
     GDBusNodeInfo *node = nullptr;
     guint registration = 0;
@@ -41,6 +42,11 @@ struct ControlServer::Impl {
         g_variant_builder_add(&builder, "{sv}", "light", g_variant_new_boolean(value.preferences.light));
         g_variant_builder_add(&builder, "{sv}", "fuzzy_pinyin", g_variant_new_boolean(value.preferences.fuzzy_pinyin));
         g_variant_builder_add(&builder, "{sv}", "dictionary_entries", g_variant_new_uint64(value.dictionary_entries));
+        g_variant_builder_add(&builder, "{sv}", "voice_enabled", g_variant_new_boolean(value.preferences.voice.enabled));
+        g_variant_builder_add(&builder, "{sv}", "voice_ready", g_variant_new_boolean(value.voice_ready));
+        for (auto [key, text] : {std::pair{"voice_key", &value.preferences.voice.key}, {"voice_provider", &value.preferences.voice.provider},
+             {"voice_endpoint", &value.preferences.voice.endpoint}, {"voice_model", &value.preferences.voice.model}})
+            g_variant_builder_add(&builder, "{sv}", key, g_variant_new_string(text->c_str()));
         return g_variant_builder_end(&builder);
     }
     void method(const char *method, GVariant *parameters, GDBusMethodInvocation *invocation) {
@@ -51,14 +57,22 @@ struct ControlServer::Impl {
         if (g_str_equal(method, "GetState")) {
             g_dbus_method_invocation_return_value(invocation, g_variant_new("(@a{sv})", snapshot(state()))); return;
         }
-        if (g_str_equal(method, "SetChinese")) {
+        if (g_str_equal(method, "SetVoiceKey")) {
+            const char *key = nullptr;
+            g_variant_get(parameters, "(&s)", &key);
+            std::string error;
+            if (!voice_key || !voice_key(key, error)) {
+                g_dbus_method_invocation_return_dbus_error(invocation, "org.spinelos.InputMethod1.Error.SaveFailed", "无法保存语音凭证"); return;
+            }
+            changed_after_key();
+        } else if (g_str_equal(method, "SetChinese")) {
             gboolean chinese;
             g_variant_get(parameters, "(b)", &chinese); mode(chinese);
         } else {
             auto next = state().preferences;
             g_autoptr(GVariant) values = g_variant_get_child_value(parameters, 0);
             const auto count = g_variant_n_children(values);
-            if (!count || count > 4) throw std::invalid_argument("expected one to four input preferences");
+            if (!count || count > 9) throw std::invalid_argument("expected one to nine input preferences");
             std::set<std::string> keys;
             GVariantIter iterator; g_variant_iter_init(&iterator, values);
             const char *key; GVariant *value;
@@ -69,6 +83,15 @@ struct ControlServer::Impl {
                     const auto size = g_variant_get_uint32(value);
                     if (size < 3 || size > 9) throw std::invalid_argument("candidate page size must be between 3 and 9");
                     next.page_size = size;
+                } else if (g_str_equal(key, "voice_enabled") && g_variant_is_of_type(value, G_VARIANT_TYPE_BOOLEAN)) {
+                    next.voice.enabled = g_variant_get_boolean(value);
+                } else if (g_variant_is_of_type(value, G_VARIANT_TYPE_STRING) &&
+                    (g_str_equal(key, "voice_key") || g_str_equal(key, "voice_provider") || g_str_equal(key, "voice_endpoint") || g_str_equal(key, "voice_model"))) {
+                    const std::string text = g_variant_get_string(value, nullptr);
+                    if (g_str_equal(key, "voice_key")) next.voice.key = text;
+                    else if (g_str_equal(key, "voice_provider")) next.voice.provider = text;
+                    else if (g_str_equal(key, "voice_endpoint")) next.voice.endpoint = text;
+                    else next.voice.model = text;
                 } else if (g_variant_is_of_type(value, G_VARIANT_TYPE_BOOLEAN) &&
                            (g_str_equal(key, "shift_switch") || g_str_equal(key, "light") || g_str_equal(key, "fuzzy_pinyin"))) {
                     const bool flag = g_variant_get_boolean(value);
@@ -78,21 +101,28 @@ struct ControlServer::Impl {
                 } else throw std::invalid_argument("unknown or invalid input preference");
             }
             std::string error;
+            if (!valid_voice_preferences(next.voice)) throw std::invalid_argument("invalid voice preferences");
             if (!preferences(next, error)) {
                 g_dbus_method_invocation_return_dbus_error(invocation, "org.spinelos.InputMethod1.Error.SaveFailed", error.c_str()); return;
             }
         }
         g_dbus_method_invocation_return_value(invocation, nullptr);
     }
+    void changed_after_key() {
+        last.reset();
+        if (registration) g_dbus_connection_emit_signal(bus, nullptr, control_path, control_interface, "StateChanged",
+            g_variant_new("(@a{sv})", snapshot(state())), nullptr);
+    }
 };
 
 ControlServer::ControlServer(std::function<ControlState()> state, std::function<void(bool)> mode,
     std::function<bool(const Preferences &, std::string &)> preferences, std::function<void()> disconnected,
-    std::function<void()> shutdown)
+    std::function<void()> shutdown, std::function<bool(const std::string &, std::string &)> voice_key)
     : impl_(std::make_unique<Impl>()) {
     impl_->state = std::move(state); impl_->mode = std::move(mode); impl_->preferences = std::move(preferences);
     impl_->disconnected = std::move(disconnected);
     impl_->shutdown = std::move(shutdown);
+    impl_->voice_key = std::move(voice_key);
 }
 ControlServer::~ControlServer() = default;
 
@@ -129,6 +159,7 @@ bool ControlServer::start(std::string &error, bool &temporary) {
         "<method name='Stop'/>"
         "<method name='SetChinese'><arg type='b' direction='in'/></method>"
         "<method name='SetPreferences'><arg type='a{sv}' direction='in'/></method>"
+        "<method name='SetVoiceKey'><arg type='s' direction='in'/></method>"
         "<signal name='StateChanged'><arg type='a{sv}'/></signal></interface></node>", &failure);
     if (!self.node) { error = failure->message; return false; }
     static const GDBusInterfaceVTable table = {
@@ -150,7 +181,7 @@ bool ControlServer::start(std::string &error, bool &temporary) {
 void ControlServer::changed() {
     const auto current = impl_->state();
     if (impl_->last && impl_->last->chinese == current.chinese && impl_->last->active == current.active &&
-        impl_->last->learning == current.learning && impl_->last->preferences == current.preferences) return;
+        impl_->last->learning == current.learning && impl_->last->voice_ready == current.voice_ready && impl_->last->preferences == current.preferences) return;
     impl_->last = current;
     if (impl_->registration && !g_dbus_connection_is_closed(impl_->bus))
         g_dbus_connection_emit_signal(impl_->bus, nullptr, control_path, control_interface, "StateChanged",

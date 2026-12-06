@@ -37,6 +37,17 @@ ControlState query_native_input() {
     g_variant_lookup(dictionary, "xim", "b", &xim); state.xim = xim;
     g_variant_lookup(dictionary, "fuzzy_pinyin", "b", &fuzzy);
     state.preferences = {page_size, static_cast<bool>(shift), static_cast<bool>(light), static_cast<bool>(fuzzy)};
+    gboolean voice_enabled = false, voice_ready = false;
+    g_variant_lookup(dictionary, "voice_enabled", "b", &voice_enabled);
+    g_variant_lookup(dictionary, "voice_ready", "b", &voice_ready);
+    state.preferences.voice.enabled = voice_enabled;
+    state.voice_ready = voice_ready;
+    for (auto [key, target] : {std::pair{"voice_key", &state.preferences.voice.key},
+        {"voice_provider", &state.preferences.voice.provider}, {"voice_endpoint", &state.preferences.voice.endpoint},
+        {"voice_model", &state.preferences.voice.model}}) {
+        const char *text = nullptr;
+        if (g_variant_lookup(dictionary, key, "&s", &text)) *target = text;
+    }
     return state;
 }
 
@@ -55,7 +66,8 @@ bool stop_native_input(std::string &error) {
 }
 
 bool set_native_input_preferences(const PreferencePatch &preferences, std::string &error) {
-    if ((!preferences.page_size && !preferences.shift_switch && !preferences.light && !preferences.fuzzy_pinyin) ||
+    if ((!preferences.page_size && !preferences.shift_switch && !preferences.light && !preferences.fuzzy_pinyin &&
+         !preferences.voice_enabled && !preferences.voice_key && !preferences.voice_provider && !preferences.voice_endpoint && !preferences.voice_model) ||
         (preferences.page_size && (*preferences.page_size < 3 || *preferences.page_size > 9))) {
         error = "invalid input preference update"; return false;
     }
@@ -65,8 +77,19 @@ bool set_native_input_preferences(const PreferencePatch &preferences, std::strin
     if (preferences.shift_switch) g_variant_builder_add(&builder, "{sv}", "shift_switch", g_variant_new_boolean(*preferences.shift_switch));
     if (preferences.light) g_variant_builder_add(&builder, "{sv}", "light", g_variant_new_boolean(*preferences.light));
     if (preferences.fuzzy_pinyin) g_variant_builder_add(&builder, "{sv}", "fuzzy_pinyin", g_variant_new_boolean(*preferences.fuzzy_pinyin));
+    if (preferences.voice_enabled) g_variant_builder_add(&builder, "{sv}", "voice_enabled", g_variant_new_boolean(*preferences.voice_enabled));
+    for (auto [key, value] : {std::pair{"voice_key", &preferences.voice_key}, {"voice_provider", &preferences.voice_provider},
+         {"voice_endpoint", &preferences.voice_endpoint}, {"voice_model", &preferences.voice_model}})
+        if (*value) g_variant_builder_add(&builder, "{sv}", key, g_variant_new_string(value->value().c_str()));
     g_autoptr(GError) failure = nullptr;
     g_autoptr(GVariant) result = call("SetPreferences", g_variant_new("(a{sv})", &builder), G_VARIANT_TYPE("()"), &failure);
+    if (!result) error = failure ? failure->message : "input control is unavailable";
+    return result;
+}
+
+bool set_native_voice_key(const std::string &key, std::string &error) {
+    g_autoptr(GError) failure = nullptr;
+    g_autoptr(GVariant) result = call("SetVoiceKey", g_variant_new("(s)", key.c_str()), G_VARIANT_TYPE("()"), &failure);
     if (!result) error = failure ? failure->message : "input control is unavailable";
     return result;
 }

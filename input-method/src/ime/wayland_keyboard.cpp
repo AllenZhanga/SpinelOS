@@ -46,6 +46,9 @@ void Seat::queue_input(Input input) {
                     case Input::Kind::Keymap: self.set_keymap(input.a, std::exchange(input.file->fd, -1), input.b); break;
                     case Input::Kind::Key: self.key(input.a, input.b, input.c); break;
                     case Input::Kind::Modifiers: {
+                        if (self.voice_deferred && self.voice_armed && self.state &&
+                            (xkb_state_serialize_mods(self.state, XKB_STATE_MODS_DEPRESSED) != input.a ||
+                             xkb_state_serialize_mods(self.state, XKB_STATE_MODS_LATCHED) != input.b)) self.cancel_voice();
                         if (self.state) xkb_state_update_mask(self.state, input.a, input.b, input.c, 0, 0, input.d);
                         Packet packet{Packet::Kind::Modifiers};
                         packet.a = input.a; packet.b = input.b; packet.c = input.c; packet.d = input.d;
@@ -226,6 +229,7 @@ void Seat::start_repeat(std::uint32_t code) {
 }
 
 void Seat::key(std::uint32_t time, std::uint32_t code, std::uint32_t pressed) {
+    const bool voice_consumed = handle_voice_key(time, code, pressed);
     const auto symbol = state ? xkb_state_key_get_one_sym(state, code + 8) : XKB_KEY_NoSymbol;
     const bool shift = symbol == XKB_KEY_Shift_L || symbol == XKB_KEY_Shift_R;
     if (pressed == WL_KEYBOARD_KEY_STATE_RELEASED) {
@@ -244,7 +248,7 @@ void Seat::key(std::uint32_t time, std::uint32_t code, std::uint32_t pressed) {
         stop_repeat();
         if (shift) { shift_tap = down.empty(); shift_time = time; }
         else shift_tap = false;
-        const bool consumed = !shift && process_symbol(code);
+        const bool consumed = voice_consumed || (!shift && process_symbol(code));
         const auto character = state ? xkb_state_key_get_utf32(state, code + 8) : 0;
         if (!consumed && character >= 0x20) last_digit = character >= '0' && character <= '9';
         else if (symbol == XKB_KEY_BackSpace || symbol == XKB_KEY_Delete) last_digit = false;

@@ -132,6 +132,14 @@ struct Seat {
     std::uint32_t shift_time = 0, repeat_key = 0;
     int repeat_rate = 25, repeat_delay = 600;
     guint repeat_source = 0;
+    VoiceInput voice;
+    guint voice_timer = 0, voice_hint_timer = 0;
+    std::uint32_t voice_code = 0, voice_time = 0;
+    bool voice_armed = false, voice_recording = false, voice_deferred = false;
+    std::string voice_hint;
+    bool handle_voice_key(std::uint32_t time, std::uint32_t code, std::uint32_t pressed);
+    void cancel_voice();
+    void show_voice_hint(std::string hint, bool transient = false);
 
     Seat(Frontend &parent, wl_seat *seat, std::uint32_t id);
     ~Seat();
@@ -181,6 +189,7 @@ struct Frontend {
     std::unique_ptr<XimFrontend> xim;
 #endif
     bool reported_mode = true;
+    bool voice_ready = false;
     std::vector<std::unique_ptr<Seat>> seats;
     struct Learning { std::string query, text; std::uint32_t count = 1; };
     std::deque<Learning> learning;
@@ -302,6 +311,8 @@ struct Frontend {
         if (!result.active && xim && xim->active()) { result.active = true; result.chinese = xim->chinese(); result.learning = false; }
 #endif
         result.preferences = {options.page_size, options.shift_switch, options.light, options.fuzzy_pinyin};
+        result.preferences.voice = options.voice;
+        result.voice_ready = voice_ready;
         result.dictionary_entries = dictionary.size();
         return result;
     }

@@ -424,7 +424,7 @@ class RuntimeTests(unittest.TestCase):
         payload = self.home / "upgrade-payload"
         installed = self.home / "upgrade-root"
         installed.mkdir()
-        names = ["spinel-ime", "spinel-ime-query", "spinel-ime-ctl", "spinel-ime-try",
+        names = ["spinel-ime", "spinel-ime-query", "spinel-ime-ctl", "spinel-ime-try", "spinel-ime-speech",
                  "spinel-ime-session", "spinel-ime-install", "start-spinel-desktop",
                  "spinel-wine", "spinel-proton", "spinel-windows"]
         for name in names:

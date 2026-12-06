@@ -90,6 +90,7 @@ with tempfile.TemporaryDirectory(prefix='spinel-system-ime-') as tmp:
         subprocess.run(['bash', str(installer), '--source', str(payload), '--root', str(installed)], check=True)
         assert reader.read() == b'old executing inode'
     assert words.read_bytes() == b'preserve personal words'
+    assert os.access(installed / 'usr/local/bin/spinel-ime-speech', os.X_OK)
     assert keys.read_bytes() == b'private encrypted fixture, never rewrite'
     assert getty.read_text() == 'autologin choice must survive upgrades'
     for name in ('login', 'passwd'):

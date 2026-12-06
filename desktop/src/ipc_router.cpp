@@ -11,6 +11,7 @@
 #include "steam_library.hpp"
 #include "system_control.hpp"
 #include "theme_manager.hpp"
+#include "ime/control.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -699,6 +700,14 @@ bool dispatch_ipc_command(AppState *state,
         }},
         {"ime:preferences-set", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
             set_ime_preferences(s, r.legacy_raw);
+        }},
+        {"ime:voice-key-set", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            std::string error;
+            const bool ok = r.params.size() == 1 && r.params.count("api_key") &&
+                spinel::ime::set_native_voice_key(r.param("api_key"), error);
+            if (s && s->settings_view) eval_js(s->settings_view, std::string("window.__spinelImeFeedback?.(") +
+                (ok ? "true,\"语音凭证已更新。\");" : "false,\"无法保存语音凭证，请检查输入服务与 Key 格式。\");"));
+            push_ime_state(s);
         }},
         {"ime:mode:en", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             set_ime_active_mode(s, false);

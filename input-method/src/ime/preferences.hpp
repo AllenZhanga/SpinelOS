@@ -1,5 +1,7 @@
 #pragma once
 
+#include "voice.hpp"
+
 #include <cstddef>
 #include <filesystem>
 #include <string>
@@ -12,6 +14,7 @@ struct Preferences {
     bool shift_switch = true;
     bool light = true;
     bool fuzzy_pinyin = false;
+    VoicePreferences voice{};
     bool operator==(const Preferences &) const = default;
 };
 

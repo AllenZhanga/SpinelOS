@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""On-demand dictation worker. PCM stays in memory; stdout is a private protocol."""
+import argparse
+import base64
+import ctypes
+import io
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import stat
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+import wave
+
+MAX_PCM = 16000 * 2 * 115  # Below DeepSeek's 120s / 8MiB limits.
+MAX_TEXT = 4000
+
+
+class SpeechError(Exception):
+    pass
+
+
+def private_read(path, limit=4096):
+    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > limit):
+            raise SpeechError("语音配置必须为当前用户私有文件")
+        data = os.read(fd, limit + 1)
+        if len(data) > limit:
+            raise SpeechError("语音配置过大")
+        return data.decode("utf-8")
+    finally:
+        os.close(fd)
+
+
+def load_config(path):
+    config = dict(line.split("=", 1) for line in private_read(path).splitlines()
+                  if line and not line.startswith("#") and "=" in line)
+    endpoint = config.get("voice_endpoint", "https://api.deepseek.com/v1/tools/asr")
+    provider = config.get("voice_provider", "deepseek")
+    url = urllib.parse.urlsplit(endpoint)
+    if (url.scheme != "https" or not url.hostname or url.username or url.password
+            or url.fragment or url.query or any(ord(c) <= 32 or ord(c) >= 127 for c in endpoint)
+            or provider not in ("deepseek", "openai")):
+        raise SpeechError("语音识别地址必须为有效的 HTTPS 地址")
+    secret = dict(line.split("=", 1) for line in private_read(str(path) + ".voice-secret").splitlines() if "=" in line)
+    key = secret.get("api_key", "")
+    if secret.get("endpoint") != endpoint or not key or len(key) > 512 or any(not 33 <= ord(c) <= 126 for c in key):
+        raise SpeechError("请为当前语音服务保存 API Key")
+    return {"endpoint": endpoint, "provider": provider, "key": key,
+            "model": config.get("voice_model", "gpt-transcribe")}
+
+
+def die_with_parent():
+    # Linux only. Also applied to pw-record, so a worker crash releases capture.
+    parent = os.getppid()
+    if ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM, 0, 0, 0) != 0:
+        os._exit(1)
+    if os.getppid() != parent or parent == 1:
+        os._exit(1)
+
+
+def capture(control, canceled):
+    recorder = subprocess.Popen(["pw-record", "--raw", "--format=s16", "--rate=16000",
+                                 "--channels=1", "-"], stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                                preexec_fn=die_with_parent)
+    audio = bytearray()
+    deadline = time.monotonic() + 115
+    try:
+        while not canceled[0]:
+            ready, _, _ = select.select([control, recorder.stdout], [], [], 0.1)
+            if control in ready:
+                if os.read(control, 32) != b"stop\n":
+                    raise SpeechError("已取消语音输入")
+                break
+            if recorder.stdout in ready:
+                data = os.read(recorder.stdout.fileno(), 8192)
+                if not data:
+                    raise SpeechError("麦克风采集失败，请检查输入设备与 PipeWire")
+                audio.extend(data)
+                if len(audio) > MAX_PCM:
+                    raise SpeechError("录音达到 115 秒上限，请分段输入")
+            if time.monotonic() >= deadline:
+                raise SpeechError("录音达到 115 秒上限，请分段输入")
+        if canceled[0]:
+            raise SpeechError("已取消语音输入")
+    finally:
+        recorder.terminate()
+        try:
+            recorder.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            recorder.kill()
+            recorder.wait()
+        recorder.stdout.close()
+    # Ignore very short taps and silence instead of inviting hallucinated text.
+    audio = audio[:len(audio) // 2 * 2]
+    if len(audio) < 6400:
+        return b""
+    if not any(abs(int.from_bytes(audio[i:i + 2], "little", signed=True)) > 200 for i in range(0, len(audio), 2)):
+        return b""
+    return bytes(audio)
+
+
+def wav_bytes(pcm):
+    output = io.BytesIO()
+    with wave.open(output, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(16000)
+        wav.writeframes(pcm)
+    return output.getvalue()
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise SpeechError("语音服务返回重定向，请核对识别地址")
+
+
+def transcribe(config, pcm, canceled):
+    if canceled[0] or not pcm:
+        return ""
+    boundary = "spinel-" + uuid.uuid4().hex
+    body = bytearray()
+    if config["provider"] == "openai":
+        model = config["model"]
+        if not model or len(model) > 128 or any(not 33 <= ord(c) <= 126 for c in model):
+            raise SpeechError("语音模型名称无效")
+        body.extend((f'--{boundary}\r\nContent-Disposition: form-data; name="model"\r\n\r\n{model}\r\n').encode())
+    body.extend((f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="speech.wav"\r\n'
+                 'Content-Type: audio/wav\r\n\r\n').encode())
+    body.extend(wav_bytes(pcm))
+    body.extend(f"\r\n--{boundary}--\r\n".encode())
+    request = urllib.request.Request(config["endpoint"], data=bytes(body), headers={
+        "Authorization": "Bearer " + config["key"],
+        "Content-Type": "multipart/form-data; boundary=" + boundary,
+        "User-Agent": "Spinel-IME/0.5"})
+    try:
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=45) as response:
+            raw = response.read(65537)
+        if len(raw) > 65536:
+            raise SpeechError("语音服务响应过大")
+        text = json.loads(raw).get("text")
+        if not isinstance(text, str) or "\x00" in text:
+            raise SpeechError("语音服务未返回有效文字")
+        text = text.strip()
+        if len(text.encode("utf-8")) > MAX_TEXT:
+            raise SpeechError("识别结果过长，请分段输入")
+        return "" if canceled[0] else text
+    except urllib.error.HTTPError as error:
+        # Never echo server bodies: they can contain credentials or transcript.
+        messages = {401: "API Key 无效", 403: "API Key 无识别权限", 402: "语音服务余额不足",
+                    413: "录音过大", 429: "语音服务限流，请稍后重试"}
+        message = messages.get(error.code, "语音识别失败，请检查服务状态")
+        error.close()
+        raise SpeechError(message) from None
+    except (urllib.error.URLError, TimeoutError, OSError):
+        raise SpeechError("语音识别网络错误或超时，请检查网络与代理") from None
+    except (ValueError, AttributeError, UnicodeError):
+        raise SpeechError("语音服务响应格式无效") from None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, required=True)
+    args = parser.parse_args()
+    canceled = [False]
+    signal.signal(signal.SIGTERM, lambda *_: canceled.__setitem__(0, True))
+    die_with_parent()
+    try:
+        config = load_config(args.config)
+        pcm = capture(sys.stdin.fileno(), canceled)
+        text = transcribe(config, pcm, canceled)
+        print("TEXT:" + base64.b64encode(text.encode("utf-8")).decode(), flush=True)
+        return 0
+    except SpeechError as error:
+        print("ERROR:" + str(error), flush=True)
+    except (OSError, ValueError):
+        print("ERROR:无法启动语音服务，请检查凭证文件、Python 与 pw-record", flush=True)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

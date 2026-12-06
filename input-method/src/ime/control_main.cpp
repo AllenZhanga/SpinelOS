@@ -8,12 +8,29 @@ using namespace spinel::ime;
 int main(int argc, char **argv) {
     const std::string_view command = argc > 1 ? argv[1] : "help";
     if (command == "launch") return launch_application(argc, argv);
+    if (command == "voice-key" && argc == 2) {
+        // Read from stdin so the credential never appears in shell history or argv.
+        std::string key, error;
+        char c;
+        while (std::cin.get(c) && c != '\n') {
+            if (key.size() >= 512) { std::cerr << "API Key is too long\n"; return 2; }
+            key += c;
+        }
+        if (!set_native_voice_key(key, error)) { std::cerr << "Cannot save voice credential\n"; return 1; }
+        return 0;
+    }
     if (command == "help" || command == "--help") {
         std::cout << "Usage: spinel-ime-ctl status|chinese|english|toggle|stop\n"
                      "       spinel-ime-ctl set page-size 3..9\n"
                      "       spinel-ime-ctl set shift-switch on|off\n"
                      "       spinel-ime-ctl set fuzzy-pinyin on|off\n"
                      "       spinel-ime-ctl set theme light|dark\n"
+                     "       spinel-ime-ctl set voice-enabled on|off\n"
+                     "       spinel-ime-ctl set voice-key Control_R|Control_L|F8|F9|F10|F12\n"
+                     "       spinel-ime-ctl set voice-provider deepseek|openai\n"
+                     "       spinel-ime-ctl set voice-endpoint HTTPS_URL\n"
+                     "       spinel-ime-ctl set voice-model MODEL\n"
+                     "       spinel-ime-ctl voice-key  (read API Key from stdin; empty clears it)\n"
                      "       spinel-ime-ctl launch gtk-wayland|electron-wayland|electron-x11 [--gtk-cache FILE] -- PROGRAM [ARGS...]\n"
                      "Requires the user's session D-Bus. Never auto-starts an input backend.\n";
         return 0;
@@ -25,6 +42,9 @@ int main(int argc, char **argv) {
             << "\nactive=" << state.active << "\nlearning=" << state.learning << "\nxim=" << state.xim << "\ndictionary_entries=" << state.dictionary_entries
             << "\npage_size=" << state.preferences.page_size << "\nshift_switch=" << state.preferences.shift_switch
             << "\nfuzzy_pinyin=" << state.preferences.fuzzy_pinyin
+            << "\nvoice_enabled=" << state.preferences.voice.enabled << "\nvoice_key=" << state.preferences.voice.key
+            << "\nvoice_provider=" << state.preferences.voice.provider << "\nvoice_endpoint=" << state.preferences.voice.endpoint
+            << "\nvoice_model=" << state.preferences.voice.model << "\nvoice_ready=" << state.voice_ready
             << "\ntheme=" << (state.preferences.light ? "light" : "dark") << '\n';
         return 0;
     }
@@ -44,7 +64,13 @@ int main(int argc, char **argv) {
         } else if (name == "shift-switch" && (value == "on" || value == "off")) patch.shift_switch = value == "on";
         else if (name == "fuzzy-pinyin" && (value == "on" || value == "off")) patch.fuzzy_pinyin = value == "on";
         else if (name == "theme" && (value == "light" || value == "dark")) patch.light = value == "light";
-        if (!patch.page_size && !patch.shift_switch && !patch.light && !patch.fuzzy_pinyin) { std::cerr << "Invalid preference; see --help\n"; return 2; }
+        else if (name == "voice-enabled" && (value == "on" || value == "off")) patch.voice_enabled = value == "on";
+        else if (name == "voice-key") patch.voice_key = value;
+        else if (name == "voice-provider") patch.voice_provider = value;
+        else if (name == "voice-endpoint") patch.voice_endpoint = value;
+        else if (name == "voice-model") patch.voice_model = value;
+        if (!patch.page_size && !patch.shift_switch && !patch.light && !patch.fuzzy_pinyin && !patch.voice_enabled &&
+            !patch.voice_key && !patch.voice_provider && !patch.voice_endpoint && !patch.voice_model) { std::cerr << "Invalid preference; see --help\n"; return 2; }
         if (set_native_input_preferences(patch, error)) return 0;
     } else { std::cerr << "Invalid command; see --help\n"; return 2; }
     std::cerr << error << '\n'; return 1;

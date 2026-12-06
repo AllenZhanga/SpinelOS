@@ -51,6 +51,12 @@ void Seat::setup_popup() {
 void Seat::update_popup() {
     if (!popup) return;
     CandidateView view;
+    if (active && !private_input() && !voice_hint.empty()) {
+        view.preedit = voice_hint;
+        view.words = {"Esc 取消 · 其他组合键照常使用"};
+        popup->update(std::move(view));
+        return;
+    }
     if (active && !bypass() && session.chinese()) {
         if (magic.active()) {
             view.preedit = magic.preedit();
@@ -249,6 +255,7 @@ bool Seat::bypass() const {
 }
 
 void Seat::release_grab(bool preserve_passthrough) {
+    cancel_voice();
     owner.trace(*this, "release_context");
     stop_repeat();
     Frontend::remove_source(keys_source); keys_source = 0; incoming.clear();
@@ -384,6 +391,7 @@ int Frontend::run() {
         std::cerr << "XIM is not enabled in this build\n"; return 1;
 #endif
     }
+    voice_ready = voice_key_ready(options.preferences_path, options.voice);
     if (options.control_bus) {
         control = std::make_unique<ControlServer>([&] { return control_state(); }, [&](bool chinese) {
             options.chinese = chinese;
@@ -391,6 +399,7 @@ int Frontend::run() {
             if (xim) xim->set_chinese(chinese);
 #endif
             for (const auto &seat : seats) {
+                seat->cancel_voice();
                 seat->magic.clear();
                 if (seat->magic_ai_gen) seat->magic_ai_gen->fetch_add(1);
                 seat->publish(seat->session.set_chinese(chinese));
@@ -400,10 +409,13 @@ int Frontend::run() {
             if (!save_preferences(options.preferences_path, preferences, error)) return false;
             options.page_size = preferences.page_size; options.shift_switch = preferences.shift_switch;
             options.light = preferences.light; options.fuzzy_pinyin = preferences.fuzzy_pinyin;
+            options.voice = preferences.voice;
+            voice_ready = voice_key_ready(options.preferences_path, options.voice);
 #if SPINEL_HAS_XIM
             if (xim) xim->set_preferences(preferences);
 #endif
             for (const auto &seat : seats) {
+                seat->cancel_voice();
                 seat->shift_tap = false;
                 seat->decoder.set_fuzzy_pinyin(preferences.fuzzy_pinyin);
                 seat->session.set_page_size(preferences.page_size);
@@ -412,7 +424,13 @@ int Frontend::run() {
                 seat->update_popup();
             }
             control_changed(); return true;
-        }, [&] { stop(1, "Input control bus connection closed"); }, [&] { stop(0, nullptr); });
+        }, [&] { stop(1, "Input control bus connection closed"); }, [&] { stop(0, nullptr); },
+        [&](const std::string &key, std::string &error) {
+            for (const auto &seat : seats) seat->cancel_voice();
+            const bool ok = save_voice_key(options.preferences_path, options.voice, key, error);
+            voice_ready = voice_key_ready(options.preferences_path, options.voice);
+            return ok;
+        });
         std::string error;
         bool temporary = false;
         if (!control->start(error, temporary)) {

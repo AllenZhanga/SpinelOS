@@ -46,6 +46,7 @@ void Seat::done() {
         have_surrounding = false;
         cleared = true;
     } else if ((external_change && !own_key_change) || was_private != private_input()) {
+        cancel_voice();
         cancel_text();
         magic.clear();
         if (magic_ai_gen) magic_ai_gen->fetch_add(1);

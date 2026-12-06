@@ -12,7 +12,9 @@ function createSettings() {
   const commands = [];
   const elements = new Map();
   for (const id of ["ime-status-chip", "ime-mode-desc", "ime-dict-status", "ime-dictionary",
-    "ime-page-size", "ime-shift-switch", "ime-fuzzy-pinyin", "btn-ime-ice", "ime-script", "ime-maintenance"]) {
+    "ime-page-size", "ime-shift-switch", "ime-fuzzy-pinyin", "btn-ime-ice", "ime-script", "ime-maintenance",
+    "ime-voice-enabled", "ime-voice-key", "ime-voice-provider", "ime-voice-endpoint", "ime-voice-model", "ime-voice-model-row",
+    "ime-voice-api-key", "ime-voice-key-save", "ime-voice-key-clear", "ime-voice-key-status"]) {
     const attributes = new Map();
     const classes = new Set();
     const events = new Map();
@@ -59,6 +61,29 @@ test("IME settings show the self-developed dictionary and offline state", () => 
   assert.equal(elements.get("ime-page-size").disabled, true);
   assert.equal(elements.get("ime-shift-switch").disabled, true);
   assert.equal(elements.get("ime-fuzzy-pinyin").disabled, true);
+});
+
+test("voice preferences preserve credentials in the backend and clear the form immediately", () => {
+  const { window, elements, commands } = createSettings();
+  window.__spinelImeState({ installed: true, running: true, voice_enabled: true,
+    voice_ready: true, voice_key: "Control_R", voice_provider: "deepseek" });
+  assert.equal(elements.get("ime-voice-enabled").getAttribute("aria-checked"), "true");
+  assert.equal(elements.get("ime-voice-key-status").textContent, "已保存当前接口凭证");
+  const input = elements.get("ime-voice-api-key");
+  input.value = "test-secret";
+  elements.get("ime-voice-key-save").events.get("click")();
+  assert.equal(commands.pop(), "ime:voice-key-set\napi_key=test-secret");
+  assert.equal(input.value, "");
+  elements.get("ime-voice-key-clear").events.get("click")();
+  assert.equal(commands.pop(), "ime:voice-key-set\napi_key=");
+  const key = elements.get("ime-voice-key"); key.value = "F8";
+  key.events.get("change")({ target: key });
+  assert.equal(commands.pop(), "ime:preferences-set\nvoice_key=F8");
+  const provider = elements.get("ime-voice-provider"); provider.value = "openai";
+  provider.events.get("change")({ target: provider });
+  assert.match(commands.pop(), /voice_endpoint=https:\/\/api\.openai\.com\/v1\/audio\/transcriptions/);
+  window.__spinelImeState({ installed: true, running: false });
+  assert.equal(elements.get("ime-voice-key-save").disabled, true);
 });
 
 test("IME controls send preferences through the bridge and wait for confirmed state", () => {

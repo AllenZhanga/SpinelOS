@@ -367,6 +367,27 @@
       fuzzyPinyin.setAttribute("aria-checked", String(enabled));
       fuzzyPinyin.disabled = !data.installed || !data.running;
     }
+    const voiceEnabled = document.getElementById("ime-voice-enabled");
+    if (voiceEnabled) {
+      voiceEnabled.classList.toggle("is-on", Boolean(data.voice_enabled));
+      voiceEnabled.setAttribute("aria-checked", String(Boolean(data.voice_enabled)));
+      voiceEnabled.disabled = !data.running;
+    }
+    for (const [id, value] of [["key", data.voice_key || "Control_R"], ["provider", data.voice_provider || "deepseek"],
+      ["endpoint", data.voice_endpoint || "https://api.deepseek.com/v1/tools/asr"], ["model", data.voice_model || "gpt-transcribe"]]) {
+      const element = document.getElementById(`ime-voice-${id}`);
+      if (element) {
+        if (document.activeElement !== element) element.value = value;
+        element.disabled = !data.running;
+      }
+    }
+    document.getElementById("ime-voice-model-row")?.classList.toggle("hidden", data.voice_provider !== "openai");
+    const keyStatus = document.getElementById("ime-voice-key-status");
+    if (keyStatus) keyStatus.textContent = data.voice_ready ? "已保存当前接口凭证" : "尚未保存当前接口凭证";
+    for (const id of ["api-key", "key-save", "key-clear"]) {
+      const element = document.getElementById(`ime-voice-${id}`);
+      if (element) element.disabled = !data.running;
+    }
   };
 
   document.getElementById("ime-page-size")?.addEventListener("change", (event) => {
@@ -380,6 +401,32 @@
     const enabled = event.currentTarget.getAttribute("aria-checked") !== "true";
     sendCommand(buildKvCommand("ime:preferences-set", { fuzzy_pinyin: String(enabled) }));
   });
+
+  document.getElementById("ime-voice-enabled")?.addEventListener("click", (event) => {
+    sendCommand(buildKvCommand("ime:preferences-set", { voice_enabled: String(event.currentTarget.getAttribute("aria-checked") !== "true") }));
+  });
+  for (const field of ["key", "endpoint", "model"]) {
+    document.getElementById(`ime-voice-${field}`)?.addEventListener("change", (event) => {
+      sendCommand(buildKvCommand("ime:preferences-set", { [`voice_${field}`]: event.target.value.trim() }));
+    });
+  }
+  document.getElementById("ime-voice-provider")?.addEventListener("change", (event) => {
+    const provider = event.target.value;
+    sendCommand(buildKvCommand("ime:preferences-set", { voice_provider: provider,
+      voice_endpoint: provider === "deepseek" ? "https://api.deepseek.com/v1/tools/asr" : "https://api.openai.com/v1/audio/transcriptions",
+      voice_model: "gpt-transcribe" }));
+    const input = document.getElementById("ime-voice-api-key");
+    if (input) input.value = "";
+  });
+  for (const clear of [false, true]) {
+    document.getElementById(clear ? "ime-voice-key-clear" : "ime-voice-key-save")?.addEventListener("click", () => {
+      const input = document.getElementById("ime-voice-api-key");
+      const key = clear ? "" : (input?.value || "").trim();
+      if (!clear && !key) return;
+      sendCommand(buildKvCommand("ime:voice-key-set", { api_key: key }));
+      if (input) input.value = "";
+    });
+  }
 
   window.__spinelImeFeedback = (ok, msg) => showFeedback("ime-feedback", msg || "", !ok);
 })();

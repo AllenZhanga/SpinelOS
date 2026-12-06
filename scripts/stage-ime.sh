@@ -10,7 +10,7 @@ DESTDIR="$stage" cmake --install "$build/input-method" --prefix /usr/local --com
 # linked into the desktop or evaluated by this deployment script.
 DESTDIR="$stage" cmake --install "$build/app-launch" --prefix /usr/local --component Runtime
 [[ -x "$stage/usr/local/bin/spinel-app-launch" ]]
-for name in spinel-ime spinel-ime-query spinel-ime-ctl spinel-ime-try; do
+for name in spinel-ime spinel-ime-query spinel-ime-ctl spinel-ime-try spinel-ime-speech; do
   [[ -x "$stage/usr/local/bin/$name" ]] || { echo "Incomplete IME payload: $name" >&2; exit 1; }
 done
 ime_deps="$(ldd "$stage/usr/local/bin/spinel-ime")"

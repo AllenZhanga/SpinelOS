@@ -8,7 +8,9 @@ license=('MIT' 'Apache-2.0')
 depends=('glibc' 'gcc-libs' 'glib2' 'wayland' 'libxkbcommon' 'pango' 'cairo' 'fontconfig' 'bash' 'coreutils')
 makedepends=('cmake' 'gcc' 'make' 'pkgconf' 'wayland-protocols')
 optdepends=('noto-fonts-cjk: Chinese candidate font coverage'
-            'procps-ng: current-user backend detection for the explicit Fcitx5 trial handoff')
+            'procps-ng: current-user backend detection for the explicit Fcitx5 trial handoff'
+            'python: optional cloud dictation worker'
+            'pipewire: pw-record for optional microphone capture')
 source=("@SOURCE_FILENAME@")
 sha256sums=('@SOURCE_SHA256@')
 

@@ -230,12 +230,17 @@ void toggle_ime_active_mode(AppState *state) {
 void push_ime_state(AppState *state) {
     if (!state || !state->settings_view) return;
     const auto snap = query_ime_status();
+    const auto native = spinel::ime::query_native_input();
+    const auto &voice = native.preferences.voice;
     std::ostringstream js;
     js << "window.__spinelImeState?.({backend:'spinel',installed:" << (snap.installed ? "true" : "false")
        << ",running:" << (snap.running ? "true" : "false") << ",active_zh:" << (snap.active_zh ? "true" : "false")
        << ",page_size:" << snap.page_size << ",shift_switch:" << (snap.shift_switch ? "true" : "false")
        << ",fuzzy_pinyin:" << (snap.fuzzy_pinyin ? "true" : "false")
-       << ",dictionary_entries:" << snap.dictionary_entries << "});";
+       << ",dictionary_entries:" << snap.dictionary_entries
+       << ",voice_enabled:" << (voice.enabled ? "true" : "false") << ",voice_ready:" << (native.voice_ready ? "true" : "false")
+       << ",voice_key:\"" << json_escape(voice.key) << "\",voice_provider:\"" << json_escape(voice.provider)
+       << "\",voice_endpoint:\"" << json_escape(voice.endpoint) << "\",voice_model:\"" << json_escape(voice.model) << "\"});";
     eval_js(state->settings_view, js.str());
 }
 
@@ -250,6 +255,11 @@ bool set_ime_preferences(AppState *state, const std::string &payload) {
         if (key == "page_size" && !update.page_size && value.size() == 1 && value[0] >= '3' && value[0] <= '9') update.page_size = value[0] - '0';
         else if (key == "shift_switch" && !update.shift_switch && (value == "true" || value == "false")) update.shift_switch = value == "true";
         else if (key == "fuzzy_pinyin" && !update.fuzzy_pinyin && (value == "true" || value == "false")) update.fuzzy_pinyin = value == "true";
+        else if (key == "voice_enabled" && !update.voice_enabled && (value == "true" || value == "false")) update.voice_enabled = value == "true";
+        else if (key == "voice_key" && !update.voice_key) update.voice_key = value;
+        else if (key == "voice_provider" && !update.voice_provider) update.voice_provider = value;
+        else if (key == "voice_endpoint" && !update.voice_endpoint) update.voice_endpoint = value;
+        else if (key == "voice_model" && !update.voice_model) update.voice_model = value;
         else { valid = false; break; }
     }
     std::string error;

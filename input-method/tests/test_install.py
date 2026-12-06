@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory(prefix="spinel-ime-install-") as temporary:
     env = dict(os.environ, DESTDIR=str(stage))
     subprocess.run([cmake, "--install", str(build)], env=env, check=True, timeout=30)
     install_root = stage / prefix.lstrip("/")
-    for name in ("spinel-ime", "spinel-ime-query", "spinel-ime-ctl", "spinel-ime-try"):
+    for name in ("spinel-ime", "spinel-ime-query", "spinel-ime-ctl", "spinel-ime-try", "spinel-ime-speech"):
         executable = stage / bindir.lstrip("/") / name
         assert executable.is_file() and os.access(executable, os.X_OK), executable
         subprocess.run([str(executable), "--help"], env=env, check=True, capture_output=True, timeout=5)

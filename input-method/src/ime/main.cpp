@@ -116,6 +116,7 @@ int main(int argc, char **argv) {
             std::cerr << "Cannot load input preferences: " << error << '\n'; return 1;
         }
         options.preferences_path = preferences_path;
+        options.voice = preferences.voice;
         if (!page_override) options.page_size = preferences.page_size;
         if (!shift_override) options.shift_switch = preferences.shift_switch;
         if (!theme_override) options.light = preferences.light;

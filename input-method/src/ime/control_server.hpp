@@ -10,7 +10,8 @@ class ControlServer {
 public:
     ControlServer(std::function<ControlState()> state, std::function<void(bool)> mode,
                   std::function<bool(const Preferences &, std::string &)> preferences, std::function<void()> disconnected,
-                  std::function<void()> shutdown);
+                  std::function<void()> shutdown,
+                  std::function<bool(const std::string &, std::string &)> voice_key = {});
     ~ControlServer();
     bool start(std::string &error, bool &temporary);
     void changed();

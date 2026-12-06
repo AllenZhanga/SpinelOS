@@ -1,6 +1,7 @@
 #pragma once
 
 #include "decoder.hpp"
+#include "voice.hpp"
 #include <cstdint>
 #include <filesystem>
 
@@ -19,6 +20,7 @@ struct WaylandOptions {
     bool learning = true;
     bool light = true;
     bool fuzzy_pinyin = false;
+    VoicePreferences voice;
     unsigned exit_after_ms = 0;
 };
 

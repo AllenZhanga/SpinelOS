@@ -69,7 +69,8 @@
     if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.sysbridge) {
       window.webkit.messageHandlers.sysbridge.postMessage(payload);
     } else {
-      console.log("[sysbridge mock]", payload);
+      // Mock previews must not print passwords or API keys from form payloads.
+      console.log("[sysbridge mock] request queued");
     }
   }
 
