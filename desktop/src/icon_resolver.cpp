@@ -1016,19 +1016,24 @@ std::string resolve_icon_path(const std::string &icon_raw, const std::string &ex
                     }
                 }
                 // Only extract the resolved file path; preloading starts GTK SVG worker threads early.
-                GtkIconPaintable *paintable = gtk_icon_theme_lookup_icon(
-                    theme, lookup_name.c_str(), nullptr, 128, 1, GTK_TEXT_DIR_NONE, static_cast<GtkIconLookupFlags>(0));
-                if (paintable) {
-                    std::string resolved;
-                    if (GFile *gf = gtk_icon_paintable_get_file(paintable)) {
-                        g_autofree char *fpath = g_file_get_path(gf);
-                        if (fpath && fs::is_regular_file(fpath, ec)) {
-                            resolved = maybe_convert(fs::path(fpath));
+                if (gtk_icon_theme_has_icon(theme, lookup_name.c_str())) {
+                    GtkIconPaintable *paintable = gtk_icon_theme_lookup_icon(
+                        theme, lookup_name.c_str(), nullptr, 128, 1, GTK_TEXT_DIR_NONE, static_cast<GtkIconLookupFlags>(0));
+                    if (paintable) {
+                        std::string resolved;
+                        if (GFile *gf = gtk_icon_paintable_get_file(paintable)) {
+                            g_autofree char *fpath = g_file_get_path(gf);
+                            if (fpath && fs::is_regular_file(fpath, ec)) {
+                                std::string stem = lower_ascii(fs::path(fpath).stem().string());
+                                if (stem != "image-missing" || lower_ascii(lookup_name) == "image-missing") {
+                                    resolved = maybe_convert(fs::path(fpath));
+                                }
+                            }
+                            g_object_unref(gf);
                         }
-                        g_object_unref(gf);
+                        g_object_unref(paintable);
+                        if (!resolved.empty()) return cache_return(resolved);
                     }
-                    g_object_unref(paintable);
-                    if (!resolved.empty()) return cache_return(resolved);
                 }
             }
         }

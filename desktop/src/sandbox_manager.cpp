@@ -1926,3 +1926,14 @@ bool undo_sandbox_merge(const std::string &merge_id,
     append_app_log("[SandboxMerge] undo " + id + ": " + summary_out);
     return true;
 }
+
+std::string format_gtk_action_string_param(const std::string &arg) {
+    if (arg.empty()) return "[]";
+    std::string escaped;
+    escaped.reserve(arg.size() + 4);
+    for (char c : arg) {
+        if (c == '\\' || c == '\'') escaped.push_back('\\');
+        escaped.push_back(c);
+    }
+    return "[<'" + escaped + "'>]";
+}

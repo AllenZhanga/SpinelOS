@@ -904,7 +904,7 @@ void show_context_menu(FilesWin *fw, GtkWidget *anchor, double x, double y, cons
                                 "--dest", "org.spinelos.shell",
                                 "--object-path", "/org/spinelos/shell",
                                 "--method", "org.gtk.Actions.Activate",
-                                "sync-sandbox", "['show']", "{}"
+                                "sync-sandbox", format_gtk_action_string_param("show"), "{}"
                             };
                             opts.timeout_ms = 3000;
                             spinel::process::run(opts);

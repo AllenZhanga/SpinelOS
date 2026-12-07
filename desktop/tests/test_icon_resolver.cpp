@@ -409,6 +409,7 @@ void test_steam_and_flat_icon_resolution(const fs::path &sandbox) {
     EXPECT(find_desktop_app_for_window(catalog, "obsidian", "vault - Obsidian") == &catalog[2]);
     EXPECT(find_desktop_app_for_window(catalog, "git", "git") == nullptr);
     EXPECT(find_desktop_app_for_window(catalog, "chromium", "GitHub Desktop - Release - Chromium") == nullptr);
+    EXPECT(spinel::icons::resolve_icon_path("nonexistent-spinel-icon-99999").empty());
 
     std::error_code ec;
     fs::remove(dota_desktop, ec);
