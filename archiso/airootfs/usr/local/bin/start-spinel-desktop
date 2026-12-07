@@ -2,6 +2,9 @@
 set -euo pipefail
 
 export XDG_SESSION_TYPE=wayland
+# Keep a virtual fallback output alive when all physical monitors power off,
+# disconnect, or the laptop lid closes so remote host desktop capture keeps working.
+export LABWC_FALLBACK_OUTPUT="${LABWC_FALLBACK_OUTPUT:-NOOP-fallback}"
 export XDG_CURRENT_DESKTOP=SpinelOS:GNOME
 export GDK_BACKEND=wayland
 export GTK_THEME=Adwaita

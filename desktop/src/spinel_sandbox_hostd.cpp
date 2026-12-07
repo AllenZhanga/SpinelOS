@@ -363,6 +363,111 @@ void on_probe_global(void *d, struct wl_registry *, uint32_t, const char *iface,
 void on_probe_remove(void *, struct wl_registry *, uint32_t) {}
 const struct wl_registry_listener kProbeRegListener = {on_probe_global, on_probe_remove};
 
+bool run_wlr_randr_on_socket(const std::string &wl_rt,
+                             const std::string &wl_sock,
+                             const std::vector<std::string> &args,
+                             std::string &out_stdout,
+                             int timeout_ms = 2500) {
+    out_stdout.clear();
+    if (wl_rt.empty() || wl_sock.empty() || !has_executable("wlr-randr")) return false;
+
+    int pipefd[2]{-1, -1};
+    if (::pipe2(pipefd, O_CLOEXEC) != 0) return false;
+
+    pid_t pid = ::fork();
+    if (pid < 0) {
+        ::close(pipefd[0]);
+        ::close(pipefd[1]);
+        return false;
+    }
+    if (pid == 0) {
+        ::signal(SIGCHLD, SIG_DFL);
+        ::signal(SIGPIPE, SIG_DFL);
+        ::close(pipefd[0]);
+        ::dup2(pipefd[1], STDOUT_FILENO);
+        ::close(pipefd[1]);
+        int devnull = ::open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            ::dup2(devnull, STDERR_FILENO);
+            ::close(devnull);
+        }
+        ::setenv("XDG_RUNTIME_DIR", wl_rt.c_str(), 1);
+        ::setenv("WAYLAND_DISPLAY", wl_sock.c_str(), 1);
+        std::vector<char *> argv;
+        std::string bin = "wlr-randr";
+        argv.push_back(bin.data());
+        for (const auto &a : args) argv.push_back(const_cast<char *>(a.c_str()));
+        argv.push_back(nullptr);
+        ::execvp("wlr-randr", argv.data());
+        _exit(127);
+    }
+    ::close(pipefd[1]);
+
+    constexpr size_t kMaxBytes = 256 * 1024;
+    char buf[4096];
+    bool eof = false;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (std::chrono::steady_clock::now() < deadline && out_stdout.size() < kMaxBytes) {
+        struct pollfd pfd{pipefd[0], POLLIN, 0};
+        int rc = ::poll(&pfd, 1, 50);
+        if (rc > 0 && (pfd.revents & (POLLIN | POLLHUP))) {
+            ssize_t n = ::read(pipefd[0], buf, sizeof(buf));
+            if (n <= 0) {
+                eof = true;
+                break;
+            }
+            size_t take = std::min(static_cast<size_t>(n), kMaxBytes - out_stdout.size());
+            out_stdout.append(buf, take);
+        } else if (rc < 0 && errno != EINTR) {
+            break;
+        }
+    }
+    ::close(pipefd[0]);
+    if (!eof) ::kill(pid, SIGKILL);
+    int st = 0;
+    ::waitpid(pid, &st, 0);
+    return eof && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+}
+
+bool try_wake_host_outputs(const std::string &wl_rt, const std::string &wl_sock) {
+    if (!has_executable("wlr-randr")) return false;
+    std::string json_out;
+    if (!run_wlr_randr_on_socket(wl_rt, wl_sock, {"--json"}, json_out, 2000)) return false;
+    auto parsed = sandbox_stream::parse_wlr_randr_outputs_json(json_out);
+    auto to_wake = sandbox_stream::select_disabled_outputs_to_wake(parsed);
+    if (to_wake.empty()) return false;
+    bool any_ok = false;
+    for (const auto &out_name : to_wake) {
+        std::string tmp;
+        bool ok = run_wlr_randr_on_socket(wl_rt, wl_sock, {"--output", out_name, "--on"}, tmp, 2500);
+        append_app_log("[RelayHostd] waking disabled host output: " + out_name +
+                       " ok=" + std::string(ok ? "yes" : "no"));
+        if (ok) any_ok = true;
+    }
+    return any_ok;
+}
+
+void ensure_virtual_fallback_mode(const std::string &wl_rt, const std::string &wl_sock, HostWayland &hw) {
+    if (!hw.dpy || hw.outputs.empty() || !has_executable("wlr-randr")) return;
+    if (hw.active_output_idx >= hw.outputs.size()) hw.active_output_idx = 0;
+    const HostOutput *o = hw.outputs[hw.active_output_idx].get();
+    if (!o || !sandbox_stream::is_virtual_fallback_output_name(o->name)) return;
+    if (o->w >= 1280 && o->h >= 720) return;
+
+    std::string dummy;
+    bool ok = run_wlr_randr_on_socket(wl_rt, wl_sock, {"--output", o->name, "--custom-mode", "1920x1080@60Hz"}, dummy, 2500);
+    if (!ok) {
+        ok = run_wlr_randr_on_socket(wl_rt, wl_sock, {"--output", o->name, "--mode", "1920x1080"}, dummy, 2500);
+    }
+    append_app_log("[RelayHostd] configured virtual fallback output " + o->name +
+                   " to 1920x1080 ok=" + std::string(ok ? "yes" : "no"));
+    if (ok) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        wl_display_roundtrip(hw.dpy);
+        wl_display_roundtrip(hw.dpy);
+    }
+}
+
 bool probe_host_wayland_socket(const std::string &rt_dir,
                                const std::string &sock_name,
                                WaylandSocketProbe &out_caps) {
@@ -439,7 +544,21 @@ bool resolve_host_wayland_socket(std::string &out_rt_dir,
     }
 
     if (!no_output_sock.empty()) {
-        out_diag = "宿主机 Wayland 桌面 (" + no_output_sock + ") 当前无活跃显示器输出（未接显示器、合盖或屏幕已关闭）";
+        if (try_wake_host_outputs(out_rt_dir, no_output_sock)) {
+            for (int attempt = 0; attempt < 3; ++attempt) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                WaylandSocketProbe retry_caps{};
+                if (probe_host_wayland_socket(out_rt_dir, no_output_sock, retry_caps) &&
+                    retry_caps.has_screencopy && retry_caps.output_count > 0) {
+                    out_sock_name = no_output_sock;
+                    append_app_log("[RelayHostd] recovered host socket " + out_rt_dir + "/" +
+                                   no_output_sock + " outputs=" + std::to_string(retry_caps.output_count));
+                    return true;
+                }
+            }
+        }
+        out_diag = "宿主机 Wayland 桌面 (" + no_output_sock +
+                   ") 当前无活跃显示器输出（未接显示器、合盖或屏幕已关闭；更新并重新登录后将自动启用虚拟屏兜底）";
     } else if (!no_sc_sock.empty()) {
         out_diag = "宿主机 Wayland 桌面 (" + no_sc_sock + ") 缺少 wlroots 抓屏协议支持";
     } else {
@@ -589,6 +708,9 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
     if (!hw.active_output()) {
         send_session_error_and_close(tun.get(), "目标桌面 (" + wl_sock + ") 当前无活跃显示器输出");
         return;
+    }
+    if (target_host) {
+        ensure_virtual_fallback_mode(wl_rt, wl_sock, hw);
     }
     hw.rebind_virtual_pointer();
     if (hw.vk_mgr && hw.seat) {
@@ -880,12 +1002,49 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
             }
         }
 
+        bool recovered_output = false;
         {
-            std::lock_guard<std::mutex> lk(wl_mu);
+            std::unique_lock<std::mutex> lk(wl_mu);
             hw.frame_done = false;
             hw.frame_ok = false;
             struct wl_output *ao = hw.active_output();
-            if (!ao) break;
+            if (!ao) {
+                lk.unlock();
+                int fd_wait = wl_display_get_fd(hw.dpy);
+                for (int step = 0; step < 10 && !g_stop_hostd.load() && !sess_done.load() &&
+                                   g_session_epoch.load() == my_epoch; ++step) {
+                    if (step == 4 && target_host) {
+                        try_wake_host_outputs(wl_rt, wl_sock);
+                    }
+                    struct pollfd pfd{fd_wait, POLLIN, 0};
+                    ::poll(&pfd, 1, 150);
+                    std::lock_guard<std::mutex> rlk(wl_mu);
+                    if (wl_display_dispatch(hw.dpy) < 0) {
+                        sess_done.store(true);
+                        break;
+                    }
+                    wl_display_flush(hw.dpy);
+                    if (hw.active_output()) {
+                        wl_display_roundtrip(hw.dpy);
+                        if (target_host) ensure_virtual_fallback_mode(wl_rt, wl_sock, hw);
+                        hw.rebind_virtual_pointer();
+                        wl_display_flush(hw.dpy);
+                        std::string dj = hw.displays_json();
+                        tun->send_msg(sandbox_stream::MSG_DISPLAY_LIST, dj.data(), dj.size());
+                        effective_cap_w.store(0);
+                        display_changed.store(true);
+                        keyframe_req.store(true);
+                        recovered_output = true;
+                        break;
+                    }
+                }
+                if (!recovered_output) {
+                    const std::string lost_msg = "目标桌面 (" + wl_sock + ") 显示器已全部断开或关闭";
+                    tun->send_msg(sandbox_stream::MSG_SESSION_ERROR, lost_msg.data(), lost_msg.size());
+                    break;
+                }
+                continue;
+            }
             hw.cur_frame = zwlr_screencopy_manager_v1_capture_output(hw.sc_mgr, 1, ao);
             if (!hw.cur_frame) break;
             zwlr_screencopy_frame_v1_add_listener(hw.cur_frame, &kHostFrameListener, &hw);

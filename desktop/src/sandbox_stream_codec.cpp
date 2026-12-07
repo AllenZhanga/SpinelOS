@@ -1,8 +1,10 @@
 #include "sandbox_stream_codec.hpp"
+#include "ai/json_util.hpp"
 
 #include <zlib.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 
 namespace sandbox_stream {
@@ -341,6 +343,69 @@ bool convert_wl_shm_to_bgra(const uint8_t *src,
         }
     }
     return true;
+}
+
+namespace {
+
+bool is_safe_wl_output_name(const std::string &name) {
+    if (name.empty() || name.size() > 64 || name.front() == '-') return false;
+    for (unsigned char c : name) {
+        if (std::isalnum(c) || c == '-' || c == '_' || c == '.') continue;
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+std::vector<WlrRandrOutputInfo> parse_wlr_randr_outputs_json(const std::string &json_str) {
+    std::vector<WlrRandrOutputInfo> out;
+    spinel::ai::json_parse_array_str(json_str, [&](const std::string &elem) {
+        WlrRandrOutputInfo info;
+        std::string modes_raw;
+        spinel::ai::json_parse_object_str(
+            elem, [&](const std::string &k, const std::string &val, const std::string &raw) {
+                if (k == "name") info.name = val;
+                else if (k == "enabled") info.enabled = spinel::ai::json_scalar_bool(val, false);
+                else if (k == "modes" && !raw.empty() && raw.front() == '[') modes_raw = raw;
+            });
+        if (!modes_raw.empty()) {
+            spinel::ai::json_parse_array_str(modes_raw, [&](const std::string &mode_obj) {
+                bool is_cur = false;
+                int mw = 0;
+                int mh = 0;
+                spinel::ai::json_parse_object_str(
+                    mode_obj, [&](const std::string &mk, const std::string &mv, const std::string &) {
+                        if (mk == "current") is_cur = spinel::ai::json_scalar_bool(mv, false);
+                        else if (mk == "width") mw = static_cast<int>(spinel::ai::json_scalar_i64(mv, 0));
+                        else if (mk == "height") mh = static_cast<int>(spinel::ai::json_scalar_i64(mv, 0));
+                    });
+                if (is_cur && mw > 0 && mh > 0) {
+                    info.current_w = mw;
+                    info.current_h = mh;
+                }
+            });
+        }
+        if (!info.name.empty()) out.push_back(std::move(info));
+    });
+    return out;
+}
+
+std::vector<std::string> select_disabled_outputs_to_wake(const std::vector<WlrRandrOutputInfo> &outputs) {
+    for (const auto &o : outputs) {
+        if (o.enabled) return {};
+    }
+    std::vector<std::string> wake;
+    for (const auto &o : outputs) {
+        if (!o.enabled && is_safe_wl_output_name(o.name)) {
+            wake.push_back(o.name);
+        }
+    }
+    return wake;
+}
+
+bool is_virtual_fallback_output_name(const std::string &name) {
+    return name.rfind("NOOP-", 0) == 0 || name.rfind("HEADLESS-", 0) == 0;
 }
 
 }  // namespace sandbox_stream

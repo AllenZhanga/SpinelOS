@@ -1,0 +1,3 @@
+# Automatically create a virtual fallback output whenever no physical monitors are active
+# (monitor powered off / unplugged / laptop lid closed) so remote host capture stays available.
+LABWC_FALLBACK_OUTPUT=NOOP-fallback

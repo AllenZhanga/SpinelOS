@@ -1379,6 +1379,46 @@ void test_phase3_sandbox_diff_and_merge_back() {
     fs::remove_all(base, ec);
 }
 
+void test_host_output_wake_and_virtual_fallback() {
+    using namespace sandbox_stream;
+
+    const std::string mixed_json = R"JSON([
+      {
+        "name": "DP-1",
+        "enabled": false,
+        "modes": [
+          {"width": 1920, "height": 1080, "current": false},
+          {"width": 2560, "height": 1440, "current": true}
+        ]
+      },
+      {
+        "name": "NOOP-fallback",
+        "enabled": true,
+        "modes": [{"width": 1920, "height": 1080, "current": true}]
+      }
+    ])JSON";
+    auto parsed = parse_wlr_randr_outputs_json(mixed_json);
+    EXPECT(parsed.size() == 2);
+    EXPECT(parsed[0].name == "DP-1" && !parsed[0].enabled && parsed[0].current_w == 2560 && parsed[0].current_h == 1440);
+    EXPECT(parsed[1].name == "NOOP-fallback" && parsed[1].enabled && parsed[1].current_w == 1920 && parsed[1].current_h == 1080);
+    EXPECT(select_disabled_outputs_to_wake(parsed).empty());
+
+    const std::string all_off_json = R"JSON([
+      {"name": "eDP-1", "enabled": false, "modes": []},
+      {"name": "-bad", "enabled": false, "modes": []},
+      {"name": "HDMI-A-1;rm", "enabled": false, "modes": []},
+      {"name": "DP-2", "enabled": false, "modes": []}
+    ])JSON";
+    auto disabled_only = parse_wlr_randr_outputs_json(all_off_json);
+    auto wake = select_disabled_outputs_to_wake(disabled_only);
+    EXPECT(wake.size() == 2 && wake[0] == "eDP-1" && wake[1] == "DP-2");
+
+    EXPECT(is_virtual_fallback_output_name("NOOP-fallback"));
+    EXPECT(is_virtual_fallback_output_name("HEADLESS-1"));
+    EXPECT(!is_virtual_fallback_output_name("DP-1"));
+    EXPECT(!is_virtual_fallback_output_name("HDMI-A-1"));
+    EXPECT(!is_virtual_fallback_output_name("eDP-1"));
+}
 
 }  // namespace
 
@@ -1391,6 +1431,7 @@ void run_sandbox_ai_tests() {
     test_ai_os_ephemeral_surface_and_intent_engine();
     test_phase2_context_and_island_inbox();
     test_phase3_sandbox_diff_and_merge_back();
+    test_host_output_wake_and_virtual_fallback();
 }
 
 }  // namespace spinel_test

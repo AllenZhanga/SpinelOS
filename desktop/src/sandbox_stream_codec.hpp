@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace sandbox_stream {
@@ -92,5 +93,16 @@ bool convert_wl_shm_to_bgra(const uint8_t *src,
                             bool y_invert,
                             uint8_t *dst_bgra,
                             uint32_t dst_stride);
+
+struct WlrRandrOutputInfo {
+    std::string name;
+    bool enabled = false;
+    int current_w = 0;
+    int current_h = 0;
+};
+
+std::vector<WlrRandrOutputInfo> parse_wlr_randr_outputs_json(const std::string &json_str);
+std::vector<std::string> select_disabled_outputs_to_wake(const std::vector<WlrRandrOutputInfo> &outputs);
+bool is_virtual_fallback_output_name(const std::string &name);
 
 }  // namespace sandbox_stream
