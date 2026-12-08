@@ -13,11 +13,13 @@
 #include <pango/pangocairo.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -1207,6 +1209,110 @@ void sync_bar_ime_ui(NativeShellState *ns) {
 
 /* ==================== Public Native Shell Lifecycle & Sync ==================== */
 
+namespace {
+
+bool is_display_restore_disabled(const NativeShellState *ns) {
+    if (!ns) return true;
+    if (ns->app_state && ns->app_state->sandbox_shell_mode) return true;
+    const char *iso = std::getenv("SPINEL_TEST_ISOLATED");
+    return iso && *iso == '1';
+}
+
+void disconnect_monitor_rate_signals(NativeShellState *ns) {
+    if (!ns) return;
+    for (auto &[mon, sig] : ns->monitor_rate_sigs) {
+        if (mon && sig) g_signal_handler_disconnect(mon, sig);
+        if (mon) g_object_unref(mon);
+    }
+    ns->monitor_rate_sigs.clear();
+}
+
+void schedule_display_restore(NativeShellState *ns, guint delay_ms, int retries) {
+    if (is_display_restore_disabled(ns)) return;
+    if (ns->display_restore_timer) {
+        g_source_remove(ns->display_restore_timer);
+        ns->display_restore_timer = 0;
+    }
+    ns->display_restore_retries = std::max(ns->display_restore_retries, retries);
+    ns->display_restore_timer = g_timeout_add(delay_ms, +[](gpointer d) -> gboolean {
+        auto *n = static_cast<NativeShellState *>(d);
+        if (!n) return G_SOURCE_REMOVE;
+        n->display_restore_timer = 0;
+        const int retries_left = n->display_restore_retries;
+        n->display_restore_retries = 0;
+        if (is_display_restore_disabled(n)) return G_SOURCE_REMOVE;
+
+        auto alive = n->alive;
+        launch_async_task("display:restore", [n, alive, retries_left]() {
+            if (!alive || !alive->load()) return;
+            DisplayRestoreResult r = restore_saved_display_modes();
+            if (!alive->load()) return;
+            if (r.applied > 0 || (r.failed > 0 && retries_left > 0)) {
+                struct RestoreDoneCtx {
+                    NativeShellState *ns;
+                    std::shared_ptr<std::atomic<bool>> alive;
+                    DisplayRestoreResult res;
+                    int retries_left;
+                };
+                auto *ctx = new RestoreDoneCtx{n, alive, r, retries_left};
+                g_idle_add(+[](gpointer p) -> gboolean {
+                    auto *c = static_cast<RestoreDoneCtx *>(p);
+                    if (c->alive && c->alive->load() && c->ns) {
+                        if (c->res.applied > 0) {
+                            c->ns->last_display_restore_ms = g_get_monotonic_time() / 1000;
+                        }
+                        if (c->res.failed > 0 && c->retries_left > 0) {
+                            schedule_display_restore(c->ns, 1200, c->retries_left - 1);
+                        }
+                    }
+                    delete c;
+                    return G_SOURCE_REMOVE;
+                }, ctx);
+            }
+        });
+        return G_SOURCE_REMOVE;
+    }, ns);
+}
+
+void attach_monitor_rate_signals(NativeShellState *ns) {
+    disconnect_monitor_rate_signals(ns);
+    if (is_display_restore_disabled(ns) || !ns->monitor_model) return;
+    const guint count = g_list_model_get_n_items(ns->monitor_model);
+    for (guint i = 0; i < count; ++i) {
+        GdkMonitor *mon = GDK_MONITOR(g_list_model_get_item(ns->monitor_model, i));
+        if (!mon) continue;
+        gulong sig = g_signal_connect(mon, "notify::refresh-rate",
+            G_CALLBACK(+[](GObject *, GParamSpec *, gpointer d) {
+                auto *n = static_cast<NativeShellState *>(d);
+                if (is_display_restore_disabled(n)) return;
+                const int64_t now_ms = g_get_monotonic_time() / 1000;
+                if (n->last_display_restore_ms > 0 && (now_ms - n->last_display_restore_ms) < 2000) {
+                    return;
+                }
+                schedule_display_restore(n, 500, 0);
+            }), ns);
+        ns->monitor_rate_sigs.emplace_back(mon, sig);
+    }
+}
+
+void on_prepare_for_sleep(GDBusConnection *,
+                          const gchar *,
+                          const gchar *,
+                          const gchar *,
+                          const gchar *,
+                          GVariant *parameters,
+                          gpointer user_data) {
+    auto *ns = static_cast<NativeShellState *>(user_data);
+    if (is_display_restore_disabled(ns) || !parameters) return;
+    gboolean going_to_sleep = FALSE;
+    g_variant_get(parameters, "(b)", &going_to_sleep);
+    if (!going_to_sleep) {
+        schedule_display_restore(ns, 600, 1);
+    }
+}
+
+}  // namespace
+
 void init_native_shell(GtkApplication *app, AppState *state) {
     if (!state || state->native) return;
     auto *ns = new NativeShellState();
@@ -1326,8 +1432,28 @@ void init_native_shell(GtkApplication *app, AppState *state) {
                     auto *n = static_cast<NativeShellState *>(d);
                     if (!n || !n->desktop_win) return;
                     shell_internal::sync_monitor_wallpapers(gtk_window_get_application(n->desktop_win), n);
+                    attach_monitor_rate_signals(n);
+                    schedule_display_restore(n, 450, 1);
                 }), ns);
         }
+    }
+    if (!sb_mode && !is_display_restore_disabled(ns)) {
+        attach_monitor_rate_signals(ns);
+        ns->system_bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, nullptr, nullptr);
+        if (ns->system_bus) {
+            ns->sleep_signal_id = g_dbus_connection_signal_subscribe(
+                ns->system_bus,
+                "org.freedesktop.login1",
+                "org.freedesktop.login1.Manager",
+                "PrepareForSleep",
+                "/org/freedesktop/login1",
+                nullptr,
+                G_DBUS_SIGNAL_FLAGS_NONE,
+                on_prepare_for_sleep,
+                ns,
+                nullptr);
+        }
+        schedule_display_restore(ns, 800, 1);
     }
     if (!sb_mode) {
         shell_internal::show_desktop_startup_splash(app, ns);
@@ -1350,6 +1476,20 @@ void init_native_shell(GtkApplication *app, AppState *state) {
 void shutdown_native_shell(AppState *state) {
     if (!state || !state->native) return;
     NativeShellState *ns = state->native;
+    if (ns->alive) ns->alive->store(false);
+    if (ns->display_restore_timer) {
+        g_source_remove(ns->display_restore_timer);
+        ns->display_restore_timer = 0;
+    }
+    disconnect_monitor_rate_signals(ns);
+    if (ns->system_bus) {
+        if (ns->sleep_signal_id) {
+            g_dbus_connection_signal_unsubscribe(ns->system_bus, ns->sleep_signal_id);
+            ns->sleep_signal_id = 0;
+        }
+        g_object_unref(ns->system_bus);
+        ns->system_bus = nullptr;
+    }
     shell_internal::shutdown_desktop_widgets(ns);
     shutdown_sandbox_pip(ns);
     shell_internal::shutdown_agent_island(ns);

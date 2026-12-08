@@ -11,9 +11,12 @@
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include <gtk/gtk.h>
 
+#include <atomic>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace shell_internal {
@@ -169,6 +172,13 @@ struct NativeShellState {
     std::vector<ExtraMonitorBg> extra_desktop_bgs;
     GListModel *monitor_model = nullptr;
     gulong monitor_sig_id = 0;
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
+    guint display_restore_timer = 0;
+    int display_restore_retries = 0;
+    int64_t last_display_restore_ms = 0;
+    std::vector<std::pair<GdkMonitor *, gulong>> monitor_rate_sigs;
+    GDBusConnection *system_bus = nullptr;
+    guint sleep_signal_id = 0;
 
     // Dock
     GtkWindow *dock_win = nullptr;

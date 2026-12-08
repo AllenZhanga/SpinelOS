@@ -92,6 +92,24 @@ void bt_device_action(AppState *state, const std::string &action, const std::str
 void push_display_state(AppState *state);
 void apply_display_mode(AppState *state, const std::string &payload);
 
+struct SavedDisplayConfig {
+    std::string output;
+    std::string mode;
+    std::string scale = "1";
+};
+
+struct DisplayRestoreResult {
+    int planned = 0;
+    int applied = 0;
+    int failed = 0;
+};
+
+std::vector<SavedDisplayConfig> load_saved_display_configs(const std::string &config_dir_override = {});
+bool save_display_config(const SavedDisplayConfig &cfg, const std::string &config_dir_override = {});
+std::vector<SavedDisplayConfig> plan_display_restore(const std::string &wlr_randr_json,
+                                                     const std::vector<SavedDisplayConfig> &saved);
+DisplayRestoreResult restore_saved_display_modes(const std::string &config_dir_override = {});
+
 void push_system_logs(AppState *state, const std::string &source);
 void clear_system_logs(AppState *state, const std::string &source);
 void open_native_log_window(AppState *state, const std::string &banner = "");
