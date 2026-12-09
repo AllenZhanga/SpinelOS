@@ -17,7 +17,7 @@ args=args[3:]
 if args and args[0]=='env':
     args=args[1:]
     while args and '=' in args[0]:args=args[1:]
-if args!=['pacman','-Sy','--noconfirm','--needed','nodejs','npm']:
+if args!=['pacman','-Sy','--noconfirm','--needed','nodejs','npm'] and args!=['pacman','-Sy','--noconfirm','--needed','vlc','vlc-plugin-ffmpeg']:
     (root/'unexpected').write_text(repr(args));sys.exit(92)
 password=sys.stdin.readline().strip()
 if password!='fixture-password':sys.exit(93)
@@ -99,6 +99,19 @@ sys.exit(7 if (root/'fail').exists() else 0)
     state.shutting_down.store(true);
     shutdown_store_tasks(&state);
     EXPECT(!state.store && !store_is_busy(&state));
+
+    // VLC install must include vlc-plugin-ffmpeg for H.264/HEVC decoding on Arch Linux.
+    fs::remove(root / "fail");
+    fs::remove(root / "finished");
+    fs::remove(root / "unexpected");
+    AppState vlc_state;
+    vlc_state.store_view = reinterpret_cast<WebKitWebView *>(1);
+    start_store_action(&vlc_state, "install", "id=vlc\nbackend=pacman\npkg=vlc\npassword=fixture-password");
+    EXPECT(wait([&] { return !store_is_busy(&vlc_state); }));
+    auto vlc_res = store_task_snapshot(&vlc_state);
+    EXPECT(vlc_res && vlc_res->exit_code == 0 && fs::exists(root / "finished") && !fs::exists(root / "unexpected"));
+    vlc_state.store_view = nullptr;
+    shutdown_store_tasks(&vlc_state);
 
     // Query-only substitutes. The service query is a barrier after the hardware
     // phase so the test does not rely on a sleep to assert a query never ran.

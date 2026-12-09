@@ -273,8 +273,8 @@ std::vector<DockPinSpec> default_dock_pins(bool is_live, bool sandbox_mode) {
         };
     }
     std::vector<DockPinSpec> defs = {
-        {"游戏中心", "games:open", "games", {"org.spinelos.games"}, {"spinel 游戏中心", "游戏中心", "游戏与启动中心", "游戏与应用中心"}},
-        {"应用中心", "store:open", "store", {"org.spinelos.store"}, {"spinel 应用中心", "应用中心", "spinel os 应用商店", "spinelos 应用商店", "应用商店"}},
+        {"游戏中心", "games:open", "games", {"org.spinelos.Games", "org.spinelos.games"}, {"spinel 游戏中心", "游戏中心", "游戏与启动中心", "游戏与应用中心"}},
+        {"应用中心", "store:open", "store", {"org.spinelos.Store", "org.spinelos.store"}, {"spinel 应用中心", "应用中心", "spinel os 应用商店", "spinelos 应用商店", "应用商店"}},
         {"Steam", "launch:steam", "steam", {"steam"}, {"steam"}},
         {"Gamescope 主机大屏", "launch:steam-gamepadui", "gamepad", {}, {"gamescope"}},
         {"文件管理", "launch:files", "files", {}, {"spinel-files", "org.spinelos.files", "thunar"}},
@@ -332,12 +332,12 @@ void load_dock_pins(NativeShellState *ns) {
         if (spec.cmd == "games:open") {
             spec.title = "游戏中心";
             spec.kind = "games";
-            spec.icon_keys = {"org.spinelos.games"};
+            spec.icon_keys = {"org.spinelos.Games", "org.spinelos.games"};
             spec.win_match = {"spinel 游戏中心", "游戏中心", "游戏与启动中心", "游戏与应用中心"};
         } else if (spec.cmd == "store:open") {
             spec.title = "应用中心";
             spec.kind = "store";
-            spec.icon_keys = {"org.spinelos.store"};
+            spec.icon_keys = {"org.spinelos.Store", "org.spinelos.store"};
             spec.win_match = {"spinel 应用中心", "应用中心", "spinel os 应用商店", "spinelos 应用商店", "应用商店"};
         }
         if (spec.cmd == "launch:files") {
@@ -359,10 +359,10 @@ void load_dock_pins(NativeShellState *ns) {
 DockPinSpec resolve_pin_spec_from_item(const NativeShellState *ns, const DockItem &item) {
     std::string hay = to_lower_copy(spinel::window_identity::app_match_text(item.app_id, item.label));
     if (hay.find("游戏中心") != std::string::npos || hay.find("游戏与启动中心") != std::string::npos || hay.find("游戏与应用中心") != std::string::npos || hay.find("app-games") != std::string::npos) {
-        return {"游戏中心", "games:open", "games", {"org.spinelos.games"}, {"spinel 游戏中心", "游戏中心", "游戏与启动中心", "游戏与应用中心"}};
+        return {"游戏中心", "games:open", "games", {"org.spinelos.Games", "org.spinelos.games"}, {"spinel 游戏中心", "游戏中心", "游戏与启动中心", "游戏与应用中心"}};
     }
     if (hay.find("应用中心") != std::string::npos || hay.find("应用商店") != std::string::npos || hay.find("app-store") != std::string::npos) {
-        return {"应用中心", "store:open", "store", {"org.spinelos.store"}, {"spinel 应用中心", "应用中心", "spinel os 应用商店", "spinelos 应用商店", "应用商店"}};
+        return {"应用中心", "store:open", "store", {"org.spinelos.Store", "org.spinelos.store"}, {"spinel 应用中心", "应用中心", "spinel os 应用商店", "spinelos 应用商店", "应用商店"}};
     }
     if (hay.find("spinel os 系统设置") != std::string::npos || hay.find("spinelos 系统设置") != std::string::npos) {
         return {"系统设置", "settings:open:system", "settings", {}, {"spinel os 系统设置", "spinelos 系统设置"}};

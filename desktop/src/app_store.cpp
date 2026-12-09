@@ -1591,11 +1591,27 @@ void start_store_action(AppState *state, const std::string &action, const std::s
             cmd.push_back("pacman");
 
             if (action == "install") {
-                emit_store_line(state, "==> 正在同步数据库并安装 " + pkg + " ...");
-                cmd.insert(cmd.end(), {"-Sy", "--noconfirm", "--needed", pkg});
+                std::vector<std::string> pkgs = {pkg};
+                if (pkg == "vlc") {
+                    // Arch Linux splits FFmpeg H.264/HEVC codecs out of the core vlc package.
+                    pkgs.push_back("vlc-plugin-ffmpeg");
+                }
+                std::string joined;
+                for (size_t i = 0; i < pkgs.size(); ++i) {
+                    if (i) joined += ' ';
+                    joined += pkgs[i];
+                }
+                emit_store_line(state, "==> 正在同步数据库并安装 " + joined + " ...");
+                cmd.insert(cmd.end(), {"-Sy", "--noconfirm", "--needed"});
+                cmd.insert(cmd.end(), pkgs.begin(), pkgs.end());
             } else {
+                std::vector<std::string> pkgs = {pkg};
+                if (pkg == "vlc" && is_pacman_pkg_installed("vlc-plugin-ffmpeg")) {
+                    pkgs.push_back("vlc-plugin-ffmpeg");
+                }
                 emit_store_line(state, "==> 正在卸载软件包 " + pkg + " ...");
-                cmd.insert(cmd.end(), {"-Rns", "--noconfirm", pkg});
+                cmd.insert(cmd.end(), {"-Rns", "--noconfirm"});
+                cmd.insert(cmd.end(), pkgs.begin(), pkgs.end());
             }
             rc = run_streaming_command(state, cmd, pwd_in);
 

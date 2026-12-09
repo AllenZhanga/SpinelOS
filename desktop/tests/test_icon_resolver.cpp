@@ -396,6 +396,11 @@ void test_steam_and_flat_icon_resolution(const fs::path &sandbox) {
     EXPECT(write_text_file(flat_icon.string(), "late-png"));
     EXPECT(spinel::icons::resolve_icon_path("spinel-late-flat-icon") == flat_icon.string());
 
+    // Case-insensitive filename fallback (e.g. org.spinelos.store -> org.spinelos.Store.svg)
+    const fs::path camel_icon = fs::path(g_get_user_data_dir()) / "icons/hicolor/scalable/apps/org.spinelos.CamelTest.svg";
+    EXPECT(write_text_file(camel_icon.string(), "<svg/>"));
+    EXPECT(spinel::icons::resolve_icon_path("org.spinelos.cameltest") == camel_icon.string());
+
     // Window matching precision (no short substring theft)
     std::vector<DesktopAppInfo> catalog(4);
     catalog[0].id = "gitg"; catalog[0].name = "gitg"; catalog[0].icon_path = "/tmp/gitg.png";
@@ -409,11 +414,13 @@ void test_steam_and_flat_icon_resolution(const fs::path &sandbox) {
     EXPECT(find_desktop_app_for_window(catalog, "obsidian", "vault - Obsidian") == &catalog[2]);
     EXPECT(find_desktop_app_for_window(catalog, "git", "git") == nullptr);
     EXPECT(find_desktop_app_for_window(catalog, "chromium", "GitHub Desktop - Release - Chromium") == nullptr);
+    EXPECT(spinel::icons::resolve_icon_path("nonexistent-spinel-icon-99999").empty());
 
     std::error_code ec;
     fs::remove(dota_desktop, ec);
     fs::remove(hi_icon, ec);
     fs::remove(flat_icon, ec);
+    fs::remove(camel_icon, ec);
     fs::remove_all(steam_root, ec);
     (void)sandbox;
 }

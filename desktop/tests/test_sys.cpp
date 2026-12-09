@@ -728,6 +728,111 @@ void test_desktop_widgets_and_island_mood() {
     EXPECT(spinel::ai::determine_island_companion_mood("idle", "spinel-files", "", false, false, false) == "idle");
 }
 
+void test_display_persistence_and_restore() {
+    std::error_code ec;
+    const fs::path tmp_dir = fs::temp_directory_path() / ("spinel-display-test-" + std::to_string(::getpid()));
+    fs::remove_all(tmp_dir, ec);
+    fs::create_directories(tmp_dir, ec);
+
+    // 1. Legacy display.sh fallback when display.conf does not exist yet
+    const fs::path legacy_sh = tmp_dir / "display.sh";
+    EXPECT(write_text_file(
+        legacy_sh.string(),
+        "#!/usr/bin/env bash\nwlr-randr --output \"DP-1\" --mode \"2560x1440@180.001Hz\" --scale \"1\"\n"));
+    auto legacy_loaded = load_saved_display_configs(tmp_dir.string());
+    EXPECT(legacy_loaded.size() == 1);
+    EXPECT(legacy_loaded[0].output == "DP-1");
+    EXPECT(legacy_loaded[0].mode == "2560x1440@180.001Hz");
+    EXPECT(legacy_loaded[0].scale == "1");
+
+    // 2. Multi-monitor save, merge, and validation
+    EXPECT(!save_display_config({"DP-1; rm -rf", "2560x1440@180Hz", "1"}, tmp_dir.string()));
+    EXPECT(!save_display_config({"DP-1", "badmode", "1"}, tmp_dir.string()));
+    EXPECT(!save_display_config({"DP-1", "2560x1440@180Hz", "abc"}, tmp_dir.string()));
+
+    EXPECT(save_display_config({"DP-1", "2560x1440@180.001Hz", "1"}, tmp_dir.string()));
+    EXPECT(save_display_config({"HDMI-A-1", "1920x1080@120Hz", "1.25"}, tmp_dir.string()));
+    auto multi = load_saved_display_configs(tmp_dir.string());
+    EXPECT(multi.size() == 2);
+    EXPECT(multi[0].output == "DP-1" && multi[0].mode == "2560x1440@180.001Hz" && multi[0].scale == "1");
+    EXPECT(multi[1].output == "HDMI-A-1" && multi[1].mode == "1920x1080@120Hz" && multi[1].scale == "1.25");
+
+    const std::string sh_text = [&]() {
+        std::ifstream ifs(legacy_sh);
+        return std::string((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    }();
+    EXPECT(sh_text.find("--output \"DP-1\" --mode \"2560x1440@180.001Hz\" --scale \"1\"") != std::string::npos);
+    EXPECT(sh_text.find("--output \"HDMI-A-1\" --mode \"1920x1080@120Hz\" --scale \"1.25\"") != std::string::npos);
+    const auto perms = fs::status(legacy_sh, ec).permissions();
+    EXPECT((perms & fs::perms::owner_exec) != fs::perms::none);
+
+    EXPECT(save_display_config({"DP-1", "2560x1440@144Hz", "1.5"}, tmp_dir.string()));
+    auto updated = load_saved_display_configs(tmp_dir.string());
+    EXPECT(updated.size() == 2);
+    EXPECT(updated[0].output == "DP-1" && updated[0].mode == "2560x1440@144Hz" && updated[0].scale == "1.5");
+    EXPECT(updated[1].output == "HDMI-A-1" && updated[1].mode == "1920x1080@120Hz" && updated[1].scale == "1.25");
+
+    // 3. plan_display_restore() scenarios
+    const std::string reset_to_60_json = R"([
+      {
+        "name": "DP-1",
+        "enabled": true,
+        "modes": [
+          {"width": 2560, "height": 1440, "refresh": 60.000000, "preferred": true, "current": true},
+          {"width": 2560, "height": 1440, "refresh": 180.001007, "preferred": false, "current": false}
+        ],
+        "scale": 1.000000
+      }
+    ])";
+    const std::vector<SavedDisplayConfig> saved_dp1 = {{"DP-1", "2560x1440@180.001Hz", "1"}};
+    auto actions = plan_display_restore(reset_to_60_json, saved_dp1);
+    EXPECT(actions.size() == 1);
+    EXPECT(actions[0].output == "DP-1" && actions[0].mode == "2560x1440@180.001Hz");
+
+    const std::string already_180_json = R"([
+      {
+        "name": "DP-1",
+        "enabled": true,
+        "modes": [
+          {"width": 2560, "height": 1440, "refresh": 60.000000, "preferred": true, "current": false},
+          {"width": 2560, "height": 1440, "refresh": 180.001007, "preferred": false, "current": true}
+        ],
+        "scale": 1.000000
+      }
+    ])";
+    EXPECT(plan_display_restore(already_180_json, saved_dp1).empty());
+
+    const std::vector<SavedDisplayConfig> saved_dp1_scaled = {{"DP-1", "2560x1440@180.001Hz", "1.25"}};
+    EXPECT(plan_display_restore(already_180_json, saved_dp1_scaled).size() == 1);
+
+    const std::string swapped_monitor_json = R"([
+      {
+        "name": "DP-1",
+        "enabled": true,
+        "modes": [
+          {"width": 1920, "height": 1080, "refresh": 60.000000, "preferred": true, "current": true}
+        ],
+        "scale": 1.000000
+      }
+    ])";
+    EXPECT(plan_display_restore(swapped_monitor_json, saved_dp1).empty());
+
+    const std::string disabled_monitor_json = R"([
+      {
+        "name": "DP-1",
+        "enabled": false,
+        "modes": [
+          {"width": 2560, "height": 1440, "refresh": 60.000000, "preferred": true, "current": true},
+          {"width": 2560, "height": 1440, "refresh": 180.001007, "preferred": false, "current": false}
+        ],
+        "scale": 1.000000
+      }
+    ])";
+    EXPECT(plan_display_restore(disabled_monitor_json, saved_dp1).empty());
+
+    fs::remove_all(tmp_dir, ec);
+}
+
 }  // namespace
 
 void run_sys_tests() {
@@ -738,6 +843,7 @@ void run_sys_tests() {
     test_temp_memory_cleanup();
     test_login_and_ssh_validators();
     test_desktop_widgets_and_island_mood();
+    test_display_persistence_and_restore();
 }
 
 void run_native_ime_controls() {

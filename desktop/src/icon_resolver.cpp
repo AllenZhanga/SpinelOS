@@ -1016,20 +1016,76 @@ std::string resolve_icon_path(const std::string &icon_raw, const std::string &ex
                     }
                 }
                 // Only extract the resolved file path; preloading starts GTK SVG worker threads early.
-                GtkIconPaintable *paintable = gtk_icon_theme_lookup_icon(
-                    theme, lookup_name.c_str(), nullptr, 128, 1, GTK_TEXT_DIR_NONE, static_cast<GtkIconLookupFlags>(0));
-                if (paintable) {
-                    std::string resolved;
-                    if (GFile *gf = gtk_icon_paintable_get_file(paintable)) {
-                        g_autofree char *fpath = g_file_get_path(gf);
-                        if (fpath && fs::is_regular_file(fpath, ec)) {
-                            resolved = maybe_convert(fs::path(fpath));
+                if (gtk_icon_theme_has_icon(theme, lookup_name.c_str())) {
+                    GtkIconPaintable *paintable = gtk_icon_theme_lookup_icon(
+                        theme, lookup_name.c_str(), nullptr, 128, 1, GTK_TEXT_DIR_NONE, static_cast<GtkIconLookupFlags>(0));
+                    if (paintable) {
+                        std::string resolved;
+                        if (GFile *gf = gtk_icon_paintable_get_file(paintable)) {
+                            g_autofree char *fpath = g_file_get_path(gf);
+                            if (fpath && fs::is_regular_file(fpath, ec)) {
+                                std::string stem = lower_ascii(fs::path(fpath).stem().string());
+                                if (stem != "image-missing" || lower_ascii(lookup_name) == "image-missing") {
+                                    resolved = maybe_convert(fs::path(fpath));
+                                }
+                            }
+                            g_object_unref(gf);
                         }
-                        g_object_unref(gf);
+                        g_object_unref(paintable);
+                        if (!resolved.empty()) return cache_return(resolved);
                     }
-                    g_object_unref(paintable);
-                    if (!resolved.empty()) return cache_return(resolved);
                 }
+            }
+        }
+    }
+
+    if (icon.find('/') == std::string::npos) {
+        std::string target_stem = icon_low;
+        for (const char *sfx : {".svg", ".png", ".xpm", ".ico"}) {
+            if (ends_with_ci(target_stem, sfx)) {
+                target_stem.resize(target_stem.size() - std::strlen(sfx));
+                break;
+            }
+        }
+        auto ext_rank = [](const std::string &ext_low) -> int {
+            if (ext_low == ".svg") return 4;
+            if (ext_low == ".png") return 3;
+            if (ext_low == ".xpm") return 2;
+            if (ext_low == ".ico") return 1;
+            return 0;
+        };
+        auto probe_dir_ci = [&](const fs::path &dir) -> std::string {
+            if (!fs::is_directory(dir, ec)) return "";
+            fs::path best;
+            int best_rank = 0;
+            for (const auto &ent : fs::directory_iterator(dir, fs::directory_options::skip_permission_denied, ec)) {
+                if (!ent.is_regular_file(ec)) continue;
+                std::string ext_low = lower_ascii(ent.path().extension().string());
+                int rank = ext_rank(ext_low);
+                if (rank == 0) continue;
+                std::string fname_low = lower_ascii(ent.path().filename().string());
+                std::string stem_low = lower_ascii(ent.path().stem().string());
+                if (stem_low == target_stem || fname_low == icon_low) {
+                    if (rank > best_rank) {
+                        best_rank = rank;
+                        best = ent.path();
+                    }
+                }
+            }
+            return best.empty() ? "" : maybe_convert(best);
+        };
+        for (const auto &fdir : flat_roots) {
+            if (std::string hit = probe_dir_ci(fdir); !hit.empty()) return cache_return(hit);
+        }
+        static const std::array<const char *, 13> kAppSubdirs = {
+            "scalable/apps", "512x512/apps", "256x256/apps", "192x192/apps",
+            "128x128/apps", "96x96/apps", "64x64/apps", "48x48/apps",
+            "32x32/apps", "24x24/apps", "22x22/apps", "16x16/apps", "0x0/apps"
+        };
+        for (const auto &root : theme_roots) {
+            if (!fs::is_directory(root, ec)) continue;
+            for (const char *sub : kAppSubdirs) {
+                if (std::string hit = probe_dir_ci(root / sub); !hit.empty()) return cache_return(hit);
             }
         }
     }

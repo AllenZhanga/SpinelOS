@@ -13,7 +13,7 @@ void notify_shell_sandbox(const std::string &arg) {
     if (has_executable("gdbus")) {
         std::string out;
         int rc = 1;
-        std::string param = "['" + arg + "']";
+        std::string param = format_gtk_action_string_param(arg);
         run_argv_capture({
             "gdbus", "call", "--session",
             "--dest", "org.spinelos.shell",

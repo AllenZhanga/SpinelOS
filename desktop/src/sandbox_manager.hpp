@@ -146,3 +146,6 @@ void ensure_sandbox_shell_running(const SandboxConfig &cfg,
                                   const std::string &fake_home);
 int run_sandbox_clipboard_daemon();
 int handle_sandbox_clipboard_push(const std::string &side);
+
+/// Format a single string argument as a GVariant `av` literal (`[<'...'>]`) for `gdbus org.gtk.Actions.Activate`.
+std::string format_gtk_action_string_param(const std::string &arg);

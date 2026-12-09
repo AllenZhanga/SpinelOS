@@ -1420,9 +1420,17 @@ void test_host_output_wake_and_virtual_fallback() {
     EXPECT(!is_virtual_fallback_output_name("eDP-1"));
 }
 
+void test_gtk_action_param_formatting() {
+    EXPECT(format_gtk_action_string_param("show") == "[<'show'>]");
+    EXPECT(format_gtk_action_string_param("remote:dev1") == "[<'remote:dev1'>]");
+    EXPECT(format_gtk_action_string_param("") == "[]");
+    EXPECT(format_gtk_action_string_param("a'b\\c") == "[<'a\\'b\\\\c'>]");
+}
+
 }  // namespace
 
 void run_sandbox_ai_tests() {
+    test_gtk_action_param_formatting();
     test_parallel_sandbox();
     test_relay_crypto_and_stream();
     test_ai_os_stage1_atomics();
