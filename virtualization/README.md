@@ -2,7 +2,41 @@
 
 本目录验证单显卡 Windows 模式的交接顺序、持久状态与独立恢复控制。运行环境为 **Linux、Python 3.10+ 标准库**；测试服务模板需要 `systemd-analyze`，进程独立性用例使用 Linux pidfd。
 
-当前只提供显式 `--backend simulated`。没有真实设备后端、PCI 地址配置、外部命令执行或动态插件入口，不访问显卡/KVM，不操作桌面、驱动、GRUB、宿主服务或 Windows。设备只是用户指定私有目录中的 JSON 文件。它不是 Windows 运行环境，也不证明 RTX 3060 的复位和驱动恢复已经可用。
+交接控制器当前只提供显式 `--backend simulated`。它没有真实设备后端、PCI 地址配置、外部命令执行或动态插件入口，不访问显卡/KVM，不操作桌面、驱动、GRUB、宿主服务或 Windows。设备只是用户指定私有目录中的 JSON 文件。它不是 Windows 运行环境，也不证明 RTX 3060 的复位和驱动恢复已经可用。另有下面独立的离线安装准备工具，不与模拟控制器混用。
+
+## Windows 安装环境：离线准备
+
+`requirements.arch.txt` 列出按用户需求安装的可选宿主工具：QEMU、libvirt、OVMF、swtpm、virt-manager/viewer 和 virt-firmware。不属于基础 ISO 默认依赖，不复用已有 Proton 应用启动器 `spinel-windows`。
+
+`prepare-windows-install.py` / `install_profile.py` 只调用 `qemu-img`、`virt-fw-vars` 和 `virt-xml-validate` 处理文件。不会连接 libvirt、注册/启动虚拟机、操作宿主 TPM/UEFI、添加 PCI 直通或启用服务。
+
+```bash
+# 安装依赖后，在合适的磁盘位置准备一个尚不存在的目录。
+# --access-group 需与目标 libvirt 的 QEMU 运行组相符；不修改用户组成员。
+sudo ionice -c 3 python3 -B virtualization/prepare-windows-install.py \
+  --directory /var/lib/libvirt/images/spinel-win11 \
+  --windows-iso /path/to/completed-windows.iso \
+  --virtio-iso /path/to/completed-virtio.iso \
+  --access-group libvirt-qemu
+```
+
+工具拒绝已有输出目录、未完成下载、符号链接/非普通文件、无 ISO/UDF 标记的文件，以及不适合的固件。复制时重新验证打开的文件并检查源文件变化；只清理本次新建的暂存目录，不覆盖已有虚拟机、磁盘或 TPM 身份。可用 `--windows-sha256` / `--virtio-sha256` 比较已信任来源提供的校验值；不提供时，manifest 明确只记录本地指纹，不能称为官方真实性验证。
+
+生成内容：
+
+- 默认 6 vCPU / 8 GiB、96 GiB 稀疏 qcow2，验证实际格式、容量及没有 backing file；不会预分配 96 GiB 或分配客体内存。
+- 两份复制的只读安装 ISO；虚拟 SCSI 磁盘及 VirtIO 网络，虚拟 QXL 显卡、SPICE 本地 FD 控制台，不启用 GL、TCP 监听、宿主目录共享或物理设备。
+- 独立 `nvram-template.fd` / `nvram.fd`；对新虚拟变量文件离线登记工具随包提供的微软 2011/2023 系列公钥，检查 PK、KEK、db 和 SecureBootEnable。不修改系统固件模板或主机 UEFI。Secure Boot 的真正运行状态仍需首次启动验证。
+- 虚拟 TPM 2.0 配置由 libvirt 在未来启动时创建和管理，不直通主机 TPM；此时未运行 swtpm。
+- `domain.xml` / `manifest.json`，状态为 `offline-not-defined-not-started`；关机销毁客体进程、内部重启继续运行，但未安装任何返回桌面的钩子。
+
+磁盘、NVRAM 和配置文件权限为 0600；媒体为指定 QEMU 组可读的 0640，目录只允许该组遍历。不会放宽 HOME 权限。libvirt 首次启动时仍需验证 DAC 标记、权限、固件及设备能力，XML schema 验证不等于客体已能启动。
+
+2026-12-12 本机已准备 `/var/lib/libvirt/images/spinel-win11/`。QEMU 11.1.4、libvirt 12.10.0、OVMF 202611、swtpm 0.10.2 与 virt-firmware 26.10 安装完成；两个事务总计新增 93 包，原有包版本未改变。下载缺失包时使用 Arch 官方归档中的同版本签名包，保留 pacman 的 `alpm` 下载身份与签名验证，未同步仓库或做系统升级。安装记录位于 `/var/lib/spinelos/vm-preparation/`。
+
+Windows ISO 由用户下载提供，是 `zh-cn_windows_11_business_editions_version_26h2_updated_nov_2026_x64_dvd_946c126d.iso`；本机 SHA-256 为 `e1e41cc17823f41b251be5e0bb20e3bc787389fd7947ffe736e62f7ee76cbaf4`，尚无独立官方校验值。VirtIO 为上游 Fedora 官方 HTTPS 下载的 0.1.302 ISO，本机指纹为 `303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d`。[上游下载说明](https://github.com/virtio-win/virtio-win-pkg-scripts)
+
+本机实际执行了 qcow2 创建/元数据检查、UEFI 文件离线登记/读取、libvirt XML schema 验证；没有启动 Windows。`libvirtd.service`、`virtqemud.service`、`virtqemud.socket` 与 `virtlogd.socket` 保持 inactive。不要在当前 AI 任务期间启动虚拟机；维护窗口再安排守护进程架构、正式导入、Windows 安装及实际资源检查。
 
 ## 模块与状态
 
@@ -82,6 +116,8 @@ CI 的 quick-checks 独立运行上述测试。本轮本地验证在无网络、
 
 2026-12-12 最终代码完成后，限额容器中的 **37 项测试全部通过，无跳过**，其中动作边界用例含 12 个中断子场景。审查补齐了控制器恢复原因记录、恢复动作错误日志，以及日志轮转重新打开失败时保留原错误的处理；没有改动生产 C++ 组件。
 
-本轮代码只进入开发仓库与 CI，不安装到系统，不新增实际软件包、运行时二进制、桌面入口或自启服务。ISO、装机、热部署、OTA 与本机升级六条路径均保持现有清单；不发布 OTA。
+模拟控制器及其服务模板只进入开发仓库与 CI，没有安装或启用。后续离线安装准备阶段按用户要求在本机安装了可选虚拟化工具，并生成未注册的安装配置；基础 ISO、装机、热部署、OTA 与本机升级六条路径仍保持现有清单，不把这些可选工具强制加入所有用户的系统，也不发布 OTA。
+
+离线准备工具加入后，限额容器内 **52 项测试全部通过**，包含原有 37 项模拟回归及 15 项安装准备回归。审查覆盖既有数据保护、FIFO/非普通文件在打开前拒绝、打开文件重新验证、来源/本地指纹区分、缺少安全启动密钥时拒绝完成、意外 backing file、源文件变化和失败清理；本机实际工具检查补充了测试中的模拟命令执行器。
 
 下一阶段仍须在用户安排的维护窗口内验证 IOMMU 分组、独立 SSH 控制、真实 PCI 全组归属与 GPU 客户端退出、显卡交出/交回和 greetd 恢复，然后再接 Windows。真实后端还需独立审查全局设备锁、权限、操作超时和观测可信度，不能直接把模拟动作换成 sysfs 写入便视为完成。

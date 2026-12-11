@@ -1,0 +1,8 @@
+# Optional host tooling; not part of the base ISO package list.
+qemu-desktop
+libvirt
+edk2-ovmf
+swtpm
+virt-manager
+virt-viewer
+virt-firmware

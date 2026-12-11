@@ -72,10 +72,12 @@ libvirt 的设备管理和退出后的 `release` 事件可用于组织恢复，�
 
 ## Windows 如何安装
 
+2026-12-12 本机已按用户要求完成 QEMU/libvirt、OVMF、swtpm、VirtIO 与离线安装配置准备，详见 [安装环境记录](../virtualization/README.md#windows-安装环境离线准备)。状态为 **安装材料已准备，Windows 尚未安装，虚拟机尚未注册/启动**。相关服务仍关闭，未重启或解绑显卡。
+
 - 最终需要一套真实 Windows；不需要把 Windows 安装到现有系统分区。第一轮采用独立 qcow2 虚拟磁盘，避免占用或改写现有系统盘分区。
 - 初始试验可规划 6 vCPU、8 GiB 内存、96 GiB 虚拟磁盘容量；qcow2 按实际写入增长，仍需预留安装、更新与快照空间。这是试验配置，不是性能承诺。
 - 使用微软官方 x64 安装 ISO，配置 UEFI、Secure Boot 能力和 TPM 2.0；正常使用需具备相应授权。虚拟 TPM 使用独立状态，不直通宿主正在使用的 TPM。[官方 ISO](https://www.microsoft.com/zh-cn/software-download/windows11)、[Windows 11 要求](https://www.microsoft.com/en-us/windows/windows-11-specifications)
-- 本轮未下载 ISO、创建 Windows 磁盘或进行无人值守安装。先验证 IOMMU，再安排图形会话中断测试；安装 Windows 本身不是排查 IOMMU 的前置条件。
+- 首轮未创建 Windows 磁盘；后续离线准备已采用用户提供的 Windows ISO，下载上游 VirtIO ISO，并生成 96 GiB 稀疏磁盘及独立 UEFI 文件。未进行无人值守安装或启动客体。真实直通仍需先验证 IOMMU；普通虚拟显示安装 Windows 本身不以 IOMMU 为前置条件。
 
 ## 暂不做内存状态恢复
 
