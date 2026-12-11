@@ -55,3 +55,7 @@ spinel-pkg repair ubuntu
 - 用户反馈会议恢复正常，但完整重开后屏幕共享仍未通过。此时不再是缺少 `client.conf`：宿主日志出现 `no more input formats`。消费者请求 BGRA/RGBA/BGRx/RGBx 普通内存帧，提供方的普通内存格式为 RGB24，四字节格式只以带 modifier 的 DMA-BUF 提供，当前没有共同格式。
 
 因此，本轮启动与依赖修复不能标记为“屏幕共享已解决”。后续需验证捕获后端的通用像素格式转换；不能用关闭安全沙箱、切回会破坏中文输入的启动方式或在 Shell 加入应用私有逻辑代替修复。类似的 DMA-BUF/SHM 互操作限制也有[上游应用实测报告](https://github.com/niri-wm/niri/issues/3415)，但本机结论以上述实际协商日志为依据。
+
+在忽略的构建目录做过一次独立转换器实验：基于 PipeWire 上游 FFmpeg SPA 转换器补齐 RGB24/BGR24 格式映射，本地测试图样的 RGB24 → BGRx32 逐像素检查通过。仅向 Portal 后端临时注入该模块后，用户反馈不再闪退，但仍无画面；图中链路虽已进入 active，捕获源仍为 suspended，并出现旧客户端不支持 `PeerCapability` 的错误。因此实验未通过真实验收，没有纳入产品构建或部署清单；已删除临时 systemd override 并恢复原 Portal 服务环境。实验源码和本机原始转储均不提交。
+
+后续需要在私有 PipeWire/labwc 会话中增加“RGB24 提供方 + 仅支持四字节内存帧的旧客户端”的端到端回归，验证实际产帧、尺寸协商、停止/重开和取消后，再确定通用捕获兼容方案。仅证明像素转换正确或链接 active 不足以发布。
