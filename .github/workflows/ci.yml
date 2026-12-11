@@ -27,6 +27,11 @@ jobs:
       - name: Run quick checks (JS, shell, manifest, Go relay)
         run: bash scripts/check.sh --quick
 
+      - name: Verify simulated VM handoff and recovery
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 -m unittest discover -s virtualization/tests -v
+
   cpp-unit-tests:
     runs-on: ubuntu-latest
     steps:

@@ -1,0 +1,33 @@
+# Simulation-only template. Not installed or enabled by SpinelOS.
+# Replace @SIMULATOR@ with the entrypoint in a root-owned copy of virtualization/.
+[Unit]
+Description=Spinel VM handoff simulation
+StartLimitIntervalSec=30
+StartLimitBurst=2
+
+[Service]
+Type=exec
+User=root
+StateDirectory=spinel-vm-session-sim
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/spinel-vm-session-sim
+ExecStart=/usr/bin/python3 -B "@SIMULATOR@" --backend simulated --state-dir . run --scenario hold --guest-timeout 300 --recover-incomplete
+Restart=on-failure
+RestartPreventExitStatus=1 2 3
+RestartSec=1
+TimeoutStopSec=8
+UMask=0077
+NoNewPrivileges=yes
+PrivateDevices=yes
+DevicePolicy=closed
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+CPUQuota=10%
+MemoryMax=64M
+TasksMax=16
