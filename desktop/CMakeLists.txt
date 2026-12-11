@@ -395,6 +395,7 @@ add_executable(spinel-files
     src/spinel_files.cpp
     src/file_associations.cpp
     src/files_app_registry.cpp
+    src/files_clipboard.cpp
     src/files_open_with.cpp
     src/files_quick_look.cpp
     src/files_theme.cpp

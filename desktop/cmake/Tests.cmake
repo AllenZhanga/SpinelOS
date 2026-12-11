@@ -75,6 +75,17 @@ if(Python3_Interpreter_FOUND)
         --driver "$<TARGET_FILE:spinel-screenshot-selection-tests>" --editor "$<TARGET_FILE:spinel-screenshot-editor>"
         --labwc "${LABWC_EXECUTABLE}")
     set_tests_properties(spinel_screenshot_selection PROPERTIES TIMEOUT 45 LABELS slow)
+    if(SPINEL_BUILD_FILES AND LABWC_EXECUTABLE)
+        add_executable(spinel-files-clipboard-tests tests/files_clipboard_tests.cpp src/files_clipboard.cpp ${shot_protocols})
+        target_include_directories(spinel-files-clipboard-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/shot-protocols"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/../input-method/tests")
+        target_link_libraries(spinel-files-clipboard-tests PRIVATE PkgConfig::GTK4 PkgConfig::SHOT_INPUT)
+        add_test(NAME spinel_files_clipboard COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_files_clipboard.py"
+            --driver "$<TARGET_FILE:spinel-files-clipboard-tests>" --files "$<TARGET_FILE:spinel-files>"
+            --labwc "${LABWC_EXECUTABLE}")
+        set_tests_properties(spinel_files_clipboard PROPERTIES TIMEOUT 40 LABELS slow)
+    endif()
     add_test(NAME spinel_default_apps COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_default_apps.py"
         --probe "$<TARGET_FILE:spinel-default-apps-probe>" --repo "${CMAKE_CURRENT_SOURCE_DIR}/..")

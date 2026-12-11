@@ -38,3 +38,6 @@ RUN pacman -Syu --noconfirm \
 # outside Docker's bounding set prevents exec entirely; the ISO installs its
 # own unmodified labwc package, independently of this test-tool copy.
 RUN if [ -n "$(getcap /usr/bin/labwc)" ]; then setcap -r /usr/bin/labwc; fi
+
+# Independent Wayland clipboard clients for cross-application file regressions.
+RUN pacman -S --noconfirm --needed wl-clipboard && pacman -Scc --noconfirm

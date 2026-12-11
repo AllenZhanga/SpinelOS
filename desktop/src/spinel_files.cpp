@@ -2,6 +2,7 @@
 #include "file_associations.hpp"
 #include "files_app_registry.hpp"
 #include "files_ops.hpp"
+#include "files_clipboard.hpp"
 #include "files_directory_model.hpp"
 #include "files_open_with.hpp"
 #include "files_quick_look.hpp"
@@ -66,8 +67,6 @@ inline const fs::path &computer_home_path() {
 inline bool is_computer_home(const fs::path &p) {
     return p == computer_home_path();
 }
-
-enum class ClipOp { None, Copy, Cut };
 
 // Lightweight GObject wrapper so GListStore + GtkListView/GtkGridView virtualize 100k+ items effortlessly
 struct _SpinelFileObj {
@@ -195,8 +194,7 @@ struct FilesWin {
     bool path_edit_mode = false;
     bool scanning = false;
 
-    ClipOp clip_op = ClipOp::None;
-    std::vector<fs::path> clip_paths;
+    GCancellable *paste_cancel = nullptr;
 
     std::unordered_map<std::string, GdkTexture *> thumb_cache;
     std::vector<std::string> thumb_lru;
@@ -446,25 +444,18 @@ void perform_transfer_to_dir(FilesWin *fw,
                              std::vector<fs::path> sources,
                              fs::path target_dir,
                              bool copy_mode,
-                             bool from_clipboard_cut) {
+                             ClipboardFiles clipboard_files = {}) {
     if (!fw || sources.empty() || target_dir.empty()) return;
     if (fw->status_label) {
         gtk_label_set_text(GTK_LABEL(fw->status_label),
                            copy_mode ? "正在复制文件..." : "正在移动文件...");
     }
     auto alive = fw->alive;
-    const auto clipboard_sources = from_clipboard_cut ? sources : std::vector<fs::path>{};
     const bool started = start_files_transfer(fw->app, fw->win, std::move(sources), target_dir, copy_mode,
-        [fw, alive, target_dir, copy_mode, from_clipboard_cut, clipboard_sources](const TransferResult &result) {
+        [fw, alive, target_dir, copy_mode, clipboard_files](const TransferResult &result) {
+            if (auto *display = gdk_display_get_default())
+                finish_clipboard_cut(gdk_display_get_clipboard(display), clipboard_files, result.ok);
             if (!alive->load()) return;
-            if (from_clipboard_cut && fw->clip_op == ClipOp::Cut && fw->clip_paths == clipboard_sources) {
-                if (result.ok) fw->clip_paths.clear();
-                else std::erase_if(fw->clip_paths, [](const fs::path &path) {
-                    std::error_code ec;
-                    return fs::symlink_status(path, ec).type() == fs::file_type::not_found;
-                });
-                if (fw->clip_paths.empty()) fw->clip_op = ClipOp::None;
-            }
             if (!result.results.empty() && fw->current_dir == target_dir) fw->pending_select = result.results.back();
             refresh_current_dir(fw);
             std::string label;
@@ -478,9 +469,33 @@ void perform_transfer_to_dir(FilesWin *fw,
 }
 
 void do_paste(FilesWin *fw) {
-    if (!fw || fw->clip_op == ClipOp::None || fw->clip_paths.empty()) return;
-    bool copy_mode = (fw->clip_op == ClipOp::Copy);
-    perform_transfer_to_dir(fw, fw->clip_paths, fw->current_dir, copy_mode, !copy_mode);
+    if (!fw || fw->paste_cancel || is_computer_home(fw->current_dir)) return;
+    const auto target_dir = fw->current_dir;
+    auto alive = fw->alive;
+    fw->paste_cancel = g_cancellable_new();
+    read_files_clipboard(gtk_widget_get_clipboard(GTK_WIDGET(fw->win)), fw->paste_cancel,
+        [fw, alive, target_dir](ClipboardFiles files, std::string error) {
+            if (!alive->load()) return;
+            g_clear_object(&fw->paste_cancel);
+            if (!error.empty()) {
+                append_app_log("[Files Clipboard] read failed: " + error);
+                if (fw->status_label) gtk_label_set_text(GTK_LABEL(fw->status_label), "无法读取文件剪贴板，请重新复制文件后重试。");
+                return;
+            }
+            const bool copy_mode = !files.cut;
+            auto paths = files.paths;
+            perform_transfer_to_dir(fw, std::move(paths), target_dir, copy_mode, std::move(files));
+        });
+}
+
+void do_copy_files(FilesWin *fw, const std::vector<fs::path> &paths, bool cut) {
+    if (paths.empty()) return;
+    const bool ok = set_files_clipboard(gtk_widget_get_clipboard(GTK_WIDGET(fw->win)), paths, cut);
+    if (fw->status_label) {
+        const std::string message = ok ? std::string(cut ? "已剪切 " : "已复制 ") +
+            std::to_string(paths.size()) + " 项到剪贴板" : "无法写入系统剪贴板，请重试。";
+        gtk_label_set_text(GTK_LABEL(fw->status_label), message.c_str());
+    }
 }
 
 fs::path trash_root_dir() { return fs::path(home_dir()) / ".local/share/Trash"; }
@@ -842,12 +857,10 @@ void show_context_menu(FilesWin *fw, GtkWidget *anchor, double x, double y, cons
         std::string n_str = std::to_string(sel.size());
         add_btn(("压缩这 " + n_str + " 项为 .zip").c_str(), false, [fw, sel]() { do_compress_zip(fw, sel); });
         add_btn(("复制选中的 " + n_str + " 项 (Ctrl+C)").c_str(), false, [fw, sel]() {
-            fw->clip_op = ClipOp::Copy;
-            fw->clip_paths = sel;
+            do_copy_files(fw, sel, false);
         });
         add_btn(("剪切选中的 " + n_str + " 项 (Ctrl+X)").c_str(), false, [fw, sel]() {
-            fw->clip_op = ClipOp::Cut;
-            fw->clip_paths = sel;
+            do_copy_files(fw, sel, true);
         });
         add_btn(("移至回收站 " + n_str + " 项 (Delete)").c_str(), true, [fw]() { do_delete_selected(fw, false); });
     } else if (!item_path.empty()) {
@@ -928,12 +941,10 @@ void show_context_menu(FilesWin *fw, GtkWidget *anchor, double x, double y, cons
         }
         add_btn("压缩为 .zip", false, [fw, item_path]() { do_compress_zip(fw, {item_path}); });
         add_btn("复制 (Ctrl+C)", false, [fw, item_path]() {
-            fw->clip_op = ClipOp::Copy;
-            fw->clip_paths = {item_path};
+            do_copy_files(fw, {item_path}, false);
         });
         add_btn("剪切 (Ctrl+X)", false, [fw, item_path]() {
-            fw->clip_op = ClipOp::Cut;
-            fw->clip_paths = {item_path};
+            do_copy_files(fw, {item_path}, true);
         });
         add_btn("重命名 (F2)", false, [fw]() { do_rename_selected(fw); });
         add_btn("复制完整路径", false, [fw, item_path]() {
@@ -949,7 +960,7 @@ void show_context_menu(FilesWin *fw, GtkWidget *anchor, double x, double y, cons
     } else {
         add_btn("新建文件夹", false, [fw]() { do_create_folder(fw); });
         add_btn("新建空白文件", false, [fw]() { do_create_file(fw); });
-        if (fw->clip_op != ClipOp::None && !fw->clip_paths.empty()) {
+        if (clipboard_has_files(gtk_widget_get_clipboard(GTK_WIDGET(fw->win)))) {
             add_btn("粘贴到此处 (Ctrl+V)", false, [fw]() { do_paste(fw); });
         }
         add_btn("在这里打开终端", false, [fw]() { open_terminal_at(fw->current_dir); });
@@ -1005,7 +1016,7 @@ void attach_dir_drop_target(GtkWidget *target_widget, FilesWin *fw, DestFn dest_
         if (sources.empty()) return FALSE;
         GdkDrop *gd = gtk_drop_target_get_current_drop(t);
         bool copy_mode = gd && (gdk_drop_get_actions(gd) == GDK_ACTION_COPY);
-        perform_transfer_to_dir(win, std::move(sources), std::move(dest), copy_mode, false);
+        perform_transfer_to_dir(win, std::move(sources), std::move(dest), copy_mode);
         return TRUE;
     }), fw);
     gtk_widget_add_controller(target_widget, GTK_EVENT_CONTROLLER(drop));
@@ -2218,24 +2229,12 @@ gboolean on_key_pressed(GtkEventControllerKey *, guint keyval, guint, GdkModifie
     }
     if (ctrl && (keyval == GDK_KEY_c || keyval == GDK_KEY_C) && !gtk_widget_has_focus(fw->search_entry) && !gtk_widget_has_focus(fw->path_entry)) {
         auto sel = get_selected_paths(fw);
-        if (!sel.empty()) {
-            fw->clip_op = ClipOp::Copy;
-            fw->clip_paths = std::move(sel);
-            if (fw->status_label) {
-                gtk_label_set_text(GTK_LABEL(fw->status_label), ("已复制 " + std::to_string(fw->clip_paths.size()) + " 项到剪贴板").c_str());
-            }
-        }
+        do_copy_files(fw, sel, false);
         return TRUE;
     }
     if (ctrl && (keyval == GDK_KEY_x || keyval == GDK_KEY_X) && !gtk_widget_has_focus(fw->search_entry) && !gtk_widget_has_focus(fw->path_entry)) {
         auto sel = get_selected_paths(fw);
-        if (!sel.empty()) {
-            fw->clip_op = ClipOp::Cut;
-            fw->clip_paths = std::move(sel);
-            if (fw->status_label) {
-                gtk_label_set_text(GTK_LABEL(fw->status_label), ("已剪切 " + std::to_string(fw->clip_paths.size()) + " 项").c_str());
-            }
-        }
+        do_copy_files(fw, sel, true);
         return TRUE;
     }
     if (ctrl && (keyval == GDK_KEY_v || keyval == GDK_KEY_V) && !gtk_widget_has_focus(fw->search_entry) && !gtk_widget_has_focus(fw->path_entry)) {
@@ -2594,6 +2593,10 @@ void build_files_window(GtkApplication *app,
     g_signal_connect(win, "destroy", G_CALLBACK(+[](GtkWidget *, gpointer d) {
         auto *w = static_cast<FilesWin *>(d);
         w->alive->store(false);
+        if (w->paste_cancel) {
+            g_cancellable_cancel(w->paste_cancel);
+            g_clear_object(&w->paste_cancel);
+        }
         ++(*w->scan_gen);
         if (w->scan_cancel) {
             g_cancellable_cancel(w->scan_cancel);
