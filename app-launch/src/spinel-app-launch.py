@@ -40,15 +40,20 @@ def policy(name):
         item = value.get(key)
         if not isinstance(item, str) or not re.fullmatch(r'[a-zA-Z0-9_.-]+', item) or item in ('.', '..'):
             raise ValueError('invalid adapter field: ' + key)
+    unset = value.get('environment_unset', [])
+    if (not isinstance(unset, list) or len(unset) > 32 or
+            any(not isinstance(item, str) or not re.fullmatch(r'[A-Z_][A-Z0-9_]{0,63}', item) or
+                item in ('HOME', 'XDG_CONFIG_HOME') for item in unset)):
+        raise ValueError('invalid adapter field: environment_unset')
     return value
 
 
-def matches(command, value):
+def application_index(command):
     """Recognize supported argv wrappers without executing a shell/parser."""
     index = 0
     for _ in range(4):
         if index >= len(command):
-            return False
+            return None
         name = Path(command[index]).name
         if name == 'distrobox-enter':
             index += 1
@@ -58,9 +63,9 @@ def matches(command, value):
                 elif command[index].startswith('--name='):
                     index += 1
                 else:
-                    return False
+                    return None
             if index == len(command):
-                return False
+                return None
             index += 1
         elif name == 'env':
             index += 1
@@ -68,24 +73,30 @@ def matches(command, value):
                 arg = command[index]
                 if arg in ('-u', '--unset'):
                     if index + 1 == len(command) or command[index + 1] in ('HOME', 'XDG_CONFIG_HOME'):
-                        return False
+                        return None
                     index += 2
                 elif arg.startswith('--unset='):
                     if arg.partition('=')[2] in ('HOME', 'XDG_CONFIG_HOME'):
-                        return False
+                        return None
                     index += 1
                 elif arg == '--':
                     index += 1
                     break
                 elif '=' in arg and not arg.startswith('-'):
                     if arg.partition('=')[0] not in ('GDK_BACKEND', 'GTK_IM_MODULE'):
-                        return False
+                        return None
                     index += 1
                 else:
                     break
         else:
-            return name in value['executables'] and all(arg in value['arguments'] for arg in command[index + 1:])
-    return False
+            return index
+    return None
+
+
+def matches(command, value):
+    index = application_index(command)
+    return (index is not None and Path(command[index]).name in value['executables'] and
+            all(arg in value['arguments'] for arg in command[index + 1:]))
 
 
 def instance(value):
@@ -124,11 +135,23 @@ def select(command, adapter=None):
                 raise
             print('spinel-app-launch: skipping invalid adapter ' + name + ': ' + str(error), file=sys.stderr)
             continue
-        if matches(command, value):
-            before = instance(value)
-            if before is not None:
-                return value, before
-    return None
+        index = application_index(command)
+        if index is None or Path(command[index]).name not in value['executables']:
+            continue
+        # Environment adaptation also applies to cold starts and URI launches.
+        # Handoff conversion remains restricted to the exact known argv/profile.
+        before = instance(value) if matches(command, value) else None
+        selected = (value, before) if before is not None else None
+        unset = value.get('environment_unset', [])
+        if unset:
+            # Apply inside Distrobox and after existing env assignments. Clearing
+            # only our own environment would let either wrapper reintroduce them.
+            clean = ['/usr/bin/env']
+            for name in unset:
+                clean.extend(('-u', name))
+            command = command[:index] + clean + command[index:]
+        return command, selected
+    return command, None
 
 
 def relay_signal(signum):
@@ -185,7 +208,8 @@ def main(argv=None):
     if not command:
         parser.error('a command after -- is required')
     try:
-        return launch(command, select(command, args.adapter))
+        command, selected = select(command, args.adapter)
+        return launch(command, selected)
     except FileNotFoundError as error:
         print('spinel-app-launch: ' + str(error), file=sys.stderr)
         return 127

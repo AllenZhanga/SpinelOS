@@ -94,6 +94,8 @@ XIM 客户端通过 `XMODIFIERS=@im=spinel` 选择服务。协议本身缺少可
 
 ### Electron / Chromium
 
+`spinel-ime-ctl launch electron-wayland -- PROGRAM ...` 保留 Chromium 原生 Wayland / text-input-v3 参数，并清除继承的 `GDK_BACKEND`、`GTK_IM_MODULE` 及旧 GTK 模块缓存设置，让 GTK 子进程按自己的显示后端选择输入上下文。`gtk-wayland` 模式仍只用于明确为 GTK 原生 Wayland 的程序，不应套到整个 Electron 进程树。
+
 已在隔离的本机 Electron 运行时中验证 Wayland 与 XWayland/GTK3 两条路径的 textarea、contenteditable 及受控编辑器。测试运行时与当前 Codex 的 Electron 可执行文件一致，但应用代码替换成自有测试编辑器，并使用宿主机图形库；**这些测试不代替真实应用界面验收**。2026-11-28，用户确认本机 Codex 原生 Wayland 日用输入正常，也确认飞书完全退出并改用同一路径后能够输入中文；具体入口及覆盖边界见 [本机日用验收](DAILY_USE.md)。
 
 原生 Wayland 路径需要应用启用可用的文本输入支持，具体启动参数取决于其 Chromium/Electron 版本。XWayland 路径需要启用 XIM 的服务、可选 GTK3 模块与模块缓存，并对该应用设置：

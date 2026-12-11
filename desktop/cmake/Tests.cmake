@@ -26,6 +26,10 @@ if(Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_package_export.py"
         --helper "${CMAKE_CURRENT_SOURCE_DIR}/../archiso/airootfs/usr/local/bin/spinel-pkg")
     set_tests_properties(spinel_package_export PROPERTIES TIMEOUT 30)
+    add_test(NAME spinel_package_runtime COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_package_runtime.py"
+        --helper "${CMAKE_CURRENT_SOURCE_DIR}/../archiso/airootfs/usr/local/bin/spinel-pkg")
+    set_tests_properties(spinel_package_runtime PROPERTIES TIMEOUT 30)
     add_test(NAME spinel_package_uninstall COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_package_uninstall.py" --helper
         "${CMAKE_CURRENT_SOURCE_DIR}/../archiso/airootfs/usr/local/bin/spinel-pkg")

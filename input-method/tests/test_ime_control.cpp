@@ -58,9 +58,14 @@ int main(int argc, char **argv) {
         const auto launch_result = (std::filesystem::path(runtime) / "launch-result").string();
         const std::string literal = "spaces 'quotes' ; $(touch should-not-exist) `literal`";
         for (const auto *mode : {"gtk-wayland", "electron-wayland"}) {
+            // Simulate an old launcher/session leaking GTK-specific overrides.
+            for (const auto *key : {"GTK_IM_MODULE", "GTK_IM_MODULE_FILE", "SPINEL_IME_GTK3_DIRECT_KEYS", "XMODIFIERS"})
+                setenv(key, "obsolete-test-override", 1);
             cli({"launch", mode, "--", "/usr/bin/python3", launch_probe, mode, launch_result, literal});
             require(read(launch_result) == literal, "launcher changed literal application arguments");
         }
+        for (const auto *key : {"GTK_IM_MODULE", "GTK_IM_MODULE_FILE", "SPINEL_IME_GTK3_DIRECT_KEYS", "XMODIFIERS"})
+            unsetenv(key);
         cli({"launch", "electron-x11", "--", "/usr/bin/true"}, 1);
         cli({"launch", "electron-wayland", "--", "/usr/bin/true", "--ozone-platform=x11"}, 2);
         std::cout << "PASS standalone application launch environment and literal arguments\n";

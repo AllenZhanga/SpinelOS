@@ -55,8 +55,15 @@ int launch_application(int argc, char **argv) {
         g_setenv("SPINEL_IME_GTK3_DIRECT_KEYS", "1", TRUE);
         values.insert(values.end(), {"--ozone-platform=x11", "--gtk-version=3"});
     } else {
-        g_setenv("GDK_BACKEND", "wayland", TRUE);
-        g_setenv("GTK_IM_MODULE", "wayland", TRUE);
+        if (mode == "gtk-wayland") {
+            g_setenv("GDK_BACKEND", "wayland", TRUE);
+            g_setenv("GTK_IM_MODULE", "wayland", TRUE);
+        } else {
+            // Chromium uses Ozone/text-input, not GTK's IM module. Its helper
+            // processes may use a different GDK backend (e.g. meeting windows).
+            g_unsetenv("GDK_BACKEND");
+            g_unsetenv("GTK_IM_MODULE");
+        }
         g_unsetenv("GTK_IM_MODULE_FILE");
         g_unsetenv("SPINEL_IME_GTK3_DIRECT_KEYS");
         g_unsetenv("XMODIFIERS");

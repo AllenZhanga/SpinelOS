@@ -45,12 +45,14 @@ sudo reboot
 
 ```bash
 distrobox enter -n spinel-ubuntu -- /usr/bin/env \
+  -u GDK_BACKEND -u GTK_IM_MODULE \
   -u GTK_IM_MODULE_FILE -u SPINEL_IME_GTK3_DIRECT_KEYS -u XMODIFIERS \
-  GDK_BACKEND=wayland GTK_IM_MODULE=wayland \
   chatgpt --ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3
 ```
 
 飞书将最后一行的 `chatgpt` 替换为 `/usr/bin/bytedance-feishu-stable`。Distrobox 重新导出图标时可能覆盖用户入口，届时需保留这组参数。
+
+Electron 的原生 Wayland 输入使用 Chromium 参数，不应强制设置 `GTK_IM_MODULE=wayland` 或 `GDK_BACKEND=wayland`，否则会议等使用不同 GTK 显示路径的子进程可能崩溃。独立启动适配层会按配置清除飞书入口中遗留的 GTK 覆盖，Shell 核心不包含应用特判。容器中会议与共享的依赖、诊断及实测步骤见 [会议与屏幕共享回归](../../docs/FEISHU_MEETING_REGRESSION.md)。
 
 ## 手动验收与反馈
 

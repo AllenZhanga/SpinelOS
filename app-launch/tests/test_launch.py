@@ -121,6 +121,34 @@ class LaunchTests(unittest.TestCase):
     def test_missing_executable(self):
         self.assertEqual(self.run_command([str(self.root / 'missing')]).returncode, 127)
 
+    def test_environment_cleanup_on_cold_start_and_uri_without_hiding_failure(self):
+        self.value['environment_unset'] = ['GDK_BACKEND', 'GTK_IM_MODULE']
+        self.policy.write_text(json.dumps(self.value))
+        self.env.update(GDK_BACKEND='wayland', GTK_IM_MODULE='wayland')
+        (self.profile / 'SingletonCookie').unlink()  # No handoff evidence.
+        self.script('test -z "${GDK_BACKEND+x}" && test -z "${GTK_IM_MODULE+x}" || exit 99\nprintf "%s" "$1"\nexit 34')
+        uri = 'fixture://join?text=a b;$(false)'
+        reply = self.run_command([str(self.command), uri])
+        self.assertEqual(reply.returncode, 34)
+        self.assertEqual(reply.stdout, uri)
+        # A policy must not alter the environment of an unrelated application.
+        reply = self.run_command(['/bin/sh', '-c', 'printf "%s" "$GTK_IM_MODULE"'])
+        self.assertEqual(reply.stdout, 'wayland')
+
+    def test_cleanup_runs_inside_container_after_explicit_env_assignment(self):
+        self.value['environment_unset'] = ['GDK_BACKEND', 'GTK_IM_MODULE']
+        self.policy.write_text(json.dumps(self.value))
+        wrapper = self.root / 'bin/distrobox-enter'
+        wrapper.write_text('#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\nexport GTK_IM_MODULE=container-default\nexec "$@"\n')
+        wrapper.chmod(0o700)
+        self.script('test -z "${GTK_IM_MODULE+x}" && test -z "${GDK_BACKEND+x}" || exit 99\nexit 34')
+        command = [str(wrapper), '-n', 'fixture', '--', '/usr/bin/env',
+                   'GDK_BACKEND=wayland', 'GTK_IM_MODULE=wayland', str(self.command)]
+        reply = self.run_command(command)
+        self.assertEqual(reply.returncode, 34 if under_rosetta() else 0, reply.stderr)
+        if not under_rosetta():
+            self.assertIn('handoff', reply.stderr)
+
     def test_unmatched_launch_replaces_the_adapter_process(self):
         process = subprocess.Popen([str(self.runner), '--auto', '--', sys.executable, '-c', 'import os;print(os.getpid())'],
             env=self.env, stdout=subprocess.PIPE, text=True)
@@ -173,7 +201,10 @@ class LaunchTests(unittest.TestCase):
         with patch.object(module, 'POLICIES', self.policies):
             self.assertEqual(module.policy('fixture'), self.value)
             for key, invalid in [('profile', '../escape'), ('instance_executable', '/bin/anything'),
-                                 ('handoff_exit_codes', [True]), ('executables', ['/bin/anything'])]:
+                                 ('handoff_exit_codes', [True]), ('executables', ['/bin/anything']),
+                                 ('environment_unset', 'GTK_IM_MODULE'), ('environment_unset', ['HOME']),
+                                 ('environment_unset', ['XDG_CONFIG_HOME']), ('environment_unset', ['bad=value']),
+                                 ('environment_unset', [True])]:
                 changed = dict(self.value, **{key: invalid}); self.policy.write_text(json.dumps(changed))
                 with self.assertRaises(ValueError): module.policy('fixture')
             with self.assertRaises(ValueError): module.policy('../fixture')
