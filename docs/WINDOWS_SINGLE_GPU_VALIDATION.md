@@ -2,9 +2,9 @@
 
 日期：2026-12-11。目标是在单显卡机器上结束 SpinelOS 图形会话，将显卡交给 Windows 虚拟机，Windows 退出后恢复 SpinelOS 登录界面。第一版不要求恢复原应用的内存状态。
 
-## 已执行的验证
+## 首轮：不打断桌面的验证
 
-本轮只读取宿主配置，并创建一个临时、不使用显卡和磁盘的 KVM 客体。没有停止桌面、解绑 PCI 设备、触发显卡复位、修改引导配置或安装 Windows。
+首轮只读取宿主配置，并创建一个临时、不使用显卡和磁盘的 KVM 客体，没有修改引导配置。随后已按用户指示完成下述 IOMMU 启动准备；仍未停止桌面、解绑 PCI 设备、触发显卡复位或安装 Windows。
 
 | 项目 | 实测结果 | 判断 |
 | --- | --- | --- |
@@ -27,9 +27,32 @@ KVM 小探针在 `spinelos-builder` 中以 `cc -std=c11 -Wall -Wextra -O2` 编�
 
 **CPU 虚拟化验证通过；显卡直通与自动返回尚未验证。** 目前的第一个阻碍是 IOMMU 未启用，不能把 VFIO 模块存在、显卡复位文件存在或 KVM 测试成功写成“单显卡切换已可用”。
 
-下一次重启先在 GRUB 编辑本次启动项，在 `linux` 行末追加 `intel_iommu=on` 后启动。该方式不改写持久配置，后续普通启动仍使用原参数。进入桌面后重新检查分组与启动日志；如果仍没有分组，再检查固件中的 VT-d 配置与 DMAR 初始化错误。[内核参数说明](https://docs.kernel.org/admin-guide/kernel-parameters.html)
+现已通过下述独立 GRUB drop-in 准备 `intel_iommu=on`，下一次默认启动生效，无需再手动编辑启动项。进入桌面后重新检查分组与启动日志；如果仍没有分组，再检查固件中的 VT-d 配置与 DMAR 初始化错误。[内核参数说明](https://docs.kernel.org/admin-guide/kernel-parameters.html)
 
 需要确认 GPU 及 HDMI 音频所在组包含哪些设备，是否可以在不影响系统盘、网络或其他必要设备的情况下分配。分组尚不可见，本轮不能给出隔离可用结论。[VFIO 所有权与分组](https://docs.kernel.org/driver-api/vfio.html)
+
+## 已完成：本机启用准备与回退
+
+2026-12-11 完成宿主管理员认证后写入，仅针对本机实验，不修改 ISO、安装器或其他机器的默认启动策略：
+
+- `/etc/default/grub.d/99-spinel-iommu.cfg` 为正常启动追加 `intel_iommu=on`，将菜单改为显示 8 秒；原 `/etc/default/grub` 保持原样。
+- `/etc/grub.d/42_spinel_iommu_rollback` 提供顶层 **SpinelOS - IOMMU OFF (rollback)** 启动项。沿用本机原先可启动的内核、root 参数及 initrd 路径，显式使用 `intel_iommu=off`。
+- 原 GRUB 配置、defaults、环境块与实验校验信息备份到 `/var/lib/spinelos/iommu-backups/20261211T213552+0800/`，目录权限 0700。`/var/lib/spinelos/iommu-backups/latest` 指向该备份。
+- 新 GRUB 配置先在临时文件生成，通过 `grub-script-check` 及参数检查后原子替换。已核对默认启动恰好一个 `on` 参数、回退项恰好一个 `off` 参数、8 秒可见菜单、原配置摘要、root 所有权及备份完整性。
+- 回退脚本已在临时目录测试成功移除/重建、重建失败后恢复实验配置、检测到后续修改时拒绝覆盖；没有在本机执行撤销来冒充启动验收。
+
+**现在需要重启。** 保存工作后在宿主终端执行 `sudo reboot`，启动时选择默认 **SpinelOS Linux**。配置准备不等于运行内核已经开启 IOMMU；重启前仍是原 boot ID、原 NVIDIA 驱动及 0 个 IOMMU 分组，greetd、sshd、NetworkManager 正常运行。
+
+若启用后无法进入桌面，在 8 秒菜单中选择 **SpinelOS - IOMMU OFF (rollback)**。进入系统后可执行：
+
+```bash
+sudo /var/lib/spinelos/iommu-backups/latest/rollback.py
+sudo reboot
+```
+
+撤销脚本只移除未被修改过的本次实验文件，按现有其他配置重建并检查 GRUB；失败时恢复实验文件。不会盲目覆盖后续系统更新生成的引导配置，也不会修改正在运行内核的状态。
+
+重启后继续本节以下的分组与交接验证。GPU 尚未绑定 VFIO，没有安排自动关桌面、自动启动 Windows 或自动解绑显卡；真正的显卡交接需要先准备独立恢复控制链路。
 
 ## 后续验证顺序与验收
 
