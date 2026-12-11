@@ -24,8 +24,10 @@ endif()
 if(SPINEL_BUILD_WEBUI)
     pkg_check_modules(WEBKIT6 REQUIRED IMPORTED_TARGET webkitgtk-6.0)
 endif()
-if(SPINEL_BUILD_SHELL)
+if(SPINEL_BUILD_SHELL OR SPINEL_BUILD_SCREENSHOT)
     pkg_check_modules(LAYER_SHELL REQUIRED IMPORTED_TARGET gtk4-layer-shell-0)
+endif()
+if(SPINEL_BUILD_SHELL)
     pkg_check_modules(XEMBED REQUIRED IMPORTED_TARGET xcb xcb-composite xcb-damage xcb-xfixes xcb-xtest)
 endif()
 if(SPINEL_BUILD_TERMINAL)
@@ -366,9 +368,9 @@ add_custom_command(OUTPUT "${SHOT_RESOURCE_SOURCE}"
     DEPENDS "${SHOT_RESOURCE_DIR}/screenshot.gresource.xml" "${SHOT_RESOURCE_DIR}/screenshot/LICENSE" ${SHOT_RESOURCE_ICONS}
     VERBATIM)
 add_executable(spinel-screenshot-editor
-    src/spinel_screenshot_editor.cpp src/screenshot/document.cpp src/spinel_dialog.cpp
+    src/spinel_screenshot_editor.cpp src/screenshot/document.cpp src/screenshot/selection.cpp src/spinel_dialog.cpp
     "${SHOT_RESOURCE_SOURCE}")
-target_link_libraries(spinel-screenshot-editor PRIVATE PkgConfig::GTK4 PkgConfig::PANGOCAIRO)
+target_link_libraries(spinel-screenshot-editor PRIVATE PkgConfig::GTK4 PkgConfig::PANGOCAIRO PkgConfig::LAYER_SHELL)
 target_compile_options(spinel-screenshot-editor PRIVATE -Wall -Wextra)
 endif()
 

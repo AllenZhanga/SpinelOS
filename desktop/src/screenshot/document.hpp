@@ -29,6 +29,8 @@ public:
     int width() const;
     int height() const;
     bool add(Mark mark);
+    // Crop the rendered image in pixel coordinates, then flatten its history.
+    bool crop(Point from, Point to);
     bool undo();
     bool redo();
     bool can_undo() const { return position_ > 0; }

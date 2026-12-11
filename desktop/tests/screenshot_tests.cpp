@@ -91,6 +91,18 @@ int main(int argc, char **argv) {
     auto corner=view.image({view.x,view.y}); CHECK(std::abs(corner.x)<1e-9 && std::abs(corner.y)<1e-9);
     auto end=view.image({view.x+3840*view.scale,view.y+2160*view.scale});
     CHECK(std::abs(end.x-3840)<1e-9 && std::abs(end.y-2160)<1e-9);
+    Document crop; CHECK(crop.load(source.c_str(),error));
+    CHECK(crop.crop({100.5,70.5},{10.25,20.25}));
+    CHECK(crop.width()==91 && crop.height()==51);
+    auto selected=crop.render();
+    CHECK(pixel(selected.get(),0,0)==pixel(input.get(),10,20));
+    CHECK(pixel(selected.get(),90,50)==pixel(input.get(),100,70));
+    CHECK(!crop.can_undo() && !crop.can_redo());
+    CHECK(!crop.crop({2,2},{2,20}));
+    CHECK(!crop.crop({NAN,0},{10,10}));
+    CHECK(crop.width()==91 && crop.height()==51);
+    CHECK(crop.crop({-10,-20},{1000,1000}));
+    CHECK(crop.width()==91 && crop.height()==51);
     fs::remove_all(root);
     if (!failures) std::cout << "PASS arrows, reverse rectangles, Unicode text, composite pixelation, history, PNG export and scaled coordinates\n";
     return failures ? 1 : 0;

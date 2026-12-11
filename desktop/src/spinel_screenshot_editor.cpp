@@ -1,4 +1,5 @@
 #include "screenshot/document.hpp"
+#include "screenshot/selection.hpp"
 #include "common.hpp"
 #include "spinel_dialog.hpp"
 #include <gtk/gtk.h>
@@ -357,13 +358,17 @@ void activate(GtkApplication *app, gpointer data) {
 }
 }
 int main(int argc, char **argv) {
+    if (argc == 4 && std::string(argv[1]) == "--select-area") {
+        ensure_display_env();
+        return select_frozen_area(argv[2], argv[3]);
+    }
     if (argc == 2 && std::string(argv[1]) == "--licenses") {
         g_autoptr(GBytes) license = g_resources_lookup_data("/org/spinelos/screenshot/LICENSE", G_RESOURCE_LOOKUP_FLAGS_NONE, nullptr);
         if (!license) return 1;
         gsize size = 0; const auto *text = static_cast<const char *>(g_bytes_get_data(license, &size));
         std::fwrite(text, 1, size, stdout); return 0;
     }
-    if (argc == 2 && std::string(argv[1]) == "--help") { std::puts("Usage: spinel-screenshot-editor INPUT.png OUTPUT.png\nExit 0: saved; 2: canceled; 1: failed.\n--licenses: bundled icon license notices."); return 0; }
+    if (argc == 2 && std::string(argv[1]) == "--help") { std::puts("Usage: spinel-screenshot-editor [--select-area] INPUT.png OUTPUT.png\nExit 0: saved; 2: canceled; 1: failed.\n--licenses: bundled icon license notices."); return 0; }
     if (argc != 3) { std::fputs("Usage: spinel-screenshot-editor INPUT.png OUTPUT.png\n", stderr); return 1; }
     Editor editor; editor.output = argv[2];
     std::string error;

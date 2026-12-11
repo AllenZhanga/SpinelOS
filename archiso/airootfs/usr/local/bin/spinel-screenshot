@@ -3,14 +3,19 @@ set -euo pipefail
 umask 077
 MODE=area
 ANNOTATE=1
-for arg in "$@"; do
-  case "$arg" in
-    area|full) MODE="$arg" ;;
+DELAY=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    area|full) MODE="$1" ;;
     --annotate|-e) ANNOTATE=1 ;;
     --raw) ANNOTATE=0 ;;
-    --help|-h) echo 'Usage: spinel-screenshot [area|full] [--annotate|--raw]'; exit 0 ;;
-    *) echo "Unknown screenshot option: $arg" >&2; exit 2 ;;
+    --delay)
+      [[ ${2:-} =~ ^([0-9]|10)$ ]] || { echo 'Screenshot delay must be 0–10 seconds.' >&2; exit 2; }
+      DELAY="$2"; shift ;;
+    --help|-h) echo 'Usage: spinel-screenshot [area|full] [--annotate|--raw] [--delay 0–10]'; exit 0 ;;
+    *) echo "Unknown screenshot option: $1" >&2; exit 2 ;;
   esac
+  shift
 done
 notify_shot() {
   if command -v notify-send >/dev/null 2>&1; then
@@ -24,14 +29,8 @@ notify_shot() {
 if ! command -v grim >/dev/null 2>&1; then
   notify_shot "截图组件未安装" "请先安装 grim。"; exit 1
 fi
-if [[ "$MODE" == area ]]; then
-  if ! command -v slurp >/dev/null 2>&1; then
-    notify_shot "区域截图组件未安装" "请先安装 slurp。"; exit 1
-  fi
-  if ! GEOM="$(slurp -b '#0f172a55' -c '#38bdf8' -w 2)" || [[ -z "$GEOM" ]]; then exit 0; fi
-fi
-if [[ "$ANNOTATE" == 1 ]] && ! command -v spinel-screenshot-editor >/dev/null 2>&1; then
-  notify_shot "截图标注组件未安装" "请升级 SpinelOS；直接保存原图可使用 spinel-screenshot --raw。"; exit 1
+if [[ "$MODE" == area || "$ANNOTATE" == 1 ]] && ! command -v spinel-screenshot-editor >/dev/null 2>&1; then
+  notify_shot "截图交互组件未安装" "请升级 SpinelOS；仅保存整屏原图可使用 spinel-screenshot full --raw。"; exit 1
 fi
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/spinel-screenshot.XXXXXXXX")
 OUT_FILE=''
@@ -44,10 +43,23 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 CAPTURE="$WORK/original.png"
-args=()
-if [[ "$MODE" == area ]]; then args=(-g "$GEOM"); fi
-if ! grim "${args[@]}" "$CAPTURE" || [[ ! -s "$CAPTURE" ]]; then
+# Capture before any selector/editor takes keyboard or pointer focus. Selecting
+# from the live desktop first dismisses popup menus before grim can see them.
+if [[ "$DELAY" != 0 ]]; then sleep "$DELAY"; fi
+if ! grim -l 1 "$CAPTURE" || [[ ! -s "$CAPTURE" ]]; then
   notify_shot "截图失败" "请检查当前 Wayland 会话。"; exit 1
+fi
+if [[ "$MODE" == area ]]; then
+  SELECTED="$WORK/selected.png"
+  if spinel-screenshot-editor --select-area "$CAPTURE" "$SELECTED"; then
+    [[ -s "$SELECTED" ]] || { notify_shot "截图框选失败" "未生成有效的区域截图。"; exit 1; }
+  else
+    result=$?
+    [[ "$result" != 2 ]] || exit 0
+    notify_shot "截图框选失败" "请检查当前 Wayland 会话和屏幕布局。"; exit 1
+  fi
+  rm -f -- "$CAPTURE"
+  CAPTURE="$SELECTED"
 fi
 OUT_DIR="${HOME}/Pictures/Screenshots"
 mkdir -p "$OUT_DIR"

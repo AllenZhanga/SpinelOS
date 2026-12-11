@@ -52,6 +52,29 @@ if(Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_screenshot_flow.py"
         --script "${CMAKE_CURRENT_SOURCE_DIR}/../archiso/airootfs/usr/local/bin/spinel-screenshot")
     set_tests_properties(spinel_screenshot_flow PROPERTIES LABELS slow)
+    pkg_check_modules(SHOT_INPUT REQUIRED IMPORTED_TARGET wayland-client xkbcommon)
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/shot-protocols")
+    set(shot_protocols)
+    foreach(protocol virtual-keyboard-unstable-v1 wlr-virtual-pointer-unstable-v1)
+        set(header "${CMAKE_CURRENT_BINARY_DIR}/shot-protocols/${protocol}-client-protocol.h")
+        set(source "${CMAKE_CURRENT_BINARY_DIR}/shot-protocols/${protocol}-protocol.c")
+        set(xml "${CMAKE_CURRENT_SOURCE_DIR}/../input-method/protocols/${protocol}.xml")
+        add_custom_command(OUTPUT "${header}" "${source}"
+            COMMAND "${WAYLAND_SCANNER}" client-header "${xml}" "${header}"
+            COMMAND "${WAYLAND_SCANNER}" private-code "${xml}" "${source}"
+            DEPENDS "${xml}" VERBATIM)
+        list(APPEND shot_protocols "${header}" "${source}")
+    endforeach()
+    add_executable(spinel-screenshot-selection-tests tests/screenshot_selection_tests.cpp
+        src/screenshot/document.cpp ${shot_protocols})
+    target_include_directories(spinel-screenshot-selection-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/shot-protocols"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/../input-method/tests")
+    target_link_libraries(spinel-screenshot-selection-tests PRIVATE PkgConfig::GTK4 PkgConfig::PANGOCAIRO PkgConfig::SHOT_INPUT)
+    add_test(NAME spinel_screenshot_selection COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_screenshot_selection.py"
+        --driver "$<TARGET_FILE:spinel-screenshot-selection-tests>" --editor "$<TARGET_FILE:spinel-screenshot-editor>"
+        --labwc "${LABWC_EXECUTABLE}")
+    set_tests_properties(spinel_screenshot_selection PROPERTIES TIMEOUT 45 LABELS slow)
     add_test(NAME spinel_default_apps COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_default_apps.py"
         --probe "$<TARGET_FILE:spinel-default-apps-probe>" --repo "${CMAKE_CURRENT_SOURCE_DIR}/..")

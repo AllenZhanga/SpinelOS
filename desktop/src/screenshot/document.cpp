@@ -111,6 +111,23 @@ bool Document::add(Mark m) {
 }
 bool Document::undo() { if (!can_undo()) return false; --position_; return true; }
 bool Document::redo() { if (!can_redo()) return false; ++position_; return true; }
+bool Document::crop(Point from, Point to) {
+    if (!original_ || !std::isfinite(from.x) || !std::isfinite(from.y) ||
+        !std::isfinite(to.x) || !std::isfinite(to.y)) return false;
+    const int left = std::floor(std::clamp(std::min(from.x, to.x), 0., double(width())));
+    const int top = std::floor(std::clamp(std::min(from.y, to.y), 0., double(height())));
+    const int right = std::ceil(std::clamp(std::max(from.x, to.x), 0., double(width())));
+    const int bottom = std::ceil(std::clamp(std::max(from.y, to.y), 0., double(height())));
+    if (right <= left || bottom <= top) return false;
+    auto source = render();
+    if (!source || cairo_surface_status(source.get()) != CAIRO_STATUS_SUCCESS) return false;
+    Surface cropped(cairo_image_surface_create(CAIRO_FORMAT_ARGB32, right - left, bottom - top));
+    if (cairo_surface_status(cropped.get()) != CAIRO_STATUS_SUCCESS) return false;
+    auto *cr = cairo_create(cropped.get());
+    cairo_set_source_surface(cr, source.get(), -left, -top); cairo_paint(cr); cairo_destroy(cr);
+    original_ = std::move(cropped); marks_.clear(); position_ = 0;
+    return true;
+}
 Surface Document::render() const {
     if (!original_) return {};
     Surface result(cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width(), height()));
