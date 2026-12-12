@@ -1,0 +1,198 @@
+#!/usr/bin/python3 -I
+"""Unprivileged Windows PE builder. Only the sparse file is a writable guest disk."""
+import os
+from pathlib import Path
+import shutil
+import stat
+import struct
+import subprocess
+import time
+import xml.etree.ElementTree as ET
+
+MIB = 1 << 20
+OVMF = Path('/usr/share/edk2/x64')
+PACKAGES = ('qemu-system-x86', 'edk2-ovmf', 'libisoburn', 'mtools', '7zip')
+ANSWER = r'''<?xml version="1.0" encoding="utf-8"?>
+<unattend xmlns="urn:schemas-microsoft-com:unattend"><settings pass="windowsPE">
+<component name="Microsoft-Windows-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+<RunSynchronous><RunSynchronousCommand wcm:action="add"><Order>1</Order><Path>cmd.exe /c for %i in (D E F G H I J) do if exist %i:\spdeploy.cmd call %i:\spdeploy.cmd</Path></RunSynchronousCommand></RunSynchronous>
+</component></settings></unattend>
+'''
+PARTITIONS = '''select disk 0
+clean
+convert gpt
+create partition efi size=512
+format quick fs=fat32 label="Windows EFI"
+assign letter=S
+create partition msr size=16
+create partition primary size={size}
+format quick fs=ntfs label="Windows"
+assign letter=W
+create partition primary
+format quick fs=ntfs label="Windows RE"
+assign letter=R
+set id="de94bba4-06d1-4d40-a16a-bfd50179d6ac"
+gpt attributes=0x8000000000000001
+exit
+'''
+DEPLOY = r'''@echo off
+setlocal
+set "MEDIA="
+for %%I in (C D E F G H I J) do if exist %%I:\sources\install.{ext} set "MEDIA=%%I:"
+if not defined MEDIA goto fail
+diskpart /s %~dp0part.txt
+if errorlevel 1 goto fail
+if not exist S:\ goto fail
+if not exist R:\ goto fail
+md W:\scratch
+if errorlevel 1 goto fail
+dism /English /Apply-Image /ImageFile:%MEDIA%\sources\install.{ext} /Index:{index} /ApplyDir:W:\ /CheckIntegrity /ScratchDir:W:\scratch
+if errorlevel 1 goto fail
+W:\Windows\System32\bcdboot.exe W:\Windows /s S: /f UEFI
+if errorlevel 1 goto fail
+if not exist S:\EFI\Microsoft\Boot\bootmgfw.efi goto fail
+if not exist S:\EFI\Boot\bootx64.efi goto fail
+bcdedit /store S:\EFI\Microsoft\Boot\BCD /enum {{default}}
+if errorlevel 1 goto fail
+md R:\Recovery\WindowsRE
+xcopy /y /h W:\Windows\System32\Recovery\Winre.wim R:\Recovery\WindowsRE\
+if errorlevel 1 goto fail
+W:\Windows\System32\Reagentc.exe /Setreimage /Path R:\Recovery\WindowsRE /Target W:\Windows
+if errorlevel 1 goto fail
+rd W:\scratch
+echo OK>S:\SP-DONE
+:fail
+wpeutil shutdown
+'''
+
+
+def editions(xml):
+    if len(xml) > MIB or '<!' in xml.decode('utf-16'):
+        raise ValueError('映像信息格式异常')
+    result = {}
+    seen = set()
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError as error:
+        raise ValueError('安装映像 XML 损坏') from error
+    for image in root.findall('IMAGE'):
+        index = int(image.get('INDEX', '0'))
+        if not 1 <= index <= 256 or index in seen:
+            raise ValueError('映像索引异常')
+        seen.add(index)
+        if image.findtext('WINDOWS/ARCH') == '9' and image.findtext('WINDOWS/INSTALLATIONTYPE') == 'Client':
+            name = image.findtext('DISPLAYNAME') or image.findtext('NAME') or ''
+            if name.startswith('Windows 11 ') and name.isprintable():
+                result[index] = name[:96]
+    if not result:
+        raise ValueError('未找到 Windows 11 x64 客户端版本')
+    return result
+
+
+def identity(stream):
+    s = os.fstat(stream.fileno())
+    if not stat.S_ISREG(s.st_mode) or not 1 << 30 <= s.st_size <= 16 << 30:
+        raise ValueError('请选择本地 Windows 11 ISO 文件')
+    return (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+
+
+def inspect(path):
+    # Stream only the WIM header and XML, without extracting archive paths.
+    with open(path, 'rb') as iso:
+        before = identity(iso)
+        fd = iso.fileno()
+        for ext in ('wim', 'esd'):
+            with subprocess.Popen(['/usr/bin/7z', 'x', '-tudf', '-so', '-ssc-', f'/proc/self/fd/{fd}',
+                                   'sources/install.' + ext], pass_fds=(fd,), stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL) as proc:
+                try:
+                    header = proc.stdout.read(208)
+                    if not header:
+                        continue
+                    if len(header) != 208 or header[:8] != b'MSWIM\0\0\0':
+                        break
+                    size, offset, length = struct.unpack_from('<QQQ', header, 72)
+                    if size & ((1 << 56)-1) != length or not 0 < length <= MIB or not 208 <= offset < before[2]:
+                        break
+                    left = offset - len(header)
+                    while left:
+                        chunk = proc.stdout.read(min(left, 4*MIB))
+                        if not chunk:
+                            raise ValueError('安装映像不完整')
+                        left -= len(chunk)
+                    xml = proc.stdout.read(length)
+                    if len(xml) != length:
+                        raise ValueError('映像信息不完整')
+                    options = editions(xml)
+                    if before != identity(iso):
+                        raise ValueError('镜像已更改，请重新选择')
+                    return before, ext, options
+                finally:
+                    proc.kill()
+    raise ValueError('ISO 中缺少完整的 sources/install.wim 或 install.esd')
+
+
+def prepare(folder, iso_path, selection, index, size, progress, cancelled):
+    if os.geteuid() == 0:
+        raise ValueError('请用普通账户准备镜像')
+    before, ext, options = selection
+    if ext not in ('wim', 'esd') or type(index) is not int or index not in options or size < 64 << 30:
+        raise ValueError('版本或磁盘大小无效')
+    if not os.access('/dev/kvm', os.R_OK | os.W_OK):
+        raise ValueError('需要启用 CPU 虚拟化，并允许当前用户访问 KVM')
+    if shutil.disk_usage(folder).free < 48 << 30:
+        raise ValueError('缓存目录至少需要 48 GiB 可用空间')
+    pe = folder / 'pe'
+    pe.mkdir()
+    for name, content in [('Autounattend.xml', ANSWER), ('part.txt', PARTITIONS.format(size=size//MIB-2578)),
+                          ('spdeploy.cmd', DEPLOY.format(ext=ext, index=index))]:
+        (pe / name).write_text(content, encoding='ascii', newline='\r\n')
+    subprocess.run(['/usr/bin/xorriso', '-as', 'mkisofs', '-J', '-r', '-o', 'prep.iso', 'pe'],
+                   cwd=folder, check=True, timeout=30, stderr=subprocess.DEVNULL)
+    shutil.copyfile(OVMF / 'OVMF_VARS.4m.fd', folder / 'vars.fd')
+    raw = folder / 'disk.raw'
+    with raw.open('xb') as out:
+        out.truncate(size)
+    with open(iso_path, 'rb') as iso:
+        if before != identity(iso):
+            raise ValueError('镜像已更改，请重新选择')
+        fd = iso.fileno()
+        args = ['/usr/bin/qemu-system-x86_64', '-nodefaults', '-no-user-config', '-machine', 'q35,accel=kvm',
+                '-cpu', 'host', '-smp', '4', '-m', '5120', '-no-reboot', '-nic', 'none', '-display', 'none',
+                '-device', 'VGA', '-sandbox', 'on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny',
+                '-drive', f'if=pflash,unit=0,format=raw,readonly=on,file={OVMF}/OVMF_CODE.4m.fd',
+                '-drive', 'if=pflash,unit=1,format=raw,file=vars.fd',
+                '-drive', 'if=none,id=disk,format=raw,file=disk.raw,discard=unmap,detect-zeroes=unmap',
+                '-device', 'ide-hd,drive=disk,bus=ide.0,serial=STAGED_ONLY,bootindex=2',
+                '-drive', f'if=none,id=win,media=cdrom,format=raw,readonly=on,file=/proc/self/fd/{fd}',
+                '-device', 'ide-cd,drive=win,bus=ide.1,bootindex=1',
+                '-drive', 'if=none,id=prep,media=cdrom,format=raw,readonly=on,file=prep.iso',
+                '-device', 'ide-cd,drive=prep,bus=ide.2', '-monitor', 'stdio']
+        start = time.monotonic()
+        with subprocess.Popen(args, cwd=folder, pass_fds=(fd,), stdin=subprocess.PIPE,
+                              stdout=subprocess.DEVNULL) as proc:
+            try:
+                while proc.poll() is None:
+                    elapsed = time.monotonic()-start
+                    written = raw.stat().st_blocks * 512
+                    if cancelled.is_set():
+                        raise InterruptedError('已取消准备，未写入硬盘')
+                    if elapsed > 2700 or (elapsed > 180 and written < MIB):
+                        raise ValueError('Windows PE 部署超时，请检查安装介质')
+                    if elapsed < 9:
+                        proc.stdin.write(b'sendkey ret\n')
+                        proc.stdin.flush()
+                    progress(f'正在临时磁盘中部署，已分配 {written / (1<<30):.1f} GiB · {int(elapsed)} 秒')
+                    time.sleep(0.6)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+            if proc.returncode or before != identity(iso):
+                raise ValueError('Windows PE 退出异常或安装介质已更改')
+    for item in ('SP-DONE', 'EFI/Boot/bootx64.efi', 'EFI/Microsoft/Boot/bootmgfw.efi', 'EFI/Microsoft/Boot/BCD'):
+        result = subprocess.run(['/usr/bin/mdir', '-a', '-i', 'disk.raw@@1048576', '::/' + item],
+                                cwd=folder, timeout=15, stdout=subprocess.DEVNULL)
+        if result.returncode:
+            raise ValueError('临时部署未完成或引导文件不全，请核对安装镜像。未写入硬盘。')
+    progress('已验证 Windows 引导文件与部署完成标记')
+    return raw

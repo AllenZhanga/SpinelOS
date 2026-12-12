@@ -1,0 +1,304 @@
+#!/usr/bin/python3 -I
+"""Native Windows disk policy. No ISO extraction, guest processes or user paths as root."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import importlib.machinery
+import importlib.util
+import stat
+import struct
+import subprocess
+import sys
+import uuid
+import zlib
+
+# Only load the installed sibling, never modules from the caller's working directory.
+loader = importlib.machinery.SourceFileLoader('dual_boot', str(Path(__file__).resolve().with_name('spinel-dual-boot')))
+boot = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+sys.dont_write_bytecode = True
+loader.exec_module(boot)
+MIB = 1048576
+TYPES = (boot.ESP, 'e3c9e316-0b5c-4db8-817d-f92df00215ae', 'ebd0a0a2-b9e5-4433-87c0-68b6b72699c7',
+         'de94bba4-06d1-4d40-a16a-bfd50179d6ac')
+RECORDS = Path('/var/lib/spinelos/native-windows')
+
+
+def check(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def disks():
+    fields = 'NAME,TYPE,SIZE,MODEL,SERIAL,TRAN,PARTUUID,PARTTYPE,PARTN,LOG-SEC,RM,RO,FSTYPE,PTTYPE,MOUNTPOINTS,MAJ:MIN'
+    result = json.loads(boot.run(['/usr/bin/lsblk', '-bJ', '-o', fields]))['blockdevices']
+    for disk in result:
+        if disk['type'] == 'disk':
+            disk['seq'] = (Path('/sys/class/block') / disk['name'] / 'diskseq').read_text().strip()
+    return result
+
+
+def internal(disk):
+    return (disk['type'] == 'disk' and disk['rm'] is False and disk['ro'] is False
+            and disk['tran'] in ('sata', 'nvme') and re.fullmatch(r'sd[a-z]+|nvme\d+n\d+', disk['name'])
+            and disk['serial'] and disk['model'] and disk['seq'].isdigit())
+
+
+def blank(disk):
+    return (internal(disk) and disk['log-sec'] == 512 and 64 << 30 <= disk['size'] <= 4 << 40
+            and not any(disk.get(key) for key in ('children', 'pttype', 'fstype', 'partuuid'))
+            and not any(disk['mountpoints']))
+
+
+def fingerprint(disk):
+    fields = ('name', 'serial', 'model', 'seq', 'maj:min', 'size', 'tran', 'log-sec')
+    return hashlib.sha256(json.dumps([disk[k] for k in fields]).encode()).hexdigest()
+
+
+def lookup(key):
+    candidates = [d for d in disks() if blank(d) and fingerprint(d) == key]
+    check(len(candidates) == 1, '目标盘已变化、非空或不可用，请重新检查')
+    disk = candidates[0]
+    sysfs = Path('/sys/class/block') / disk['name']
+    check(not any((sysfs / 'holders').iterdir()), '目标盘被其他设备占用')
+    check(not any(line.split()[2] == disk['maj:min'] for line in Path('/proc/self/mountinfo').read_text().splitlines()),
+          '目标盘已挂载')
+    return disk
+
+
+def image_esp(fd, size):
+    """Only accept the four contiguous WinPE partitions and their mirrored GPT."""
+    sectors = size // 512
+    tables = []
+    for lba, peer, table in ((1, sectors-1, 2), (sectors-1, 1, sectors-33)):
+        h = bytearray(os.pread(fd, 512, lba*512))
+        check(h[:8] == b'EFI PART' and len(h) == 512, '临时磁盘缺少 GPT')
+        length, crc = struct.unpack_from('<II', h, 12)
+        h[16:20] = bytes(4)
+        check(length == 92 and zlib.crc32(h[:length]) == crc and
+              struct.unpack_from('<QQQQ', h, 24) == (lba, peer, 34, sectors-34), 'GPT 表头异常')
+        start, count, stride, checksum = struct.unpack_from('<QIII', h, 72)
+        check((start, count, stride) == (table, 128, 128), '分区表布局异常')
+        data = os.pread(fd, 16384, table*512)
+        check(len(data) == 16384 and zlib.crc32(data) == checksum and not any(data[512:]), '分区表校验失败')
+        tables.append((h[56:72], data))
+    check(tables[0] == tables[1], 'GPT 备份不一致')
+    end = 2047
+    for i, kind in enumerate(TYPES):
+        entry = data[i*128:(i+1)*128]
+        start, last = struct.unpack_from('<QQ', entry, 32)
+        check(str(uuid.UUID(bytes_le=entry[:16])) == kind and start == end+1 and start < last <= sectors-34,
+              '分区类型或边界异常')
+        if i < 2:
+            check(last-start+1 == (512, 16)[i]*2048, '引导或保留分区大小异常')
+        else:
+            check(os.pread(fd, 8, start*512+3) == b'NTFS    ', '系统或恢复分区格式异常')
+        end = last
+    check(sectors-end <= 4096, '恢复分区位置异常')
+    return str(uuid.UUID(bytes_le=data[16:32]))
+
+
+def report(message):
+    try:
+        print(message, flush=True)
+    except BrokenPipeError:
+        pass  # The GUI going away must not interrupt a disk transfer.
+
+
+def transfer(src, dest, size):
+    """Write data, zero holes, and read the data back after flushing."""
+    last_percent = -1
+
+    def progress(position):
+        nonlocal last_percent
+        percent = position * 100 // size
+        if percent != last_percent:
+            report(f'正在写入目标盘 · {percent}%')
+            last_percent = percent
+
+    spans = []
+    pos = 0
+    while pos < size:
+        start = os.lseek(src, pos, os.SEEK_DATA)
+        end = os.lseek(src, start, os.SEEK_HOLE)
+        check(pos <= start < end <= size and start % 512 == end % 512 == 0, '稀疏文件布局异常')
+        while pos < start:
+            length = min(1 << 30, start-pos)
+            fcntl.ioctl(dest, 0x127f, struct.pack('QQ', pos, length))  # BLKZEROOUT
+            pos += length
+            progress(pos)
+        while pos < end:
+            n = min(end-pos, 8*MIB)
+            data = os.pread(src, n, pos)
+            check(len(data) == n and os.pwrite(dest, data, pos) == n, '磁盘写入不完整')
+            spans.append((pos, n, hashlib.sha256(data).digest()))
+            pos += n
+            progress(pos)
+    os.fsync(dest)
+    fcntl.ioctl(dest, 0x1261)  # BLKFLSBUF
+    for i, (start, count, digest) in enumerate(spans):
+        check(hashlib.sha256(os.pread(dest, count, start)).digest() == digest, '目标盘回读校验失败')
+        if i % 32 == 0:
+            report(f'正在回读校验 · {i*100//len(spans)}%')
+
+
+def windows_partitions():
+    for disk in disks():
+        if internal(disk):
+            for part in disk.get('children', []):
+                if (part['type'] == 'part' and part['parttype'] == boot.ESP and part['partuuid']
+                        and part['fstype'] == 'vfat' and not any(part['mountpoints'])):
+                    yield disk, part
+
+
+def has_loader(part):
+    for name in ('bootmgfw.efi', 'BCD'):
+        try:
+            boot.run(['/usr/bin/mdir', '-a', '-i', '/dev/' + part['name'], '::/EFI/Microsoft/Boot/' + name])
+        except subprocess.CalledProcessError:
+            return False
+    return True
+
+
+def details():
+    state = boot.inventory()
+    if state['esp']:
+        for disk in disks():
+            parts = disk.get('children', [])
+            if any(p.get('partuuid') == state['esp'] for p in parts):
+                state['drive'] = f"{disk['model']} · {disk['size']/1e9:.1f} GB · /dev/{disk['name']}"
+                if os.geteuid() == 0:
+                    for p in parts:
+                        if p.get('fstype') != 'ntfs' or p.get('size', 0) < 32 << 30 or any(p.get('mountpoints', [])):
+                            continue
+                        try:
+                            listing = boot.run(['/usr/bin/ntfsls', '-p', '/Windows/servicing/Version',
+                                                '/dev/' + p['name']]).decode(errors='replace')
+                        except (OSError, subprocess.SubprocessError):
+                            continue
+                        builds = re.findall(r'(?m)^10\.0\.(\d{4,6})\.(\d+)\s*$', listing)
+                        if builds:
+                            build, rev = max(builds, key=lambda x: tuple(map(int, x)))
+                            state['build'] = f'{build}.{rev}'
+                            break
+    return state
+
+
+def allowed_boot():
+    state = boot.inventory()
+    check(state['pending'] is None, '已有一次性启动安排，请先完成该次启动')
+    check(state['current'] == state['order'][0], '请先将 SpinelOS 设为默认系统')
+    check(state['windows'] is None, '已有 Windows 启动项，不重复安装或修复')
+    return state
+
+
+def register(state, expected=None):
+    targets = [(d, p) for d, p in windows_partitions() if has_loader(p)]
+    check(len(targets) == 1, '未找到唯一可修复的独立 Windows EFI 分区')
+    disk, part = targets[0]
+    esp = part['partuuid']
+    check(expected is None or esp == expected, '新磁盘标识不匹配')
+    check(state == allowed_boot(), '启动顺序已改变')
+
+    def matches():
+        found = []
+        for path in boot.VARS.glob('Boot????-' + boot.GLOBAL):
+            if re.fullmatch('Boot[0-9A-F]{4}', path.name[:8]):
+                if boot.loader(boot.variable(path.name[:8])) == (esp, boot.WINDOWS):
+                    found.append(int(path.name[4:8], 16))
+        return found
+
+    # Reuse an existing entry outside BootOrder after a partially completed registration.
+    if not matches():
+        boot.run([boot.EFI, '-C', '-d', '/dev/' + disk['name'], '-p', str(part['partn']),
+                  '-L', 'Windows Boot Manager', '-l', r'\EFI\Microsoft\Boot\bootmgfw.efi'])
+    candidates = matches()
+    check(len(candidates) == 1, '无法确认唯一的 Windows 引导记录')
+    order = state['order']
+    check(candidates[0] not in order, '启动项已存在')
+    boot.set_order(order, order + candidates)
+    try:
+        check(boot.inventory()['esp'] == esp, '请到固件中核对 Windows 引导记录')
+    except (OSError, ValueError, boot.Unavailable, struct.error, subprocess.SubprocessError):
+        boot.set_order(order + candidates, order)
+        raise
+
+
+def install(key, serial, src):
+    original = allowed_boot()
+    check(Path('/usr/bin/mdir').is_file(), '缺少 EFI 检查工具 mtools')
+    check(not any(has_loader(p) for _, p in windows_partitions()), '发现 Windows 引导文件，请先检查启动项')
+    disk = lookup(key)
+    size = disk['size']
+    check(disk['serial'] == serial, '确认序列号不匹配')
+    s = os.fstat(src)
+    check(stat.S_ISREG(s.st_mode) and s.st_size == size and s.st_uid == int(os.environ['PKEXEC_UID'])
+          and s.st_nlink == 1 and 5 << 30 < s.st_blocks * 512 < 64 << 30, '无效的临时系统盘')
+    fcntl.flock(src, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    esp = image_esp(src, size)
+    check(esp not in (None, str(uuid.UUID(int=0))), '无效的 EFI 分区标识')
+    path = '/dev/' + disk['name']
+    boot.run(['/usr/bin/udevadm', 'settle', '--timeout=15'])
+    fd = os.open(path, os.O_RDWR | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        dev = os.fstat(fd)
+        check(stat.S_ISBLK(dev.st_mode) and f'{os.major(dev.st_rdev)}:{os.minor(dev.st_rdev)}' == disk['maj:min']
+              and struct.unpack('Q', fcntl.ioctl(fd, 0x80081280, bytes(8)))[0] == int(disk['seq'])
+              and struct.unpack('Q', fcntl.ioctl(fd, 0x80081272, bytes(8)))[0] == size
+              and struct.unpack('I', fcntl.ioctl(fd, 0x1268, bytes(4)))[0] == 512, '磁盘型号或容量已变化')
+        probe = subprocess.run(['/usr/bin/blkid', '-p', f'/proc/self/fd/{fd}'], pass_fds=(fd,),
+                               capture_output=True, timeout=15)
+        check(probe.returncode == 2 and not probe.stderr and not probe.stdout
+              and os.pread(fd, MIB, 0) == bytes(MIB) and os.pread(fd, MIB, size-MIB) == bytes(MIB),
+              '检测到分区或数据签名，禁止写入')
+        check(lookup(key) == disk and allowed_boot() == original, '磁盘或启动项已变化')
+        RECORDS.mkdir(mode=0o700, exist_ok=True, parents=True)
+        with (RECORDS / (esp + '.json')).open('x') as backup:
+            json.dump(dict(boot=original, disk=disk), backup)
+            backup.flush()
+            os.fsync(backup.fileno())
+        check(os.fstat(src).st_ctime_ns == s.st_ctime_ns, '镜像已更改')
+        report('正在写入独立硬盘，请勿断电')
+        try:
+            transfer(src, fd, size)
+        except (OSError, ValueError) as error:
+            raise ValueError(f'硬盘写入未完成，请勿从该盘启动。{error}') from error
+        check(os.fstat(src).st_ctime_ns == s.st_ctime_ns and image_esp(fd, size) == esp, '写入后磁盘校验失败')
+        fcntl.ioctl(fd, 0x125f)  # BLKRRPART
+    finally:
+        os.close(fd)
+    boot.run(['/usr/bin/udevadm', 'settle', '--timeout=15'])
+    report('磁盘回读通过，正在登记启动项')
+    try:
+        register(original, esp)
+    except (OSError, ValueError, boot.Unavailable, boot.Pending, subprocess.SubprocessError) as error:
+        raise ValueError(f'系统盘已写入，启动项未确认。请刷新后检查或修复启动项。{error}') from error
+
+
+def main(args):
+    os.umask(0o077)
+    uid = os.getenv('PKEXEC_UID', '')
+    os.environ.clear()
+    os.environ.update(PATH='/usr/bin', LC_ALL='C', PKEXEC_UID=uid)
+    if args == ['--inspect']:
+        print(json.dumps(details()))
+        return
+    check(os.geteuid() == 0 and uid.isdigit() and int(uid) > 0, '请使用双系统管理向导')
+    with open('/run/spinel-dual-boot.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args == ['--repair']:
+            register(allowed_boot())
+        elif len(args) == 3 and args[0] == '--install':
+            install(args[1], args[2], 0)
+        else:
+            raise ValueError('不支持的操作')
+
+
+if __name__ == '__main__':
+    try:
+        main(sys.argv[1:])
+    except (boot.Unavailable, boot.Pending, OSError, ValueError, struct.error, subprocess.SubprocessError) as error:
+        print(str(error), file=sys.stderr)
+        sys.exit(1)

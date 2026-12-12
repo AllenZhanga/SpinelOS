@@ -25,6 +25,9 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME spinel_dual_boot COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_dual_boot.py")
     set_tests_properties(spinel_dual_boot PROPERTIES TIMEOUT 15)
+    add_test(NAME spinel_windows_setup COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_windows_setup.py")
+    set_tests_properties(spinel_windows_setup PROPERTIES TIMEOUT 15)
     add_test(NAME spinel_package_export COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_package_export.py"
         --helper "${CMAKE_CURRENT_SOURCE_DIR}/../archiso/airootfs/usr/local/bin/spinel-pkg")

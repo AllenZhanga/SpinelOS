@@ -35,8 +35,15 @@ void probe_windows(GtkWidget *item) {
         nullptr, helper, "--check", nullptr);
     if (!process) return;
     g_subprocess_wait_check_async(process, nullptr, +[](GObject *source, GAsyncResult *result, gpointer data) {
-        available = g_subprocess_wait_check_finish(G_SUBPROCESS(source), result, nullptr);
-        gtk_widget_set_visible(GTK_WIDGET(data), available);
+        auto *child = G_SUBPROCESS(source);
+        available = g_subprocess_wait_check_finish(child, result, nullptr);
+        // Root-only EFI variables require a deliberate authenticated check in the manager.
+        const bool restricted = g_subprocess_get_if_exited(child) && g_subprocess_get_exit_status(child) == 4;
+        if (restricted) {
+            gtk_button_set_label(GTK_BUTTON(data), "双系统管理...");
+            g_object_set_data_full(G_OBJECT(data), "spinel-cmd", g_strdup("settings:dual-boot"), g_free);
+        }
+        gtk_widget_set_visible(GTK_WIDGET(data), available || restricted);
         g_object_unref(data);
     }, g_object_ref(item));
     g_object_unref(process);

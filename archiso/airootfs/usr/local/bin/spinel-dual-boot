@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Select a native Windows loader for one restart. Never edit BootOrder or mount disks."""
+"""Validated UEFI inventory, one-time restart and explicit default selection."""
 import fcntl
 import json
 import os
@@ -77,15 +77,13 @@ def loader(data):
     return None
 
 
-def target():
+def inventory():
     if Path('/run/archiso').exists() or not VARS.is_mount() or not os.access(EFI, os.X_OK):
         raise Unavailable('需要已安装的 UEFI 系统和 efibootmgr')
-    if next_boot() is not None:
-        raise Unavailable('已有一次性启动安排，请先完成该次启动')
     current, = struct.unpack('<H', variable('BootCurrent'))
     order = [n for n, in struct.iter_unpack('<H', variable('BootOrder'))]
-    if not order or order[0] != current:
-        raise Unavailable('请先将 SpinelOS 设为固件默认启动项')
+    if not order or current not in order or len(order) != len(set(order)):
+        raise Unavailable('UEFI 启动顺序异常')
     entries = {}
     for number in dict.fromkeys(order):
         try:
@@ -97,8 +95,6 @@ def target():
     if current not in entries or entries[current][1] not in SPINEL:
         raise Unavailable('当前启动项不是受支持的 SpinelOS 引导路径')
     candidates = [(n, part) for n, (part, path) in entries.items() if path == WINDOWS]
-    if not candidates:
-        raise Unavailable('未找到已启用的 Windows Boot Manager')
     devices = json.loads(run(['/usr/bin/lsblk', '-Jlp', '-o', 'NAME,PARTUUID,PARTTYPE,MOUNTPOINTS']))['blockdevices']
 
     def present(part, local=False):
@@ -109,9 +105,54 @@ def target():
     if not present(entries[current][0], local=True):
         raise Unavailable('当前启动项与 /boot/efi 不匹配')
     valid = [n for n, part in candidates if present(part)]
-    if len(valid) != 1:
+    if len(valid) != len(candidates) or len(valid) > 1:
         raise Unavailable('Windows EFI 分区缺失或启动项不唯一')
-    return valid[0]
+    win = valid[0] if valid else None
+    return dict(current=current, order=order, windows=win, pending=next_boot(),
+                esp=entries[win][0] if win is not None else None)
+
+
+def target():
+    state = inventory()
+    if state['pending'] is not None:
+        raise Unavailable('已有一次性启动安排，请先完成该次启动')
+    if state['order'][0] != state['current']:
+        raise Unavailable('请先将 SpinelOS 设为固件默认启动项')
+    if state['windows'] is None:
+        raise Unavailable('未找到已启用的 Windows Boot Manager')
+    return state['windows']
+
+
+def set_order(old, new):
+    def read():
+        return [v for v, in struct.iter_unpack('<H', variable('BootOrder'))]
+
+    def write(values):
+        run([EFI, '-o', ','.join(f'{n:04X}' for n in values)])
+
+    if read() != old or next_boot() is not None:
+        raise Unavailable('启动安排已改变，请重新检查')
+    if old == new:
+        return
+    try:
+        write(new)
+        if read() != new:
+            raise Unavailable('启动顺序校验失败，请检查固件设置')
+    except (OSError, subprocess.SubprocessError, Unavailable):
+        if read() == new and next_boot() is None:
+            write(old)
+        if read() != old:
+            raise Pending('恢复原启动顺序失败，请检查主板设置')
+        raise
+
+
+def set_default(windows):
+    state = inventory()
+    first = state['windows'] if windows else state['current']
+    if first is None:
+        raise Unavailable('未找到 Windows')
+    order = state['order']
+    set_order(order, [first] + [num for num in order if num != first])
 
 
 def switch():
@@ -141,16 +182,25 @@ def main(args):
     if args == ['--check']:
         print(f'Windows Boot Manager (Boot{target():04X})')
         return
-    if args != ['--reboot-windows'] or os.geteuid() != 0:
+    if args == ['--status']:
+        print(json.dumps(inventory()))
+        return
+    if args not in (['--reboot-windows'], ['--default-windows'], ['--default-spinel']) or os.geteuid() != 0:
         raise Unavailable('使用 --check 检测，或由管理员执行 --reboot-windows')
     with open('/run/spinel-dual-boot.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        switch()
+        if args == ['--reboot-windows']:
+            switch()
+        else:
+            set_default(args == ['--default-windows'])
 
 
 if __name__ == '__main__':
     try:
         main(sys.argv[1:])
+    except PermissionError:
+        print('UEFI 变量需要管理员权限，请在双系统管理中授权检查', file=sys.stderr)
+        sys.exit(4)
     except Pending as exc:
         print(exc, file=sys.stderr)
         sys.exit(3)

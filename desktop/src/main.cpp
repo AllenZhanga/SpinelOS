@@ -1253,6 +1253,9 @@ void handle_shell_command(AppState *state, const std::string &cmd) {
     actions.run_intent = run_intent_action;
     actions.push_all_telemetry = push_all_telemetry;
     actions.confirm_power = confirm_power_action;
+    actions.open_dual_boot = +[](AppState *) {
+        spawn_argv_logged({"/usr/local/bin/spinel-windows-setup"}, "双系统管理");
+    };
 #if !SPINEL_HAS_WEBKIT
     actions.confirm_windows = dual_boot::confirm_windows;
 #endif

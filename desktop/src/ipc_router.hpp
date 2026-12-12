@@ -45,6 +45,7 @@ struct IpcHostActions {
     void (*installer_start)(AppState *, const std::string &payload) = nullptr;
     void (*push_all_telemetry)(AppState *) = nullptr;
     void (*push_windows)(AppState *) = nullptr;
+    void (*open_dual_boot)(AppState *) = nullptr;
     void (*confirm_windows)(AppState *) = nullptr;
     void (*confirm_power)(AppState *, bool is_shutdown) = nullptr;
     void (*notify_webui_sync)(const char *action) = nullptr;

@@ -68,6 +68,7 @@ fi
 if [[ $root == / && -x $source_prefix/bin/spinel-login-setup ]]; then
   missing=()
   needed_pkgs=(gnome-keyring libsecret python pipewire)
+  if [[ -x $source_prefix/bin/spinel-windows-setup ]]; then needed_pkgs+=(python-gobject mtools); fi
   if [[ $password_login == true || ! -f /etc/systemd/system/getty@tty1.service.d/autologin.conf ]]; then
     needed_pkgs+=(greetd)
   fi
@@ -89,7 +90,7 @@ fi
 while IFS= read -r -d '' file; do
   relative=${file#"$source_prefix/"}
   case "$relative" in
-    bin/spinel-ime|bin/spinel-ime-query|bin/spinel-ime-ctl|bin/spinel-ime-try|bin/spinel-ime-session|bin/spinel-ime-install|bin/start-spinel-desktop|bin/spinel-greeter-session|bin/spinel-greeter|bin/spinel-shell|bin/spinel-webui|bin/spinel-files|bin/spinel-screenshot-editor|bin/spinel-screenshot|bin/spinel-terminal|bin/spinel-sandbox|bin/spinel-agent-ctl|bin/spinel-os-mcp|bin/spinel-proxy-route|bin/spinel-update|bin/spinel-install|bin/spinel-wine|bin/spinel-proton|bin/spinel-windows|bin/spinel-dual-boot|bin/spinel-pkg) mode=755 ;;
+    bin/spinel-ime|bin/spinel-ime-query|bin/spinel-ime-ctl|bin/spinel-ime-try|bin/spinel-ime-session|bin/spinel-ime-install|bin/start-spinel-desktop|bin/spinel-greeter-session|bin/spinel-greeter|bin/spinel-shell|bin/spinel-webui|bin/spinel-files|bin/spinel-screenshot-editor|bin/spinel-screenshot|bin/spinel-terminal|bin/spinel-sandbox|bin/spinel-agent-ctl|bin/spinel-os-mcp|bin/spinel-proxy-route|bin/spinel-update|bin/spinel-install|bin/spinel-wine|bin/spinel-proton|bin/spinel-windows|bin/spinel-dual-boot|bin/spinel-windows-setup|bin/spinel-windows-stage|bin/spinel-windows-deploy|bin/spinel-pkg) mode=755 ;;
     bin/spinel-app-launch|bin/spinel-login-setup|bin/spinel-ime-speech) mode=755 ;;
     share/spinel-ime/*|share/spinel-shell/ui/*|share/licenses/spinel-ime/*|share/doc/spinel-ime/*|share/spinel-app-launch/adapters/*.json|share/doc/spinel-app-launch/*|share/licenses/spinel-app-launch/*) mode=644 ;;
     *) echo "Unexpected runtime file: $relative" >&2; exit 1 ;;

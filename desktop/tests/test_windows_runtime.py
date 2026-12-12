@@ -426,7 +426,8 @@ class RuntimeTests(unittest.TestCase):
         installed.mkdir()
         names = ["spinel-ime", "spinel-ime-query", "spinel-ime-ctl", "spinel-ime-try", "spinel-ime-speech",
                  "spinel-ime-session", "spinel-ime-install", "start-spinel-desktop",
-                 "spinel-wine", "spinel-proton", "spinel-windows"]
+                 "spinel-wine", "spinel-proton", "spinel-windows", "spinel-dual-boot",
+                 "spinel-windows-setup", "spinel-windows-stage", "spinel-windows-deploy"]
         for name in names:
             path = payload / "usr/local/bin" / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -442,7 +443,8 @@ class RuntimeTests(unittest.TestCase):
         result = subprocess.run(["bash", str(HELPER.with_name("spinel-ime-install")),
                                  "--source", str(payload), "--root", str(installed)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        for name in ["spinel-wine", "spinel-proton", "spinel-windows"]:
+        for name in ["spinel-wine", "spinel-proton", "spinel-windows", "spinel-dual-boot",
+                 "spinel-windows-setup", "spinel-windows-stage", "spinel-windows-deploy"]:
             path = installed / "usr/local/bin" / name
             self.assertEqual(path.read_bytes(), (payload / "usr/local/bin" / name).read_bytes())
             self.assertEqual(path.stat().st_mode & 0o777, 0o755)

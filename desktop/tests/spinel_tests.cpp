@@ -229,10 +229,17 @@ int main(int argc, char **argv) {
         IpcHostActions power;
         power.confirm_windows = +[](AppState *) { ++windows_prompts; };
         AppState host;
+        static int managers = 0;
+        power.open_dual_boot = +[](AppState *) { ++managers; };
+        EXPECT(dispatch_ipc_command(&host, "settings:dual-boot", power));
+        EXPECT(!dispatch_ipc_command(&host, "settings:dual-boot:install", power));
+        EXPECT(managers == 1);
         EXPECT(dispatch_ipc_command(&host, "power:windows", power));
         EXPECT(!dispatch_ipc_command(&host, "power:windows:0001", power));
         host.sandbox_shell_mode = true;
         EXPECT(!dispatch_ipc_command(&host, R"({"method":"power:windows"})", power));
+        EXPECT(!dispatch_ipc_command(&host, "settings:dual-boot", power));
+        EXPECT(managers == 1);
         EXPECT(windows_prompts == 1);
 
         spinel_test::run_core_tests();

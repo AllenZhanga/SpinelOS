@@ -422,12 +422,12 @@ load_stage_manifest() {
     source "${manifest_file}"
   fi
   SPINEL_NATIVE_BINS=(${SPINEL_NATIVE_BINS[@]:-spinel-proxy-route spinel-shell spinel-greeter spinel-webui spinel-terminal spinel-files spinel-screenshot-editor spinel-sandbox spinel-agent-ctl spinel-os-mcp})
-  SPINEL_HELPER_BINS=(${SPINEL_HELPER_BINS[@]:-spinel-login-setup spinel-dual-boot spinel-screenshot spinel-windows spinel-proton spinel-wine spinel-pkg spinel-update})
+  SPINEL_HELPER_BINS=(${SPINEL_HELPER_BINS[@]:-spinel-login-setup spinel-dual-boot spinel-windows-setup spinel-windows-stage spinel-windows-deploy spinel-screenshot spinel-windows spinel-proton spinel-wine spinel-pkg spinel-update})
   SPINEL_SESSION_SCRIPTS=(${SPINEL_SESSION_SCRIPTS[@]:-start-spinel-desktop spinel-greeter-session spinel-install spinel-screenshot spinel-lock})
   SPINEL_DESKTOP_FILES=(${SPINEL_DESKTOP_FILES[@]:-org.spinelos.files.desktop org.spinelos.Store.desktop org.spinelos.Games.desktop org.spinelos.WindowsApps.desktop org.spinelos.WineOpen.desktop org.spinelos.PkgInstall.desktop})
   SPINEL_ICON_SVGS=(${SPINEL_ICON_SVGS[@]:-spinel-files.svg org.spinelos.Store.svg org.spinelos.Games.svg org.spinelos.WindowsApps.svg})
-  SPINEL_APP_RUNTIME_PKGS=(${SPINEL_APP_RUNTIME_PKGS[@]:-vte4 iproute2 umu-launcher gnome-keyring libsecret})
-  SPINEL_FULL_SYSTEM_PKGS=(${SPINEL_FULL_SYSTEM_PKGS[@]:-flatpak bubblewrap podman distrobox ffmpeg vte4 zstd curl openssl plymouth greetd mako libnotify swaylock swayidle grim slurp brightnessctl power-profiles-daemon zram-generator btrfs-progs ntfs-3g exfatprogs snapper reflector spice-vdagent file-roller 7zip gvfs mousepad ristretto papers cups cups-pdf system-config-printer wlr-randr wl-clipboard wl-clip-persist os-prober polkit-gnome xdg-desktop-portal-gtk noto-fonts-cjk noto-fonts-emoji umu-launcher gnome-keyring libsecret wayland libxkbcommon glib2 pango cairo fontconfig util-linux procps-ng})
+  SPINEL_APP_RUNTIME_PKGS=(${SPINEL_APP_RUNTIME_PKGS[@]:-python-gobject mtools vte4 iproute2 umu-launcher gnome-keyring libsecret})
+  SPINEL_FULL_SYSTEM_PKGS=(${SPINEL_FULL_SYSTEM_PKGS[@]:-python-gobject mtools flatpak bubblewrap podman distrobox ffmpeg vte4 zstd curl openssl plymouth greetd mako libnotify swaylock swayidle grim slurp brightnessctl power-profiles-daemon zram-generator btrfs-progs ntfs-3g exfatprogs snapper reflector spice-vdagent file-roller 7zip gvfs mousepad ristretto papers cups cups-pdf system-config-printer wlr-randr wl-clipboard wl-clip-persist os-prober polkit-gnome xdg-desktop-portal-gtk noto-fonts-cjk noto-fonts-emoji umu-launcher gnome-keyring libsecret wayland libxkbcommon glib2 pango cairo fontconfig util-linux procps-ng})
 }
 
 is_btrfs_snapper_ready() {

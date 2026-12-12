@@ -1,0 +1,342 @@
+#!/usr/bin/python3 -I
+"""SpinelOS dual-boot manager. All blocking work runs off GTK's main loop."""
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import tempfile
+import threading
+from types import SimpleNamespace
+
+import gi
+gi.require_version('Gtk', '4.0')
+from gi.repository import Gio, GLib, Gtk, Pango
+
+HERE = Path(__file__).resolve().parent
+stage = SimpleNamespace(**runpy.run_path(str(HERE / 'spinel-windows-stage')))
+policy = SimpleNamespace(**runpy.run_path(str(HERE / 'spinel-windows-deploy')))
+DEPLOY = '/usr/local/bin/spinel-windows-deploy'
+BOOT = '/usr/local/bin/spinel-dual-boot'
+
+
+def admin(args, progress=None, source=None):
+    with subprocess.Popen(['/usr/bin/pkexec', *args], stdin=source or subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace') as proc:
+        last = ""
+        for line in proc.stdout:
+            last = line.rstrip()
+            if progress:
+                progress(last)
+        if proc.wait() == 126:
+            raise InterruptedError('已取消授权')
+        if proc.returncode:
+            raise RuntimeError(last or '未能完成管理员操作')
+        return last
+
+
+def button(name, action, icon=None, style=None):
+    btn = Gtk.Button(valign=Gtk.Align.CENTER)
+    if icon:
+        btn.set_icon_name(icon)
+        btn.set_tooltip_text(name)
+        btn.update_property([Gtk.AccessibleProperty.LABEL], [name])
+        btn.add_css_class('flat')
+    else:
+        btn.set_label(name)
+    if style:
+        btn.add_css_class(style)
+    btn.connect('clicked', lambda *_: action())
+    return btn
+
+
+def label(text):
+    return Gtk.Label(label=text, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, hexpand=True)
+
+
+def row(group, name, widget, help_text=None):
+    box = Gtk.Box(spacing=8, margin_top=9, margin_bottom=9, margin_start=14, margin_end=14)
+    title = label(name)
+    title.set_hexpand(False)
+    title.add_css_class('heading')
+    box.append(title)
+    if help_text:
+        question = Gtk.MenuButton(icon_name='dialog-question-symbolic', has_frame=False)
+        question.update_property([Gtk.AccessibleProperty.LABEL], [name + '说明'])
+        tip = Gtk.Popover()
+        content = label(help_text)
+        content.set_max_width_chars(28)
+        tip.set_child(content)
+        question.set_popover(tip)
+        question.set_tooltip_text(help_text)
+        box.append(question)
+    box.append(Gtk.Box(hexpand=True))
+    if isinstance(widget, Gtk.Label):
+        widget.set_xalign(1)
+        widget.set_selectable(True)
+    box.append(widget)
+    group.append(box)
+
+
+class Manager(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title='双系统管理', default_width=610, default_height=470)
+        self.busy = False
+        self.cancelled = threading.Event()
+        self.connect('close-request', self.close_requested)
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=22, margin_bottom=22,
+                       margin_start=26, margin_end=26)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, child=page)
+        self.set_child(scroll)
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        page.append(self.body)
+        status = Gtk.Box(spacing=10)
+        self.spinner = Gtk.Spinner(visible=False)
+        self.message = label('')
+        self.cancel = button('取消准备', self.cancelled.set)
+        for widget in (self.spinner, self.message, self.cancel):
+            status.append(widget)
+        page.append(status)
+        self.cancel.hide()
+        self.refresh()
+
+    def close_requested(self, *_):
+        if self.busy:
+            self.message.set_text('操作进行中，请等待完成后关闭窗口')
+        return self.busy
+
+    def reset(self):
+        while child := self.body.get_first_child():
+            self.body.remove(child)
+
+    def group(self, title, action=None):
+        section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        header = Gtk.Box(spacing=8)
+        heading = label(title)
+        heading.add_css_class('title-4')
+        header.append(heading)
+        if action:
+            header.append(action)
+        section.append(header)
+        group = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, show_separators=True)
+        group.add_css_class('boxed-list')
+        section.append(group)
+        self.body.append(section)
+        return group
+
+    def progress(self, message):
+        GLib.idle_add(self.message.set_text, message)
+
+    def task(self, message, work, success, cancellable=False):
+        if self.busy:
+            return
+        self.busy = True
+        self.body.set_sensitive(False)
+        self.spinner.show()
+        self.spinner.start()
+        self.message.set_text(message)
+        self.cancelled.clear()
+        self.cancel.set_visible(cancellable)
+
+        def finished(result, error):
+            self.busy = False
+            self.spinner.stop()
+            self.spinner.hide()
+            self.cancel.hide()
+            self.body.set_sensitive(True)
+            self.message.set_text(error or '')
+            if not error:
+                success(result)
+
+        def worker():
+            try:
+                result = work()
+            except Exception as exc:
+                GLib.idle_add(finished, None, str(exc) or '操作失败')
+            else:
+                GLib.idle_add(finished, result, None)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def refresh(self, privileged=False, notice=''):
+        def scan():
+            targets = [d for d in policy.disks() if policy.blank(d)]
+            try:
+                info = json.loads(admin([DEPLOY, '--inspect'])) if privileged else policy.details()
+                if privileged and info['windows'] is not None and 'build' not in info:
+                    info['build'] = None
+                return info, targets, notice
+            except PermissionError:
+                return None, [], notice + '固件限制读取启动项，请授权检查。检查不会修改启动顺序。'
+            except Exception as exc:
+                return None, [], str(exc)
+
+        self.task('正在检查启动项和硬盘…', scan, self.overview)
+
+    def confirm(self, title, detail, action, proceed):
+        dialog = Gtk.AlertDialog(message=title, detail=detail, buttons=['取消', action], cancel_button=0, default_button=0)
+
+        def result(alert, res):
+            if alert.choose_finish(res) == 1:
+                proceed()
+        dialog.choose(self, None, result)
+
+    def change(self, action, detail, program, flag):
+        def run():
+            self.task('等待授权…', lambda: admin([program, flag]),
+                      lambda _: self.refresh(notice='操作已完成'))
+        self.confirm(action + '？', detail, action, run)
+
+    def overview(self, result):
+        info, targets, notice = result
+        self.reset()
+        self.message.set_text(notice)
+        group = self.group('启动与切换', button('重新检查', self.refresh, 'view-refresh-symbolic'))
+        row(group, '当前系统', label('SpinelOS'))
+        if info is None:
+            row(group, 'UEFI 启动项', button('授权检查', lambda: self.refresh(True)))
+            return
+        win, current, first = info['windows'], info['current'], info['order'][0]
+        names = {current: 'SpinelOS'}
+        if win is not None:
+            names[win] = 'Windows'
+        row(group, '默认启动', label(names.get(first, f'Boot{first:04X}')))
+        if win is not None:
+            version = 'Windows' + (' · ' + info['build'] if info.get('build') else '')
+            row(group, version, label(info.get('drive', f'Boot{win:04X}')))
+            if 'build' in info and not info['build']:
+                row(group, '系统版本', label('未能读取'))
+            elif 'build' not in info:
+                row(group, '系统版本', button('授权读取', lambda: self.refresh(True)),
+                    '只读检查同盘 Windows 系统目录中的版本号。加密、已挂载或不可识别的卷可能无法读取。')
+        if info['pending'] is not None:
+            pending = info['pending']
+            row(group, '下次启动', label(names.get(pending, f'Boot{pending:04X}')))
+            self.message.set_text('已有一次性启动安排。请保存工作，使用系统菜单正常重启。')
+            return
+        if first != current:
+            row(group, '启动顺序', button('设 SpinelOS 为默认', lambda: self.change(
+                '设 SpinelOS 为默认', '将当前系统移至 UEFI 启动顺序首位，保留其他启动项。', BOOT, '--default-spinel')))
+            return
+        if win is not None:
+            row(group, '仅下一次', button('重启到 Windows', lambda: self.change(
+                '重启到 Windows', '所有应用将关闭，请先保存工作。默认启动顺序保持不变。', BOOT, '--reboot-windows'),
+                style='suggested-action'))
+            row(group, '启动顺序', button('设 Windows 为默认', lambda: self.change(
+                '设 Windows 为默认', '此后重启将优先进入 Windows。需通过主板启动菜单进入 SpinelOS 才能在这里改回。',
+                BOOT, '--default-windows')))
+            return
+        row(group, 'Windows', button('修复启动项', lambda: self.change(
+            '修复启动项', '仅为唯一的独立 Windows EFI 分区补登记启动项，不重建引导文件或更改默认系统。',
+            DEPLOY, '--repair')))
+        install = self.group('安装 Windows 11')
+        if not targets:
+            row(install, '可用空盘', label('未找到符合条件的独立硬盘'),
+                '仅支持至少 64 GiB、512 字节逻辑扇区的内置 SATA 或 NVMe 空盘。系统盘、已分区及已挂载的盘均不会列出。')
+            return
+        if not shutil.which('qemu-system-x86_64') or not shutil.which('xorriso') or not (stage.OVMF / 'OVMF_CODE.4m.fd').exists():
+            packages = list(stage.PACKAGES)
+            self.message.set_text('安装环境还未准备好')
+            row(install, '安装环境', button('准备工具', lambda: self.confirm('安装系统软件包？',
+                '从系统软件源安装 ' + '、'.join(packages) + '。仅用于准备 Windows，不创建常驻虚拟机。', '安装',
+                lambda: self.task('正在安装准备工具…', lambda: admin(['/usr/bin/pacman', '-S', '--needed', '--noconfirm', *packages]),
+                                  lambda _: self.refresh()))))
+            return
+        row(install, '安装镜像', button('选择 ISO…', lambda: self.choose(targets), style='suggested-action'),
+            '请选择来源可信的 Windows 11 x64 镜像。需要 KVM 和 48 GiB 临时空间，系统盘不会重新分区。')
+
+    def choose(self, targets):
+        def selected(dialog, result):
+            try:
+                path = dialog.open_finish(result).get_path()
+            except GLib.Error:
+                return
+            if path:
+                self.task('正在读取 Windows 版本…', lambda: stage.inspect(path),
+                          lambda info: self.configure(targets, path, info))
+
+        file_filter = Gtk.FileFilter(name='Windows ISO')
+        file_filter.add_suffix('iso')
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(file_filter)
+        Gtk.FileDialog(title='选择 Windows 11 安装镜像', filters=filters).open(self, None, selected)
+
+    def configure(self, targets, path, info):
+        self.reset()
+        group = self.group('准备安装', button('返回', self.refresh, 'go-previous-symbolic'))
+        row(group, '安装镜像', label(Path(path).name))
+        choices = info[2]
+        edition = Gtk.DropDown.new_from_strings(list(choices.values()))
+        row(group, 'Windows 版本', edition)
+        disks = Gtk.DropDown.new_from_strings(['请选择独立空盘'] + [
+            f"{d['model']} · {d['size']/1e9:.1f} GB · /dev/{d['name']}" for d in targets])
+        row(group, '目标硬盘', disks)
+        start = button('准备系统', lambda: begin(), style='suggested-action')
+        start.set_sensitive(False)
+        disks.connect('notify::selected', lambda *_: start.set_sensitive(0 < disks.get_selected() <= len(targets)))
+        self.body.append(label('此步骤只准备临时磁盘。完成后还需核对序列号并授权，才会清空目标硬盘。'))
+        self.body.append(start)
+
+        def begin():
+            disk = targets[disks.get_selected()-1]
+            index = list(choices)[edition.get_selected()]
+
+            def work():
+                cache = Path(GLib.get_user_cache_dir())
+                cache.mkdir(exist_ok=True, parents=True)
+                tmp = tempfile.TemporaryDirectory(prefix='spinel-install-', dir=cache)
+                try:
+                    raw = stage.prepare(Path(tmp.name), path, info, index, disk['size'], self.progress, self.cancelled)
+                    with raw.open('rb') as source:
+                        policy.image_esp(source.fileno(), disk['size'])
+                    policy.lookup(policy.fingerprint(disk))
+                    return tmp, raw
+                except Exception:
+                    tmp.cleanup()
+                    raise
+
+            self.task('准备临时磁盘…', work, lambda prepared: self.review(disk, choices[index], *prepared), True)
+
+    def review(self, disk, edition, tmp, raw):
+        self.reset()
+        group = self.group('确认安装')
+        row(group, '安装版本', label(edition))
+        row(group, '即将清空', label(f"{disk['model']} · {disk['size']/1e9:.1f} GB · /dev/{disk['name']}"))
+        row(group, '硬盘序列号', label(disk['serial']))
+        serial = Gtk.Entry(placeholder_text='输入完整序列号')
+        row(group, '核对硬盘', serial)
+        self.body.append(label('将覆盖整块目标硬盘，数据无法恢复。请确保已备份，写入期间不可取消或断电。'))
+        actions = Gtk.Box(spacing=12, halign=Gtk.Align.END)
+        actions.append(button('取消安装', lambda: (tmp.cleanup(), self.refresh())))
+        write = button('清空硬盘并安装', lambda: begin(), style='destructive-action')
+        write.set_sensitive(False)
+        serial.connect('changed', lambda entry: write.set_sensitive(entry.get_text() == disk['serial']))
+        actions.append(write)
+        self.body.append(actions)
+
+        def begin():
+            confirmation = serial.get_text()
+            if confirmation != disk['serial']:
+                return
+
+            def work():
+                with raw.open('rb') as source:
+                    admin([DEPLOY, '--install', policy.fingerprint(disk), confirmation], self.progress, source)
+                tmp.cleanup()
+
+            self.task('等待管理员授权…', work, lambda _: self.refresh(
+                notice='安装完成。请重启到 Windows 完成首次设置。若中途自动返回，请再次选择 Windows。'))
+
+
+def activate(app):
+    win = app.get_active_window() or Manager(app)
+    win.present()
+
+
+if __name__ == '__main__':
+    if os.geteuid() == 0 or Path('/run/archiso').exists():
+        raise SystemExit('请在已安装的 SpinelOS 中以普通用户启动')
+    app = Gtk.Application(application_id='org.spinelos.DualBoot')
+    app.connect('activate', activate)
+    raise SystemExit(app.run([]))

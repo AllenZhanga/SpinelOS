@@ -54,7 +54,7 @@ for f in \
 done
 
 echo "==> [3/5] Verifying multi-target manifest consistency..."
-for helper in spinel-windows spinel-dual-boot; do
+for helper in spinel-windows spinel-dual-boot spinel-windows-setup spinel-windows-stage spinel-windows-deploy; do
   python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "${ROOT_DIR}/archiso/airootfs/usr/local/bin/${helper}"
 done
 python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "${ROOT_DIR}/app-launch/src/spinel-app-launch.py"

@@ -119,6 +119,8 @@ ttf-dejavu
 wayland
 # On-demand cloud dictation helper (stdlib HTTPS; no Python packages).
 python
+python-gobject
+mtools
 libxkbcommon
 libxkbcommon-x11
 libxcb

@@ -70,7 +70,7 @@
   - **Intel**：`mesa` + `vulkan-intel`（含 32 位 `lib32-*`）
   - **NVIDIA**：`nvidia-open` + `nvidia-utils` + `lib32-nvidia-utils`（适配 GTX 16 及 RTX 20/30/40/50 系）
 - **开源合规游戏栈**：ISO 预集成 `[multilib]`、`gamescope`、`mangohud`、`gamemode`、PipeWire 与蓝牙手柄支持；专有 `Steam` 客户端未预捆绑在镜像中，点击图标或在**游戏中心**可通过应用商店一键在线安装（构建 ISO 同时生成 `spinelos-packages-licenses.tsv` 与 `NOTICE-THIRD-PARTY.txt`）。
-- **[原生双系统切换](docs/NATIVE_DUAL_BOOT.md)**：在符合条件的 UEFI 双系统电脑上，可以从顶栏系统菜单一次性重启到 Windows，保留 SpinelOS 默认启动顺序。
+- **[双系统管理](docs/NATIVE_DUAL_BOOT.md)** 支持一次性重启到 Windows、选择 UEFI 默认系统，以及在独立空盘上安装 Windows 11 的实验性向导。
 - **游戏中心 & 本地 Windows 程序支持**：自动扫描本地 Steam 游戏库与封面图，支持直达 **Steam** 或 **Gamescope 主机大屏模式**、逐游戏调节 MangoHud/GameMode/缩放，并支持按需安装 Wine（`spinel-wine`，虚拟 C 盘位于 `~/.local/share/spinelos/wine-prefix/drive_c`）。
 
 ### 5. 真正面向中文用户的日用体验

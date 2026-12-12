@@ -180,6 +180,39 @@ class DualBoot(unittest.TestCase):
         self.assertEqual(self.writes, [SET])
         self.assertEqual(boot.next_boot(), 2)
 
+    def test_default_preserves_order_and_zero_id(self):
+        self.put('Boot0000', entry())
+        self.put('BootOrder', struct.pack('<HHH', 1, 7, 0))
+        def change(args):
+            if args[0] == '/usr/bin/lsblk':
+                return self.command(args)
+            self.assertEqual(args[:2], ['/usr/bin/efibootmgr', '-o'])
+            self.put('BootOrder', struct.pack('<HHH', *(int(x, 16) for x in args[-1].split(','))))
+        with patch.object(boot, 'run', side_effect=change):
+            boot.set_default(True)
+            self.assertEqual(boot.inventory()['order'], [0, 1, 7])
+            boot.set_default(False)
+            self.assertEqual(boot.inventory()['order'], [1, 0, 7])
+        self.assertIsNone(boot.next_boot())
+
+    def test_default_respects_pending_and_restores_on_failure(self):
+        self.put('BootNext', struct.pack('<H', 0))
+        self.assertRaises(boot.Unavailable, boot.set_default, True)
+        self.assertEqual(self.writes, [])
+        self.pending.unlink()
+        def fail(args):
+            self.writes.append(args)
+            self.put('BootOrder', struct.pack('<HH', *(int(x, 16) for x in args[-1].split(','))))
+            if len(self.writes) == 1:
+                raise OSError('partial change')
+        with patch.object(boot, 'run', side_effect=fail):
+            self.assertRaises(OSError, boot.set_order, [1, 175], [175, 1])
+        self.assertEqual(self.variable_order(), [1, 175])
+        self.assertEqual(len(self.writes), 2)
+
+    def variable_order(self):
+        return list(struct.unpack('<HH', boot.variable('BootOrder')))
+
     def test_no_arbitrary_target_or_unprivileged_switch(self):
         self.assertRaises(boot.Unavailable, boot.main, ['--reboot-windows', '0001'])
         with patch.object(boot.os, 'geteuid', return_value=1000):
