@@ -422,7 +422,7 @@ load_stage_manifest() {
     source "${manifest_file}"
   fi
   SPINEL_NATIVE_BINS=(${SPINEL_NATIVE_BINS[@]:-spinel-proxy-route spinel-shell spinel-greeter spinel-webui spinel-terminal spinel-files spinel-screenshot-editor spinel-sandbox spinel-agent-ctl spinel-os-mcp})
-  SPINEL_HELPER_BINS=(${SPINEL_HELPER_BINS[@]:-spinel-login-setup spinel-screenshot spinel-windows spinel-proton spinel-wine spinel-pkg spinel-update})
+  SPINEL_HELPER_BINS=(${SPINEL_HELPER_BINS[@]:-spinel-login-setup spinel-dual-boot spinel-screenshot spinel-windows spinel-proton spinel-wine spinel-pkg spinel-update})
   SPINEL_SESSION_SCRIPTS=(${SPINEL_SESSION_SCRIPTS[@]:-start-spinel-desktop spinel-greeter-session spinel-install spinel-screenshot spinel-lock})
   SPINEL_DESKTOP_FILES=(${SPINEL_DESKTOP_FILES[@]:-org.spinelos.files.desktop org.spinelos.Store.desktop org.spinelos.Games.desktop org.spinelos.WindowsApps.desktop org.spinelos.WineOpen.desktop org.spinelos.PkgInstall.desktop})
   SPINEL_ICON_SVGS=(${SPINEL_ICON_SVGS[@]:-spinel-files.svg org.spinelos.Store.svg org.spinelos.Games.svg org.spinelos.WindowsApps.svg})

@@ -225,6 +225,16 @@ int main(int argc, char **argv) {
         EXPECT(dispatch_ipc_command(&defaults_state, "settings:open:background", defaults_actions));
         EXPECT(opened_defaults_tab == "background");
 
+        static int windows_prompts = 0;
+        IpcHostActions power;
+        power.confirm_windows = +[](AppState *) { ++windows_prompts; };
+        AppState host;
+        EXPECT(dispatch_ipc_command(&host, "power:windows", power));
+        EXPECT(!dispatch_ipc_command(&host, "power:windows:0001", power));
+        host.sandbox_shell_mode = true;
+        EXPECT(!dispatch_ipc_command(&host, R"({"method":"power:windows"})", power));
+        EXPECT(windows_prompts == 1);
+
         spinel_test::run_core_tests();
         spinel_test::run_icon_resolver_tests();
         spinel_test::test_builtin_wallpaper_ipc();

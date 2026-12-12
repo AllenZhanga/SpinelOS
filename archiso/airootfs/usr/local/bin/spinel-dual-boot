@@ -1,0 +1,159 @@
+#!/usr/bin/python3 -I
+"""Select a native Windows loader for one restart. Never edit BootOrder or mount disks."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import uuid
+
+VARS = Path('/sys/firmware/efi/efivars')
+GLOBAL = '8be4df61-93ca-11d2-aa0d-00e098032b8c'
+ESP = 'c12a7328-f81f-11d2-ba4b-00a0c93ec93b'
+WINDOWS = r'\efi\microsoft\boot\bootmgfw.efi'
+SPINEL = {r'\efi\spinelos\grubx64.efi', r'\efi\boot\bootx64.efi'}
+EFI = '/usr/bin/efibootmgr'
+REBOOT = ['/usr/bin/systemctl', '--check-inhibitors=yes', 'reboot']
+
+
+class Unavailable(Exception):
+    pass
+
+
+class Pending(Exception):
+    """The firmware may still have a one-time override."""
+
+
+def run(args):
+    env = {'PATH': '/usr/bin', 'LC_ALL': 'C'}
+    if args == REBOOT:
+        # A kexec or userspace-only restart would skip firmware and leave BootNext armed.
+        env.update(SYSTEMCTL_SKIP_AUTO_KEXEC='1', SYSTEMCTL_SKIP_AUTO_SOFT_REBOOT='1')
+    return subprocess.run(args, check=True, timeout=10, stdout=subprocess.PIPE, env=env).stdout
+
+
+def variable(name):
+    # efivarfs prepends a four-byte variable attribute field.
+    data = (VARS / f'{name}-{GLOBAL}').read_bytes()
+    if len(data) < 6:
+        raise Unavailable(f'{name} 格式异常')
+    return data[4:]
+
+
+def next_boot():
+    try:
+        return struct.unpack('<H', variable('BootNext'))[0]
+    except FileNotFoundError:
+        return None
+
+
+def loader(data):
+    """Decode an active EFI_LOAD_OPTION. Ignore display names and all OptionalData."""
+    flags, length = struct.unpack_from('<IH', data)
+    if not flags & 1 or flags & 0x1f00:  # inactive or non-boot category
+        return None
+    offset = next((i + 2 for i in range(6, len(data)-1, 2) if data[i:i+2] == b'\0\0'), None)
+    if offset is None or offset + length > len(data):
+        return None
+    nodes = data[offset:offset+length]
+    part = path = None
+    while len(nodes) >= 4:
+        kind, sub, size = struct.unpack_from('<BBH', nodes)
+        if size < 4 or size > len(nodes):
+            return None
+        node, nodes = nodes[:size], nodes[size:]
+        if kind in (1, 2, 3) and part is None:  # optional hardware/ACPI/messaging prefix
+            continue
+        if (kind, sub, size) == (4, 1, 42) and part is None and node[40:] == b'\x02\x02':
+            part = str(uuid.UUID(bytes_le=node[24:40]))
+        elif (kind, sub) == (4, 4) and part and path is None and node.endswith(b'\0\0'):
+            path = node[4:-2].decode('utf-16-le').lower()
+        elif (kind, sub, size) == (127, 255, 4) and not nodes and path:
+            return part, path
+        else:
+            return None
+    return None
+
+
+def target():
+    if Path('/run/archiso').exists() or not VARS.is_mount() or not os.access(EFI, os.X_OK):
+        raise Unavailable('需要已安装的 UEFI 系统和 efibootmgr')
+    if next_boot() is not None:
+        raise Unavailable('已有一次性启动安排，请先完成该次启动')
+    current, = struct.unpack('<H', variable('BootCurrent'))
+    order = [n for n, in struct.iter_unpack('<H', variable('BootOrder'))]
+    if not order or order[0] != current:
+        raise Unavailable('请先将 SpinelOS 设为固件默认启动项')
+    entries = {}
+    for number in dict.fromkeys(order):
+        try:
+            item = loader(variable(f'Boot{number:04X}'))
+        except (FileNotFoundError, UnicodeError, struct.error):
+            continue  # unrelated stale or malformed entry
+        if item:
+            entries[number] = item
+    if current not in entries or entries[current][1] not in SPINEL:
+        raise Unavailable('当前启动项不是受支持的 SpinelOS 引导路径')
+    candidates = [(n, part) for n, (part, path) in entries.items() if path == WINDOWS]
+    if not candidates:
+        raise Unavailable('未找到已启用的 Windows Boot Manager')
+    devices = json.loads(run(['/usr/bin/lsblk', '-Jlp', '-o', 'NAME,PARTUUID,PARTTYPE,MOUNTPOINTS']))['blockdevices']
+
+    def present(part, local=False):
+        matches = [d for d in devices if (d.get('partuuid') or '').lower() == part]
+        return (len(matches) == 1 and (matches[0].get('parttype') or '').lower() == ESP
+                and (not local or '/boot/efi' in (matches[0].get('mountpoints') or [])))
+
+    if not present(entries[current][0], local=True):
+        raise Unavailable('当前启动项与 /boot/efi 不匹配')
+    valid = [n for n, part in candidates if present(part)]
+    if len(valid) != 1:
+        raise Unavailable('Windows EFI 分区缺失或启动项不唯一')
+    return valid[0]
+
+
+def switch():
+    number = target()
+    if next_boot() is not None:
+        raise Unavailable('一次性启动安排已变化')
+    try:
+        run([EFI, '-n', f'{number:04X}'])
+        if next_boot() != number:
+            raise Unavailable('一次性启动项写入校验失败')
+        run(REBOOT)
+    except (OSError, Unavailable, struct.error, subprocess.SubprocessError, KeyboardInterrupt):
+        # A failed tool may already have changed NVRAM. Never clear a different target.
+        try:
+            pending = next_boot()
+            if pending == number:
+                run([EFI, '-N'])
+                pending = next_boot()
+        except (OSError, Unavailable, struct.error, subprocess.SubprocessError) as exc:
+            raise Pending('回退未确认，请在重启前用 efibootmgr 核对 BootNext') from exc
+        if pending is not None:
+            raise Pending('发现其他启动安排，请在重启前用 efibootmgr 核对 BootNext')
+        raise
+
+
+def main(args):
+    if args == ['--check']:
+        print(f'Windows Boot Manager (Boot{target():04X})')
+        return
+    if args != ['--reboot-windows'] or os.geteuid() != 0:
+        raise Unavailable('使用 --check 检测，或由管理员执行 --reboot-windows')
+    with open('/run/spinel-dual-boot.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        switch()
+
+
+if __name__ == '__main__':
+    try:
+        main(sys.argv[1:])
+    except Pending as exc:
+        print(exc, file=sys.stderr)
+        sys.exit(3)
+    except (Unavailable, OSError, ValueError, struct.error, subprocess.SubprocessError) as exc:
+        print(exc, file=sys.stderr)
+        sys.exit(1)

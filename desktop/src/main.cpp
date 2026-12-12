@@ -24,6 +24,7 @@
 #include <webkit/webkit.h>
 #else
 #include "relay_client.hpp"
+#include "shell/dual_boot.hpp"
 #include "window_tracker.hpp"
 #endif
 
@@ -1252,6 +1253,9 @@ void handle_shell_command(AppState *state, const std::string &cmd) {
     actions.run_intent = run_intent_action;
     actions.push_all_telemetry = push_all_telemetry;
     actions.confirm_power = confirm_power_action;
+#if !SPINEL_HAS_WEBKIT
+    actions.confirm_windows = dual_boot::confirm_windows;
+#endif
 
 #if SPINEL_HAS_WEBKIT
     actions.surface_get = handle_surface_get;

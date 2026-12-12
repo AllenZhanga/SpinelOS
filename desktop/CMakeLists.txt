@@ -224,6 +224,7 @@ add_executable(spinel-shell
     src/theme_manager.cpp
     src/shell/shell_core.cpp
     src/shell/top_bar.cpp
+    src/shell/dual_boot.cpp
     src/shell/agent_island.cpp
     src/shell/sni_tray.cpp
     src/shell/xembed_tray.cpp

@@ -54,7 +54,9 @@ for f in \
 done
 
 echo "==> [3/5] Verifying multi-target manifest consistency..."
-python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "${ROOT_DIR}/archiso/airootfs/usr/local/bin/spinel-windows"
+for helper in spinel-windows spinel-dual-boot; do
+  python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "${ROOT_DIR}/archiso/airootfs/usr/local/bin/${helper}"
+done
 python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "${ROOT_DIR}/app-launch/src/spinel-app-launch.py"
 consistency_errors=0
 require_token() {

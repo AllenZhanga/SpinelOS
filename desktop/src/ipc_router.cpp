@@ -589,6 +589,9 @@ bool dispatch_ipc_command(AppState *state,
         {"system:audio-up", +[](AppState *, const IpcRequest &, const IpcHostActions &) {
             spawn_argv_detached({"wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%+"});
         }},
+        {"power:windows", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
+            if (a.confirm_windows) a.confirm_windows(s);
+        }},
         {"power:reboot", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
             if (a.confirm_power) a.confirm_power(s, false);
         }},

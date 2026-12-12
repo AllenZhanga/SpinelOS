@@ -68,6 +68,7 @@ Most Arch derivatives simply bundle themes or pre-installed packages on top of K
   - **Intel**: `mesa` + `vulkan-intel` (including 32-bit `lib32-*`)
   - **NVIDIA**: `nvidia-open` + `nvidia-utils` + `lib32-nvidia-utils` (GTX 16 & RTX 20/30/40/50 series)
 - **Compliance-Friendly Gaming Stack**: Pre-configured `[multilib]`, `gamescope`, `mangohud`, `gamemode`, PipeWire audio, and Bluetooth controller support. Proprietary `Steam` is not bundled into the ISO; clicking Steam or **Games Center** triggers one-click online installation from the App Center (every ISO build also emits `spinelos-packages-licenses.tsv` and `NOTICE-THIRD-PARTY.txt`).
+- **[Native dual boot](docs/NATIVE_DUAL_BOOT.md)** lets you restart into Windows once from the system menu on supported UEFI installations while keeping SpinelOS as the default.
 - **Games Center & Windows `.exe` Support**: Automatically discovers local Steam libraries and artwork, launches into **Steam** or **Gamescope Big Picture**, configures per-game MangoHud/GameMode/upscaling toggles, and supports on-demand Wine execution (`spinel-wine`, prefix at `~/.local/share/spinelos/wine-prefix/drive_c`).
 
 ### 5. Out-of-the-Box CJK & System Proxy Routing

@@ -1,5 +1,6 @@
 #include "shell_internal.hpp"
 #include "shell/agent_island.hpp"
+#include "shell/dual_boot.hpp"
 #include "shell/sni_tray.hpp"
 #include "shell/xembed_tray.hpp"
 #include "common.hpp"
@@ -82,6 +83,7 @@ GtkWidget *make_topbar_popover_menu(AppState *state,
             continue;
         }
         GtkWidget *b = gtk_button_new_with_label(e.label);
+        if (e.cmd == "power:windows") dual_boot::probe_windows(b);
         gtk_widget_add_css_class(b, "spinel-ctx-item");
         GtkWidget *c = gtk_button_get_child(GTK_BUTTON(b));
         if (GTK_IS_LABEL(c)) gtk_widget_set_halign(c, GTK_ALIGN_START);
@@ -443,6 +445,7 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
         {"锁定屏幕", "system:lock"},
         {"睡眠", "system:suspend"},
         {"重新启动...", "power:reboot"},
+        {"切换到 Windows...", "power:windows"},
         {"关机...", "power:shutdown"}
     }));
 
