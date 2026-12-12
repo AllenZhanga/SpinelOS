@@ -16,6 +16,28 @@ inline void pump(Injector &injector, int milliseconds) {
     if (poll(&fd, 1, milliseconds) > 0) require(wl_display_dispatch(injector.display) >= 0, "injector connection closed");
 }
 
+// A cold Electron launch can take longer than an editor interaction under
+// parallel CTest. Only wait for the private socket here, not for input focus.
+inline void wait_probe_socket(Injector &injector, Child &probe, const std::string &path) {
+    const auto start = Clock::now();
+    while (access(path.c_str(), F_OK) != 0) {
+        require(errno == ENOENT, "cannot inspect editor probe socket");
+        int status = 0;
+        const auto result = waitpid(probe.pid, &status, WNOHANG);
+        if (result > 0) {
+            probe.pid = -1;
+            std::cerr << "Editor probe " << (WIFEXITED(status) ? "exit code " : "signal ")
+                      << (WIFEXITED(status) ? WEXITSTATUS(status) : WTERMSIG(status)) << '\n';
+            throw std::runtime_error("editor probe exited before creating its socket");
+        }
+        require(result == 0 || errno == EINTR, "cannot check editor probe process");
+        require(Clock::now() - start < std::chrono::seconds(10), "editor probe did not create its socket within 10s");
+        pump(injector, 10);
+    }
+    std::cout << "Editor probe socket ready after "
+              << std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count() << " ms\n";
+}
+
 inline std::string request(const std::string &path, std::string_view command) {
     const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     require(fd >= 0, "cannot create editor probe connection");

@@ -203,6 +203,7 @@ int main(int argc, char **argv) {
         Child service; service.start(argv[1], argv[2], personal, !daily, true, xim);
         Injector injector; injector.initialize();
         Child application; application.start_args({argv[3], "--socket", socket});
+        wait_probe_socket(injector, application, socket);
         expect(injector, socket, "ready", "1", "Electron input field did not become active");
         if (daily) {
             for (const auto *name : {"plain", "rich", "controlled"}) verify_daily_editor(injector, socket, name);

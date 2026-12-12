@@ -70,6 +70,7 @@ int main(int argc, char **argv) {
         auto pid = worker(service.pid);
         require(pid > 0 && pid != service.pid, "supervisor did not spawn an input worker");
         Child application; application.start_args({argv[3], "--socket", socket});
+        wait_probe_socket(injector, application, socket);
         expect(injector, socket, "ready", "1", "recovery editor did not become active");
         // Window focus can precede the toolkit's text-input activation.
         // Match the GTK/terminal probes: never inject before the IME owns input.
