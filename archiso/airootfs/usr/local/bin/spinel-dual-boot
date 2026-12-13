@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import pwd
 import struct
 import subprocess
 import sys
@@ -16,6 +17,7 @@ WINDOWS = r'\efi\microsoft\boot\bootmgfw.efi'
 SPINEL = {r'\efi\spinelos\grubx64.efi', r'\efi\boot\bootx64.efi'}
 EFI = '/usr/bin/efibootmgr'
 REBOOT = ['/usr/bin/systemctl', '--check-inhibitors=yes', 'reboot']
+CHECK_REBOOT = [*REBOOT[:-1], '--dry-run', 'reboot']
 
 
 class Unavailable(Exception):
@@ -26,12 +28,31 @@ class Pending(Exception):
     """The firmware may still have a one-time override."""
 
 
+def reboot_credentials():
+    # systemctl compares logged-in sessions with its real UID. Running it as
+    # root after pkexec would count the requesting desktop as a different user.
+    if os.geteuid() != 0:
+        return {}
+    caller = os.environ.get('PKEXEC_UID', os.environ.get('SUDO_UID'))
+    if caller is None:  # Direct invocation from a root session.
+        return {}
+    if not caller.isascii() or not caller.isdecimal() or len(caller) > 10:
+        raise Unavailable('无效的重启请求用户')
+    try:
+        account = pwd.getpwuid(int(caller))
+    except (KeyError, OverflowError) as exc:
+        raise Unavailable('找不到发起重启的用户') from exc
+    return dict(user=account.pw_uid, group=account.pw_gid, extra_groups=[])
+
+
 def run(args):
     env = {'PATH': '/usr/bin', 'LC_ALL': 'C'}
-    if args == REBOOT:
+    credentials = {}
+    if args in (REBOOT, CHECK_REBOOT):
+        credentials = reboot_credentials()
         # A kexec or userspace-only restart would skip firmware and leave BootNext armed.
         env.update(SYSTEMCTL_SKIP_AUTO_KEXEC='1', SYSTEMCTL_SKIP_AUTO_SOFT_REBOOT='1')
-    return subprocess.run(args, check=True, timeout=10, stdout=subprocess.PIPE, env=env).stdout
+    return subprocess.run(args, check=True, timeout=10, stdout=subprocess.PIPE, env=env, **credentials).stdout
 
 
 def variable(name):
@@ -179,8 +200,11 @@ def switch():
 
 
 def main(args):
-    if args == ['--check']:
-        print(f'Windows Boot Manager (Boot{target():04X})')
+    if args in (['--check'], ['--check-reboot']):
+        number = target()
+        if args == ['--check-reboot']:
+            run(CHECK_REBOOT)
+        print(f'Windows Boot Manager (Boot{number:04X})')
         return
     if args == ['--status']:
         print(json.dumps(inventory()))

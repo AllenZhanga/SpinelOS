@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import uuid
@@ -31,6 +32,31 @@ def entry(part=OTHER, path=WIN, flags=1, label='Windows Boot Manager', extra=b''
 
 
 class RebootPolicy(unittest.TestCase):
+    def test_drop_only_reboot_child_to_desktop_user(self):
+        account = SimpleNamespace(pw_uid=1234, pw_gid=5678)
+        for env in ({'PKEXEC_UID': '1234', 'SUDO_UID': '7'}, {'SUDO_UID': '1234'}):
+            with self.subTest(env=env), patch.dict(boot.os.environ, env, clear=True), \
+                 patch.object(boot.os, 'geteuid', return_value=0), \
+                 patch.object(boot.pwd, 'getpwuid', return_value=account) as lookup, \
+                 patch.object(subprocess, 'run') as process:
+                for args in (RESTART, [RESTART[0], RESTART[1], '--dry-run', 'reboot']):
+                    boot.run(args)
+                    lookup.assert_called_with(1234)
+                    kwargs = process.call_args.kwargs
+                    self.assertEqual((kwargs['user'], kwargs['group'], kwargs['extra_groups']), (1234, 5678, []))
+                    self.assertNotIn('PKEXEC_UID', kwargs['env'])
+                for args in (SET, CLEAR):
+                    boot.run(args)
+                    self.assertTrue({'user', 'group', 'extra_groups'}.isdisjoint(process.call_args.kwargs))
+
+    def test_invalid_requester_never_falls_back_to_root(self):
+        with patch.object(boot.os, 'geteuid', return_value=0), patch.object(subprocess, 'run') as process, \
+             patch.object(boot.pwd, 'getpwuid', side_effect=KeyError):
+            for uid in ('', '-1', 'unknown', '2345', '42949672950'):
+                with patch.dict(boot.os.environ, PKEXEC_UID=uid):
+                    self.assertRaises(boot.Unavailable, boot.run, RESTART)
+            process.assert_not_called()
+
     def test_require_firmware_restart_and_honor_inhibitors(self):
         with patch.object(subprocess, 'run') as process:
             boot.run(boot.REBOOT)
@@ -79,6 +105,14 @@ class DualBoot(unittest.TestCase):
         self.assertEqual(self.writes, [SET, RESTART])
         self.assertEqual(boot.next_boot(), 175)
         self.assertEqual(boot.variable('BootOrder'), b'\1\0\xaf\0')
+
+    def test_dry_run_does_not_arm_firmware_or_restart(self):
+        dry = ['/usr/bin/systemctl', '--check-inhibitors=yes', '--dry-run', 'reboot']
+        with patch.object(boot, 'run', side_effect=lambda args: None if args == dry else self.command(args)) as run:
+            boot.main(['--check-reboot'])
+            run.assert_called_with(dry)
+        self.assertEqual(self.writes, [])
+        self.assertIsNone(boot.next_boot())
 
     def test_no_firmware_or_missing_tool(self):
         with patch.object(Path, 'is_mount', return_value=False):

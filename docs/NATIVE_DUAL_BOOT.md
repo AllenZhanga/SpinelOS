@@ -32,10 +32,12 @@ UEFI 只在下一次启动尝试指定目标。能否返回 SpinelOS 取决于�
 
 ```bash
 spinel-dual-boot --check
+spinel-dual-boot --check-reboot
 efibootmgr -v
 lsblk -o NAME,SIZE,PARTTYPE,PARTUUID,MOUNTPOINTS
 ```
 
+- `--check-reboot` 额外调用 systemctl 的模拟重启，不写 BootNext、不实际重启。若读取固件需要认证，可执行 `pkexec /usr/local/bin/spinel-dual-boot --check-reboot`。实际切换时，辅助程序负责以管理员权限操作固件，只有 systemctl 子进程以发起请求的用户身份运行，保留对其他登录用户和关机阻止条件的检查。
 - Shell 在构建系统菜单时异步探测一次。更换启动盘或修改固件配置后重新登录。Live、沙箱、传统 BIOS 和只有 SpinelOS 的系统不显示直接切换入口。固件变量受限时顶栏改为打开管理窗口。
 - 需要 Python 3、efivarfs、efibootmgr、lsblk、pkexec 和支持检查关机阻止条件的 systemd。沿用 SpinelOS 现有组件，无新增常驻服务或虚拟化依赖。
 - 当前 UEFI 启动项必须排在 BootOrder 首位，指向挂载在 /boot/efi 的 GPT EFI 系统分区，路径为 EFI/SpinelOS/grubx64.efi 或 EFI/BOOT/BOOTX64.EFI。要求 BootOrder 中恰好一个有效候选指向 EFI/Microsoft/Boot/bootmgfw.efi，所在分区可识别且 PARTUUID 唯一。只检查固件设备路径、启用状态和分区信息，不挂载其他盘或认证其文件内容。即使存在引导记录，文件损坏或缺失仍可能让固件回退。
