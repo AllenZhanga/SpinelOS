@@ -6,6 +6,7 @@
 #include "ai/task_inbox.hpp"
 #include "common.hpp"
 #include "desktop_widgets_model.hpp"
+#include "net_traffic.hpp"
 #include "process_task.hpp"
 #include "system_control.hpp"
 
@@ -46,12 +47,6 @@ struct TelemetrySample {
     int gpu_temp_c = -1;
 };
 
-struct NetSpeedSample {
-    double rx_bps = 0.0;
-    double tx_bps = 0.0;
-    std::string iface;
-};
-
 struct WidgetCardRuntime {
     spinel::widgets::DesktopWidgetSpec spec;
     NativeShellState *ns = nullptr;
@@ -89,9 +84,7 @@ struct WidgetsRuntime {
     std::vector<std::unique_ptr<WidgetCardRuntime>> cards;
     unsigned long long prev_cpu_total = 0;
     unsigned long long prev_cpu_idle = 0;
-    unsigned long long prev_net_rx = 0;
-    unsigned long long prev_net_tx = 0;
-    int64_t prev_net_ms = 0;
+    spinel::net_traffic::NetTrafficSampler net_sampler;
     int dragging_count = 0;
     bool reload_deferred = false;
     int64_t ignore_monitor_until_ms = 0;
@@ -250,69 +243,6 @@ std::string format_mm_ss(int sec) {
     char buf[32]{};
     std::snprintf(buf, sizeof(buf), "%02d:%02d", m, s);
     return buf;
-}
-
-std::string format_rate_bps(double bps) {
-    char buf[48]{};
-    if (bps < 1024.0) {
-        std::snprintf(buf, sizeof(buf), "%.0f B/s", std::max(0.0, bps));
-    } else if (bps < 1024.0 * 1024.0) {
-        std::snprintf(buf, sizeof(buf), "%.1f KB/s", bps / 1024.0);
-    } else if (bps < 1024.0 * 1024.0 * 1024.0) {
-        std::snprintf(buf, sizeof(buf), "%.2f MB/s", bps / (1024.0 * 1024.0));
-    } else {
-        std::snprintf(buf, sizeof(buf), "%.2f GB/s", bps / (1024.0 * 1024.0 * 1024.0));
-    }
-    return buf;
-}
-
-NetSpeedSample sample_host_net_speed(int64_t now_ms) {
-    NetSpeedSample sample;
-    std::ifstream ifs("/proc/net/dev");
-    if (!ifs.is_open()) return sample;
-
-    std::string line;
-    unsigned long long total_rx = 0;
-    unsigned long long total_tx = 0;
-    unsigned long long top_bytes = 0;
-    while (std::getline(ifs, line)) {
-        auto colon = line.find(':');
-        if (colon == std::string::npos) continue;
-        std::string iface = trim_copy(line.substr(0, colon));
-        if (iface == "lo" || iface.rfind("docker", 0) == 0 ||
-            iface.rfind("veth", 0) == 0 || iface.rfind("br-", 0) == 0) {
-            continue;
-        }
-        std::istringstream iss(line.substr(colon + 1));
-        unsigned long long rx_bytes = 0, rx_pkts = 0, rx_errs = 0, rx_drop = 0,
-                           rx_fifo = 0, rx_frame = 0, rx_comp = 0, rx_multi = 0,
-                           tx_bytes = 0;
-        if (iss >> rx_bytes >> rx_pkts >> rx_errs >> rx_drop >> rx_fifo >> rx_frame >> rx_comp >> rx_multi >> tx_bytes) {
-            total_rx += rx_bytes;
-            total_tx += tx_bytes;
-            if (rx_bytes + tx_bytes >= top_bytes) {
-                top_bytes = rx_bytes + tx_bytes;
-                sample.iface = iface;
-            }
-        }
-    }
-
-    auto &rt = widgets_rt();
-    if (rt.prev_net_ms > 0 && now_ms > rt.prev_net_ms) {
-        double dt = static_cast<double>(now_ms - rt.prev_net_ms) / 1000.0;
-        if (dt > 0.05) {
-            if (total_rx >= rt.prev_net_rx) {
-                sample.rx_bps = static_cast<double>(total_rx - rt.prev_net_rx) / dt;
-            }
-            if (total_tx >= rt.prev_net_tx) {
-                sample.tx_bps = static_cast<double>(total_tx - rt.prev_net_tx) / dt;
-            }
-        }
-    }
-    rt.prev_net_rx = total_rx;
-    rt.prev_net_tx = total_tx;
-    rt.prev_net_ms = now_ms;
-    return sample;
 }
 
 struct ChecklistEntry {
@@ -478,8 +408,8 @@ void refresh_widget_cards_data(NativeShellState *ns) {
     TelemetrySample hud;
     if (need_hud) hud = sample_host_hud();
 
-    NetSpeedSample net_spd;
-    if (need_net) net_spd = sample_host_net_speed(now_ms);
+    spinel::net_traffic::NetTrafficSnapshot net_spd;
+    if (need_net) net_spd = rt.net_sampler.sample_host(now_ms);
 
     std::vector<spinel::ai::WindowBindingRef> wins;
     std::vector<spinel::ai::AgentSessionInfo> sessions;
@@ -533,12 +463,14 @@ void refresh_widget_cards_data(NativeShellState *ns) {
             };
             c->cpu_pct = scale_net_pct(net_spd.rx_bps);
             c->ram_pct = scale_net_pct(net_spd.tx_bps);
-            std::string ptxt = "↓ " + format_rate_bps(net_spd.rx_bps) + "   ↑ " + format_rate_bps(net_spd.tx_bps);
+            std::string ptxt = "↓ " + spinel::net_traffic::format_full_rate(net_spd.rx_bps) +
+                               "   ↑ " + spinel::net_traffic::format_full_rate(net_spd.tx_bps);
             if (c->primary_lbl) gtk_label_set_text(GTK_LABEL(c->primary_lbl), ptxt.c_str());
             if (c->secondary_lbl) {
-                std::string stxt = net_spd.iface.empty()
+                std::string stxt = net_spd.primary_iface.empty()
                     ? "未检测到活跃网卡"
-                    : ("活跃接口: " + net_spd.iface);
+                    : ("活跃接口: " + net_spd.primary_iface +
+                       (net_spd.has_tunnel_active ? " (已排除隧道重复)" : ""));
                 gtk_label_set_text(GTK_LABEL(c->secondary_lbl), stxt.c_str());
             }
             if (c->meter_da) gtk_widget_queue_draw(c->meter_da);

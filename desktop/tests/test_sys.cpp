@@ -3,6 +3,7 @@
 #include "ai/llm_http.hpp"
 #include "desktop_widgets_model.hpp"
 #include "ime/control.hpp"
+#include "net_traffic.hpp"
 
 namespace spinel_test {
 
@@ -833,6 +834,121 @@ void test_display_persistence_and_restore() {
     fs::remove_all(tmp_dir, ec);
 }
 
+void test_net_traffic_sampler() {
+    using namespace spinel::net_traffic;
+
+    // 1. Formatters
+    EXPECT(format_compact_rate(0.0) == "0B");
+    EXPECT(format_compact_rate(512.0) == "512B");
+    EXPECT(format_compact_rate(1536.0) == "1.5K");
+    EXPECT(format_compact_rate(150.0 * 1024.0) == "150K");
+    EXPECT(format_compact_rate(2.5 * 1024.0 * 1024.0) == "2.5M");
+    EXPECT(format_compact_rate(250.0 * 1024.0 * 1024.0) == "250M");
+    EXPECT(format_compact_rate(1.25 * 1024.0 * 1024.0 * 1024.0) == "1.25G");
+
+    EXPECT(format_full_rate(500.0) == "500 B/s");
+    EXPECT(format_full_rate(2048.0) == "2.0 KB/s");
+    EXPECT(format_full_rate(3.5 * 1024.0 * 1024.0) == "3.50 MB/s");
+
+    EXPECT(format_byte_volume(500) == "500 B");
+    EXPECT(format_byte_volume(2048) == "2.0 KB");
+    EXPECT(format_byte_volume(5ULL * 1024 * 1024) == "5.0 MB");
+    EXPECT(format_byte_volume(2ULL * 1024 * 1024 * 1024) == "2.00 GB");
+
+    // 2. Ignored interface names
+    EXPECT(is_ignored_interface_name("lo"));
+    EXPECT(is_ignored_interface_name("docker0"));
+    EXPECT(is_ignored_interface_name("veth123ab"));
+    EXPECT(is_ignored_interface_name("br-354eab"));
+    EXPECT(!is_ignored_interface_name("enp4s0"));
+    EXPECT(!is_ignored_interface_name("wlan0"));
+    EXPECT(!is_ignored_interface_name("Meta"));
+
+    // 3. Synthetic /proc/net/dev + /sys/class/net parsing (physical NIC + Wi-Fi + TUN)
+    std::error_code ec;
+    const fs::path tmp_sys = fs::temp_directory_path() / "spinel_test_sys_net";
+    fs::remove_all(tmp_sys, ec);
+    fs::create_directories(tmp_sys / "enp4s0/device", ec);
+    fs::create_directories(tmp_sys / "wlan0/device", ec);
+    fs::create_directories(tmp_sys / "wlan0/wireless", ec);
+    fs::create_directories(tmp_sys / "Meta", ec);
+    EXPECT(write_text_file((tmp_sys / "enp4s0/operstate").string(), "up\n"));
+    EXPECT(write_text_file((tmp_sys / "wlan0/operstate").string(), "down\n"));
+    EXPECT(write_text_file((tmp_sys / "Meta/operstate").string(), "unknown\n"));
+    EXPECT(write_text_file((tmp_sys / "Meta/type").string(), "65534\n"));
+    EXPECT(write_text_file((tmp_sys / "Meta/tun_flags").string(), "0x101\n"));
+
+    const std::string proc_net_dev =
+        "Inter-|   Receive                                                |  Transmit\n"
+        " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"
+        "    lo: 100000 100 0 0 0 0 0 0 100000 100 0 0 0 0 0 0\n"
+        "docker0: 200000 10 0 0 0 0 0 0 200000 10 0 0 0 0 0 0\n"
+        "enp4s0: 1000000 1000 0 0 0 0 0 0 200000 500 0 0 0 0 0 0\n"
+        " wlan0: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
+        "  Meta: 900000 900 0 0 0 0 0 0 180000 400 0 0 0 0 0 0\n";
+
+    auto parsed = parse_proc_net_dev(proc_net_dev, tmp_sys.string());
+    EXPECT(parsed.size() == 3);
+    EXPECT(parsed[0].name == "enp4s0" && parsed[0].is_physical && !parsed[0].is_tunnel && parsed[0].kind == "ethernet" && parsed[0].is_up);
+    EXPECT(parsed[1].name == "wlan0" && parsed[1].is_physical && parsed[1].kind == "wifi" && !parsed[1].is_up);
+    EXPECT(parsed[2].name == "Meta" && !parsed[2].is_physical && parsed[2].is_tunnel && parsed[2].kind == "tunnel" && parsed[2].is_up);
+
+    // 4. Anti-double-counting across physical NIC and Clash TUN
+    NetTrafficSampler sampler;
+    auto s1 = sampler.update_from_raw(parsed, 1000);
+    EXPECT(s1.rx_bps == 0.0 && s1.tx_bps == 0.0);
+    EXPECT(s1.primary_iface == "enp4s0");
+    EXPECT(s1.has_tunnel_active);
+
+    parsed[0].rx_bytes += 1024 * 1024;  // +1 MiB on enp4s0
+    parsed[0].tx_bytes += 512 * 1024;   // +512 KiB on enp4s0
+    parsed[2].rx_bytes += 1024 * 1024;  // +1 MiB on Meta (TUN) — must NOT double count!
+    parsed[2].tx_bytes += 512 * 1024;   // +512 KiB on Meta
+    auto s2 = sampler.update_from_raw(parsed, 2000);
+    EXPECT(static_cast<uint64_t>(s2.rx_bps + 0.5) == 1024ULL * 1024ULL);
+    EXPECT(static_cast<uint64_t>(s2.tx_bps + 0.5) == 512ULL * 1024ULL);
+    EXPECT(s2.session_rx_bytes == 1024ULL * 1024ULL);
+    EXPECT(s2.session_tx_bytes == 512ULL * 1024ULL);
+    EXPECT(s2.rx_history.size() == 2);
+    // Physical counted_in_total=true, TUN counted_in_total=false
+    bool found_tun_uncounted = false;
+    for (const auto &it : s2.interfaces) {
+        if (it.name == "Meta") found_tun_uncounted = !it.counted_in_total && it.rx_bps > 0.0;
+    }
+    EXPECT(found_tun_uncounted);
+
+    // 5. Session reset preserves rate delta while clearing session totals and history
+    sampler.reset_session();
+    parsed[0].rx_bytes += 2048;
+    parsed[0].tx_bytes += 1024;
+    auto s3 = sampler.update_from_raw(parsed, 3000);
+    EXPECT(static_cast<uint64_t>(s3.rx_bps + 0.5) == 2048ULL);
+    EXPECT(s3.session_rx_bytes == 2048ULL);
+    EXPECT(s3.session_tx_bytes == 1024ULL);
+    EXPECT(s3.rx_history.size() == 1);
+
+    // 6. Counter wrap / reset safety (cur_bytes < prev_bytes must clamp rate to 0)
+    parsed[0].rx_bytes = 100;
+    parsed[0].tx_bytes = 50;
+    auto s4 = sampler.update_from_raw(parsed, 4000);
+    EXPECT(s4.rx_bps == 0.0 && s4.tx_bps == 0.0);
+
+    // 7. Virtual-only fallback when no physical NIC exists
+    NetTrafficSampler virt_sampler;
+    std::vector<NetInterfaceRaw> virt_only = {
+        {"tun0", 1000, 500, false, true, true, "tunnel"}
+    };
+    virt_sampler.update_from_raw(virt_only, 1000);
+    virt_only[0].rx_bytes += 4096;
+    virt_only[0].tx_bytes += 2048;
+    auto sv = virt_sampler.update_from_raw(virt_only, 2000);
+    EXPECT(static_cast<uint64_t>(sv.rx_bps + 0.5) == 4096ULL);
+    EXPECT(static_cast<uint64_t>(sv.tx_bps + 0.5) == 2048ULL);
+    EXPECT(sv.interfaces.size() == 1 && sv.interfaces[0].counted_in_total);
+
+    fs::remove_all(tmp_sys, ec);
+}
+
 }  // namespace
 
 void run_sys_tests() {
@@ -844,6 +960,7 @@ void run_sys_tests() {
     test_login_and_ssh_validators();
     test_desktop_widgets_and_island_mood();
     test_display_persistence_and_restore();
+    test_net_traffic_sampler();
 }
 
 void run_native_ime_controls() {

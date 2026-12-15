@@ -2,6 +2,7 @@
 
 #include "native_shell.hpp"
 #include "desktop_apps.hpp"
+#include "net_traffic.hpp"
 #include "steam_library.hpp"
 #include "system_control.hpp"
 #include "theme_manager.hpp"
@@ -119,6 +120,21 @@ struct NativeShellState {
     bool ai_has_recent_error = false;
     std::string ai_recent_error_summary;
     GtkWidget *bar_mem_lbl = nullptr;
+    GtkWidget *bar_net_speed_btn = nullptr;
+    GtkWidget *bar_net_rx_lbl = nullptr;
+    GtkWidget *bar_net_tx_lbl = nullptr;
+    GtkWidget *net_speed_popover = nullptr;
+    GtkWidget *net_pop_iface_lbl = nullptr;
+    GtkWidget *net_pop_rx_rate_lbl = nullptr;
+    GtkWidget *net_pop_tx_rate_lbl = nullptr;
+    GtkWidget *net_pop_rx_sess_lbl = nullptr;
+    GtkWidget *net_pop_tx_sess_lbl = nullptr;
+    GtkWidget *net_pop_peak_lbl = nullptr;
+    GtkWidget *net_pop_chart_da = nullptr;
+    GtkWidget *net_pop_ifaces_box = nullptr;
+    guint net_speed_timer_id = 0;
+    spinel::net_traffic::NetTrafficSampler net_sampler;
+    spinel::net_traffic::NetTrafficSnapshot last_net_snap;
     GtkWidget *bar_ime_btn = nullptr;
     GtkWidget *bar_ime_lbl = nullptr;
     GtkWidget *ime_popover = nullptr;

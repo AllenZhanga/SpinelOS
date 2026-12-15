@@ -1884,6 +1884,9 @@
           <button type="button" class="status-chip chip-interactive" id="procs-mem-chip"
                   aria-expanded="false" aria-controls="monitor-mem-drawer"
                   title="点击展开或收起内存分布详情（进程占用 vs 可回收内核页缓存）">内存: --</button>
+          <button type="button" class="status-chip chip-interactive" id="procs-net-chip"
+                  aria-expanded="false" aria-controls="monitor-net-drawer"
+                  title="点击展开或收起实时网络速度、60 秒吞吐趋势与分接口流量">网络: ↓0B ↑0B ▾</button>
           <span class="status-chip hidden" id="procs-tmpfs-chip" title="/tmp 内存文件系统实时已用空间"></span>
           <span class="status-chip" id="procs-cnt-chip">进程: --</span>
         </div>
@@ -1942,6 +1945,36 @@
           <span class="mem-seg-dirty" id="mem-seg-dirty"></span>
         </div>
         <div class="mem-detail-grid" id="monitor-mem-grid"></div>
+      </section>
+
+      <section id="monitor-net-drawer" class="monitor-drawer hidden" aria-label="实时网络流量与接口吞吐详情">
+        <div class="monitor-drawer-head">
+          <div>
+            <strong>实时网络流量与接口吞吐</strong>
+            <div class="muted-hint" id="net-det-sub">正在采样物理网卡与隧道接口实时吞吐...</div>
+          </div>
+          <div class="footer-actions nowrap">
+            <button type="button" class="btn small" data-cmd="settings:open:wifi" title="打开 Wi-Fi 与网络设置">网络设置</button>
+            <button type="button" class="btn small ghost" id="btn-close-net-drawer" title="收起网络流量详情">收起</button>
+          </div>
+        </div>
+        <div class="mem-detail-grid">
+          <div class="mem-stat-card"><span>实时下载</span><strong id="net-det-rx">0 B/s</strong></div>
+          <div class="mem-stat-card"><span>实时上传</span><strong id="net-det-tx">0 B/s</strong></div>
+          <div class="mem-stat-card"><span>监视期间累计</span><strong id="net-det-sess">↓0 B · ↑0 B</strong></div>
+          <div class="mem-stat-card"><span>开机累计总量</span><strong id="net-det-total">↓0 B · ↑0 B</strong></div>
+        </div>
+        <div class="net-chart-wrap">
+          <div class="net-chart-head">
+            <div class="net-chart-legend">
+              <span><i class="net-legend-dot rx" aria-hidden="true"></i>下载速度</span>
+              <span><i class="net-legend-dot tx" aria-hidden="true"></i>上传速度</span>
+            </div>
+            <span class="muted-hint" id="net-det-peak">峰值 ↓0B ↑0B</span>
+          </div>
+          <canvas id="monitor-net-chart" class="net-chart-canvas" height="108"></canvas>
+        </div>
+        <div class="net-iface-list" id="monitor-net-ifaces"></div>
       </section>
 
       <div id="procs-feedback" class="feedback-banner hidden" role="status"></div>

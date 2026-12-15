@@ -195,6 +195,7 @@ endif()
 set(SPINEL_SYS_SOURCES
     src/default_apps.cpp
     src/background_services.cpp
+    src/net_traffic.cpp
     src/sys/background_settings.cpp
     src/sys/default_apps_settings.cpp
     src/sys/network.cpp

@@ -5,6 +5,7 @@
 #include "common.hpp"
 #include "desktop_apps.hpp"
 #include "native_shell.hpp"
+#include "net_traffic.hpp"
 #include "relay_client.hpp"
 #include "sandbox_manager.hpp"
 #include "temp_memory.hpp"
@@ -1278,6 +1279,10 @@ void push_process_list(AppState *state) {
     std::string mem_str = detect_mem_usage(&mem_used);
     CpuDetailSnapshot cpu_det = collect_cpu_detail_snapshot();
     MemoryDetailSnapshot mem_det = collect_memory_detail_snapshot();
+    static spinel::net_traffic::NetTrafficSampler net_sampler;
+    const int64_t net_now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    spinel::net_traffic::NetTrafficSnapshot net_det = net_sampler.sample_host(net_now_ms);
     const bool sudo_nopass = cached_monitor_sudo_nopass(false);
 
     std::ostringstream js;
@@ -1337,6 +1342,48 @@ void push_process_list(AppState *state) {
        << "\"swap_total_mb\":" << mem_det.swap_total_mb << ","
        << "\"swap_used_mb\":" << mem_det.swap_used_mb
        << "},"
+       << "\"net_detail\":{"
+       << "\"rx_bps\":" << std::fixed << std::setprecision(1) << net_det.rx_bps << ","
+       << "\"tx_bps\":" << net_det.tx_bps << ","
+       << "\"peak_rx_bps\":" << net_det.peak_rx_bps << ","
+       << "\"peak_tx_bps\":" << net_det.peak_tx_bps << ","
+       << "\"session_rx_bytes\":" << net_det.session_rx_bytes << ","
+       << "\"session_tx_bytes\":" << net_det.session_tx_bytes << ","
+       << "\"total_rx_bytes\":" << net_det.total_rx_bytes << ","
+       << "\"total_tx_bytes\":" << net_det.total_tx_bytes << ","
+       << "\"primary_iface\":\"" << json_escape(net_det.primary_iface) << "\","
+       << "\"primary_kind\":\"" << json_escape(net_det.primary_kind) << "\","
+       << "\"has_tunnel_active\":" << (net_det.has_tunnel_active ? "true" : "false") << ","
+       << "\"rx_history\":[";
+    for (size_t i = 0; i < net_det.rx_history.size(); ++i) {
+        if (i > 0) js << ",";
+        js << net_det.rx_history[i];
+    }
+    js << "],\"tx_history\":[";
+    for (size_t i = 0; i < net_det.tx_history.size(); ++i) {
+        if (i > 0) js << ",";
+        js << net_det.tx_history[i];
+    }
+    js << "],\"interfaces\":[";
+    for (size_t i = 0; i < net_det.interfaces.size(); ++i) {
+        if (i > 0) js << ",";
+        const auto &ifn = net_det.interfaces[i];
+        js << "{"
+           << "\"name\":\"" << json_escape(ifn.name) << "\","
+           << "\"kind\":\"" << json_escape(ifn.kind) << "\","
+           << "\"is_physical\":" << (ifn.is_physical ? "true" : "false") << ","
+           << "\"is_tunnel\":" << (ifn.is_tunnel ? "true" : "false") << ","
+           << "\"is_up\":" << (ifn.is_up ? "true" : "false") << ","
+           << "\"counted_in_total\":" << (ifn.counted_in_total ? "true" : "false") << ","
+           << "\"rx_bps\":" << ifn.rx_bps << ","
+           << "\"tx_bps\":" << ifn.tx_bps << ","
+           << "\"total_rx_bytes\":" << ifn.total_rx_bytes << ","
+           << "\"total_tx_bytes\":" << ifn.total_tx_bytes << ","
+           << "\"session_rx_bytes\":" << ifn.session_rx_bytes << ","
+           << "\"session_tx_bytes\":" << ifn.session_tx_bytes
+           << "}";
+    }
+    js << "]},"
        << "\"procs\":[";
     for (size_t i = 0; i < rows.size(); ++i) {
         if (i > 0) js << ",";

@@ -7,12 +7,14 @@
   const memoryCleanupButton = document.getElementById("btn-clear-memory");
   const cpuChip = document.getElementById("procs-cpu-chip");
   const memChip = document.getElementById("procs-mem-chip");
+  const netChip = document.getElementById("procs-net-chip");
   const cpuDrawer = document.getElementById("monitor-cpu-drawer");
   const memDrawer = document.getElementById("monitor-mem-drawer");
+  const netDrawer = document.getElementById("monitor-net-drawer");
 
   let lastProcPayload = null;
   let procSortBy = "cpu";
-  let openDrawer = null; // "cpu" | "mem" | null
+  let openDrawer = null; // "cpu" | "mem" | "net" | null
   let memoryCleanupRequested = false;
   let memoryCleanupStartTimer = 0;
 
@@ -22,16 +24,47 @@
     return `${val} MiB`;
   }
 
+  function fmtNetCompact(bps) {
+    const v = Math.max(0, Number(bps) || 0);
+    if (v < 1024) return `${Math.round(v)}B`;
+    if (v < 100 * 1024) return `${(v / 1024).toFixed(1)}K`;
+    if (v < 1024 * 1024) return `${Math.round(v / 1024)}K`;
+    if (v < 100 * 1024 * 1024) return `${(v / (1024 * 1024)).toFixed(1)}M`;
+    if (v < 1024 * 1024 * 1024) return `${Math.round(v / (1024 * 1024))}M`;
+    return `${(v / (1024 * 1024 * 1024)).toFixed(2)}G`;
+  }
+
+  function fmtNetRate(bps) {
+    const v = Math.max(0, Number(bps) || 0);
+    if (v < 1024) return `${Math.round(v)} B/s`;
+    if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB/s`;
+    if (v < 1024 * 1024 * 1024) return `${(v / (1024 * 1024)).toFixed(2)} MB/s`;
+    return `${(v / (1024 * 1024 * 1024)).toFixed(2)} GB/s`;
+  }
+
+  function fmtNetBytes(bytes) {
+    const v = Math.max(0, Number(bytes) || 0);
+    if (v < 1024) return `${Math.round(v)} B`;
+    if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`;
+    if (v < 1024 * 1024 * 1024) return `${(v / (1024 * 1024)).toFixed(1)} MB`;
+    if (v < 1024 * 1024 * 1024 * 1024) return `${(v / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    return `${(v / (1024 * 1024 * 1024 * 1024)).toFixed(2)} TB`;
+  }
+
   function syncDrawerVisibility() {
     cpuDrawer?.classList.toggle("hidden", openDrawer !== "cpu");
     memDrawer?.classList.toggle("hidden", openDrawer !== "mem");
+    netDrawer?.classList.toggle("hidden", openDrawer !== "net");
     cpuChip?.classList.toggle("active", openDrawer === "cpu");
     memChip?.classList.toggle("active", openDrawer === "mem");
+    netChip?.classList.toggle("active", openDrawer === "net");
     cpuChip?.setAttribute("aria-expanded", String(openDrawer === "cpu"));
     memChip?.setAttribute("aria-expanded", String(openDrawer === "mem"));
+    netChip?.setAttribute("aria-expanded", String(openDrawer === "net"));
     if (lastProcPayload) {
       if (openDrawer === "cpu") renderCpuDetail(lastProcPayload.cpu_detail);
       if (openDrawer === "mem") renderMemDetail(lastProcPayload.mem_detail, lastProcPayload.tmpfs_bytes);
+      if (openDrawer === "net") renderNetDetail(lastProcPayload.net_detail);
     }
   }
 
@@ -144,6 +177,135 @@
     });
   }
 
+  function drawNetChart(canvas, rxHist, txHist) {
+    if (!canvas || !canvas.getContext) return;
+    const rect = canvas.getBoundingClientRect();
+    const cssW = Math.max(240, Math.round(rect.width || 560));
+    const cssH = Math.max(88, Number(canvas.getAttribute("height")) || 108);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (canvas.width !== cssW * dpr || canvas.height !== cssH * dpr) {
+      canvas.width = cssW * dpr;
+      canvas.height = cssH * dpr;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssW, cssH);
+
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.16)";
+    ctx.lineWidth = 1;
+    for (let i = 1; i <= 2; i += 1) {
+      const y = Math.round((cssH * i) / 3) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(cssW, y);
+      ctx.stroke();
+    }
+
+    const rx = Array.isArray(rxHist) ? rxHist.map((x) => Math.max(0, Number(x) || 0)) : [];
+    const tx = Array.isArray(txHist) ? txHist.map((x) => Math.max(0, Number(x) || 0)) : [];
+    if (rx.length === 0 && tx.length === 0) return;
+
+    const peak = Math.max(10240, ...rx, ...tx);
+    const cap = 60;
+    const padTop = 8;
+    const padBot = 6;
+    const plotH = Math.max(12, cssH - padTop - padBot);
+
+    const drawSeries = (vals, strokeColor, fillColor) => {
+      if (vals.length === 0) return;
+      const n = vals.length;
+      const xAt = (idx) => {
+        const slot = cap > n ? (cap - n + idx) : idx;
+        return ((slot / (cap - 1)) * (cssW - 4)) + 2;
+      };
+      const yAt = (val) => padTop + plotH * (1 - Math.min(1, val / peak));
+      if (n === 1) {
+        ctx.fillStyle = strokeColor;
+        ctx.beginPath();
+        ctx.arc(xAt(0), yAt(vals[0]), 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        return;
+      }
+      if (fillColor) {
+        ctx.fillStyle = fillColor;
+        ctx.beginPath();
+        ctx.moveTo(xAt(0), cssH - 1);
+        vals.forEach((v, i) => ctx.lineTo(xAt(i), yAt(v)));
+        ctx.lineTo(xAt(n - 1), cssH - 1);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.strokeStyle = strokeColor;
+      ctx.lineWidth = 1.8;
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      vals.forEach((v, i) => {
+        if (i === 0) ctx.moveTo(xAt(i), yAt(v));
+        else ctx.lineTo(xAt(i), yAt(v));
+      });
+      ctx.stroke();
+    };
+
+    drawSeries(rx, "#38bdf8", "rgba(56, 189, 248, 0.16)");
+    drawSeries(tx, "#34d399", "rgba(52, 211, 153, 0.10)");
+  }
+
+  function renderNetDetail(nd) {
+    if (!nd || !netDrawer) return;
+    const setText = (id, text) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    };
+    const ifaceLabel = nd.primary_iface ? `活跃网卡 ${nd.primary_iface}` : "未检测到活跃物理网卡";
+    const tunNote = nd.has_tunnel_active ? " · 已自动过滤隧道重复流量，避免双倍计算" : "";
+    setText("net-det-sub", `${ifaceLabel}${tunNote}`);
+    setText("net-det-rx", fmtNetRate(nd.rx_bps));
+    setText("net-det-tx", fmtNetRate(nd.tx_bps));
+    setText("net-det-sess", `↓${fmtNetBytes(nd.session_rx_bytes)} · ↑${fmtNetBytes(nd.session_tx_bytes)}`);
+    setText("net-det-total", `↓${fmtNetBytes(nd.total_rx_bytes)} · ↑${fmtNetBytes(nd.total_tx_bytes)}`);
+    setText("net-det-peak", `峰值 ↓${fmtNetCompact(nd.peak_rx_bps)} ↑${fmtNetCompact(nd.peak_tx_bps)}`);
+    drawNetChart(document.getElementById("monitor-net-chart"), nd.rx_history, nd.tx_history);
+
+    const listEl = document.getElementById("monitor-net-ifaces");
+    if (!listEl) return;
+    listEl.innerHTML = "";
+    const ifaces = Array.isArray(nd.interfaces) ? nd.interfaces : [];
+    if (ifaces.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "muted-hint";
+      empty.textContent = "暂无活跃网络接口统计";
+      listEl.appendChild(empty);
+      return;
+    }
+    ifaces.forEach((it) => {
+      const row = document.createElement("div");
+      row.className = "net-iface-row";
+      const left = document.createElement("div");
+      left.className = "net-iface-name";
+      const nm = document.createElement("strong");
+      nm.textContent = it.name || "--";
+      const badge = document.createElement("span");
+      badge.className = "net-iface-badge";
+      if (it.is_tunnel) {
+        badge.textContent = it.counted_in_total ? "隧道" : "隧道 · 不重复计入";
+      } else if (it.kind === "wifi") {
+        badge.textContent = "物理 Wi-Fi";
+      } else if (it.kind === "ethernet") {
+        badge.textContent = "物理有线";
+      } else {
+        badge.textContent = it.counted_in_total ? "虚拟接口" : "虚拟 · 未计入";
+      }
+      left.append(nm, badge);
+
+      const right = document.createElement("div");
+      right.className = "net-iface-rates";
+      right.textContent = `↓ ${fmtNetRate(it.rx_bps)} · ↑ ${fmtNetRate(it.tx_bps)}   (累计 ↓${fmtNetBytes(it.total_rx_bytes)} ↑${fmtNetBytes(it.total_tx_bytes)})`;
+      row.append(left, right);
+      listEl.appendChild(row);
+    });
+  }
+
   function renderProcessList() {
     const listEl = document.getElementById("procs-list");
     if (!listEl || !lastProcPayload) return;
@@ -155,6 +317,10 @@
       : "";
     if (cpuChip) cpuChip.textContent = `CPU: ${lastProcPayload.cpu_pct ?? "--"}%${tempSuffix} ▾`;
     if (memChip) memChip.textContent = `内存: ${lastProcPayload.mem || "--"} ▾`;
+    if (netChip && lastProcPayload.net_detail) {
+      const nd = lastProcPayload.net_detail;
+      netChip.textContent = `网络: ↓${fmtNetCompact(nd.rx_bps)} ↑${fmtNetCompact(nd.tx_bps)} ▾`;
+    }
 
     const tmpfsBytes = lastProcPayload.tmpfs_bytes;
     const hasTmpfs = Number.isFinite(tmpfsBytes);
@@ -170,6 +336,7 @@
 
     if (openDrawer === "cpu") renderCpuDetail(lastProcPayload.cpu_detail);
     if (openDrawer === "mem") renderMemDetail(lastProcPayload.mem_detail, tmpfsBytes);
+    if (openDrawer === "net") renderNetDetail(lastProcPayload.net_detail);
 
     const query = document.getElementById("procs-search-input")?.value || "";
     const procs = filterAndSortProcs(lastProcPayload.procs, query, procSortBy);
@@ -240,11 +407,19 @@
     openDrawer = openDrawer === "mem" ? null : "mem";
     syncDrawerVisibility();
   });
+  netChip?.addEventListener("click", () => {
+    openDrawer = openDrawer === "net" ? null : "net";
+    syncDrawerVisibility();
+  });
   document.getElementById("btn-close-cpu-drawer")?.addEventListener("click", () => {
     openDrawer = null;
     syncDrawerVisibility();
   });
   document.getElementById("btn-close-mem-drawer")?.addEventListener("click", () => {
+    openDrawer = null;
+    syncDrawerVisibility();
+  });
+  document.getElementById("btn-close-net-drawer")?.addEventListener("click", () => {
     openDrawer = null;
     syncDrawerVisibility();
   });

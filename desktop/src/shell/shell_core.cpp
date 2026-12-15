@@ -1503,6 +1503,10 @@ void shutdown_native_shell(AppState *state) {
     }
     if (ns->osd_timer) g_source_remove(ns->osd_timer);
     if (ns->clock_timer_id) g_source_remove(ns->clock_timer_id);
+    if (ns->net_speed_timer_id) {
+        g_source_remove(ns->net_speed_timer_id);
+        ns->net_speed_timer_id = 0;
+    }
     if (ns->dock_anim_timer) g_source_remove(ns->dock_anim_timer);
     if (ns->launch_cleanup_timer) {
         g_source_remove(ns->launch_cleanup_timer);

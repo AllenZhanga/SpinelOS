@@ -8,7 +8,9 @@
 
 #include <gtk4-layer-shell.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <ctime>
 #include <string>
 #include <vector>
@@ -62,6 +64,201 @@ gboolean on_clock_tick(gpointer user_data) {
         }
     }
     gtk_label_set_text(GTK_LABEL(ns->bar_clock_lbl), buf);
+    return G_SOURCE_CONTINUE;
+}
+
+std::string net_iface_kind_label(const spinel::net_traffic::NetInterfaceSnapshot &it) {
+    if (it.is_tunnel) return it.counted_in_total ? "隧道" : "隧道 · 不重复计入";
+    if (it.kind == "wifi") return "物理 Wi-Fi";
+    if (it.kind == "ethernet") return "物理有线";
+    return it.counted_in_total ? "虚拟接口" : "虚拟 · 未计入";
+}
+
+void draw_net_sparkline(GtkDrawingArea *, cairo_t *cr, int w, int h, gpointer d) {
+    auto *ns = static_cast<NativeShellState *>(d);
+    if (!ns || w <= 4 || h <= 4) return;
+    const ThemeSpec &t = ns->theme;
+
+    cairo_set_source_rgba(cr, t.is_light ? 0.06 : 1.0, t.is_light ? 0.09 : 1.0, t.is_light ? 0.16 : 1.0, 0.06);
+    cairo_rectangle(cr, 0, 0, w, h);
+    cairo_fill(cr);
+
+    cairo_set_line_width(cr, 1.0);
+    cairo_set_source_rgba(cr, t.is_light ? 0.06 : 1.0, t.is_light ? 0.09 : 1.0, t.is_light ? 0.16 : 1.0, 0.10);
+    for (int i = 1; i <= 2; ++i) {
+        double y = (static_cast<double>(h) * i) / 3.0;
+        cairo_move_to(cr, 0, y);
+        cairo_line_to(cr, w, y);
+    }
+    cairo_stroke(cr);
+
+    const auto &rx_hist = ns->last_net_snap.rx_history;
+    const auto &tx_hist = ns->last_net_snap.tx_history;
+    if (rx_hist.empty() && tx_hist.empty()) return;
+
+    double peak = 10240.0;
+    for (double v : rx_hist) peak = std::max(peak, v);
+    for (double v : tx_hist) peak = std::max(peak, v);
+
+    auto draw_series = [&](const std::vector<double> &vals, double r, double g, double b, bool fill_area) {
+        if (vals.empty()) return;
+        const size_t cap = spinel::net_traffic::NetTrafficSampler::kHistoryCapacity;
+        const size_t n = vals.size();
+        const double pad_top = 5.0;
+        const double pad_bot = 4.0;
+        const double plot_h = std::max(4.0, static_cast<double>(h) - pad_top - pad_bot);
+        auto x_at = [&](size_t idx) -> double {
+            size_t slot = (cap > n) ? (cap - n + idx) : idx;
+            return (cap > 1) ? (static_cast<double>(slot) / static_cast<double>(cap - 1)) * (w - 2.0) + 1.0 : w - 1.0;
+        };
+        auto y_at = [&](double val) -> double {
+            double norm = std::clamp(val / peak, 0.0, 1.0);
+            return pad_top + plot_h * (1.0 - norm);
+        };
+
+        if (n == 1) {
+            double x0 = x_at(0);
+            double y0 = y_at(vals[0]);
+            cairo_set_source_rgba(cr, r, g, b, 0.85);
+            cairo_arc(cr, x0, y0, 2.2, 0.0, 2.0 * M_PI);
+            cairo_fill(cr);
+            return;
+        }
+
+        if (fill_area) {
+            cairo_move_to(cr, x_at(0), h - 1.0);
+            for (size_t i = 0; i < n; ++i) cairo_line_to(cr, x_at(i), y_at(vals[i]));
+            cairo_line_to(cr, x_at(n - 1), h - 1.0);
+            cairo_close_path(cr);
+            cairo_set_source_rgba(cr, r, g, b, 0.16);
+            cairo_fill(cr);
+        }
+
+        cairo_move_to(cr, x_at(0), y_at(vals[0]));
+        for (size_t i = 1; i < n; ++i) cairo_line_to(cr, x_at(i), y_at(vals[i]));
+        cairo_set_source_rgba(cr, r, g, b, 0.92);
+        cairo_set_line_width(cr, 1.6);
+        cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+        cairo_stroke(cr);
+    };
+
+    if (t.is_light) {
+        draw_series(rx_hist, 0.05, 0.45, 0.92, true);
+        draw_series(tx_hist, 0.02, 0.59, 0.41, false);
+    } else {
+        draw_series(rx_hist, 0.22, 0.74, 0.97, true);
+        draw_series(tx_hist, 0.20, 0.83, 0.60, false);
+    }
+}
+
+void refresh_net_popover(NativeShellState *ns) {
+    if (!ns) return;
+    const auto &snap = ns->last_net_snap;
+    if (ns->net_pop_iface_lbl) {
+        std::string txt = snap.primary_iface.empty() ? "未连接" : snap.primary_iface;
+        if (snap.has_tunnel_active) txt += " · 隧道分流";
+        gtk_label_set_text(GTK_LABEL(ns->net_pop_iface_lbl), txt.c_str());
+    }
+    if (ns->net_pop_rx_rate_lbl) {
+        gtk_label_set_text(GTK_LABEL(ns->net_pop_rx_rate_lbl),
+                           spinel::net_traffic::format_full_rate(snap.rx_bps).c_str());
+    }
+    if (ns->net_pop_tx_rate_lbl) {
+        gtk_label_set_text(GTK_LABEL(ns->net_pop_tx_rate_lbl),
+                           spinel::net_traffic::format_full_rate(snap.tx_bps).c_str());
+    }
+    if (ns->net_pop_rx_sess_lbl) {
+        std::string s = "本次 " + spinel::net_traffic::format_byte_volume(snap.session_rx_bytes);
+        gtk_label_set_text(GTK_LABEL(ns->net_pop_rx_sess_lbl), s.c_str());
+    }
+    if (ns->net_pop_tx_sess_lbl) {
+        std::string s = "本次 " + spinel::net_traffic::format_byte_volume(snap.session_tx_bytes);
+        gtk_label_set_text(GTK_LABEL(ns->net_pop_tx_sess_lbl), s.c_str());
+    }
+    if (ns->net_pop_peak_lbl) {
+        std::string p = "峰值 ↓ " + spinel::net_traffic::format_compact_rate(snap.peak_rx_bps) +
+                        "  ↑ " + spinel::net_traffic::format_compact_rate(snap.peak_tx_bps);
+        gtk_label_set_text(GTK_LABEL(ns->net_pop_peak_lbl), p.c_str());
+    }
+    if (ns->net_pop_chart_da) {
+        gtk_widget_queue_draw(ns->net_pop_chart_da);
+    }
+    if (ns->net_pop_ifaces_box) {
+        while (GtkWidget *c = gtk_widget_get_first_child(ns->net_pop_ifaces_box)) {
+            gtk_box_remove(GTK_BOX(ns->net_pop_ifaces_box), c);
+        }
+        if (snap.interfaces.empty()) {
+            GtkWidget *empty = gtk_label_new("未检测到活跃网络接口");
+            gtk_widget_add_css_class(empty, "spinel-clip-empty");
+            gtk_box_append(GTK_BOX(ns->net_pop_ifaces_box), empty);
+        } else {
+            size_t shown = 0;
+            for (const auto &it : snap.interfaces) {
+                if (++shown > 5) break;
+                GtkWidget *row = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+                gtk_widget_add_css_class(row, "spinel-net-iface-row");
+
+                GtkWidget *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+                GtkWidget *name_lbl = gtk_label_new(it.name.c_str());
+                gtk_widget_add_css_class(name_lbl, "spinel-clip-txt");
+                gtk_widget_set_halign(name_lbl, GTK_ALIGN_START);
+                GtkWidget *tag_lbl = gtk_label_new(net_iface_kind_label(it).c_str());
+                gtk_widget_add_css_class(tag_lbl, "spinel-net-iface-tag");
+                GtkWidget *rate_lbl = gtk_label_new(
+                    ("↓" + spinel::net_traffic::format_compact_rate(it.rx_bps) +
+                     " ↑" + spinel::net_traffic::format_compact_rate(it.tx_bps)).c_str());
+                gtk_widget_add_css_class(rate_lbl, "spinel-net-stat-sub");
+                gtk_widget_set_hexpand(rate_lbl, TRUE);
+                gtk_widget_set_halign(rate_lbl, GTK_ALIGN_END);
+                gtk_box_append(GTK_BOX(top), name_lbl);
+                gtk_box_append(GTK_BOX(top), tag_lbl);
+                gtk_box_append(GTK_BOX(top), rate_lbl);
+
+                std::string vol = "开机累计 下行 " + spinel::net_traffic::format_byte_volume(it.total_rx_bytes) +
+                                  " · 上行 " + spinel::net_traffic::format_byte_volume(it.total_tx_bytes);
+                GtkWidget *bot = gtk_label_new(vol.c_str());
+                gtk_widget_add_css_class(bot, "spinel-net-stat-sub");
+                gtk_widget_set_halign(bot, GTK_ALIGN_START);
+                gtk_box_append(GTK_BOX(row), top);
+                gtk_box_append(GTK_BOX(row), bot);
+                gtk_box_append(GTK_BOX(ns->net_pop_ifaces_box), row);
+            }
+        }
+    }
+}
+
+gboolean on_net_speed_tick(gpointer user_data) {
+    auto *ns = static_cast<NativeShellState *>(user_data);
+    if (!ns || !ns->bar_net_rx_lbl || !ns->bar_net_tx_lbl) return G_SOURCE_REMOVE;
+
+    const int64_t now_ms = g_get_monotonic_time() / 1000;
+    ns->last_net_snap = ns->net_sampler.sample_host(now_ms);
+    const auto &snap = ns->last_net_snap;
+
+    std::string rx_txt = "↓" + spinel::net_traffic::format_compact_rate(snap.rx_bps);
+    std::string tx_txt = "↑" + spinel::net_traffic::format_compact_rate(snap.tx_bps);
+    gtk_label_set_text(GTK_LABEL(ns->bar_net_rx_lbl), rx_txt.c_str());
+    gtk_label_set_text(GTK_LABEL(ns->bar_net_tx_lbl), tx_txt.c_str());
+
+    if (snap.rx_bps >= 10240.0) gtk_widget_add_css_class(ns->bar_net_rx_lbl, "active-rx");
+    else gtk_widget_remove_css_class(ns->bar_net_rx_lbl, "active-rx");
+    if (snap.tx_bps >= 10240.0) gtk_widget_add_css_class(ns->bar_net_tx_lbl, "active-tx");
+    else gtk_widget_remove_css_class(ns->bar_net_tx_lbl, "active-tx");
+
+    if (ns->bar_net_speed_btn) {
+        std::string tip = "实时网速  下载 " + spinel::net_traffic::format_full_rate(snap.rx_bps) +
+                          " · 上传 " + spinel::net_traffic::format_full_rate(snap.tx_bps);
+        if (!snap.primary_iface.empty()) {
+            tip += "\n活跃网卡: " + snap.primary_iface;
+            if (snap.has_tunnel_active) tip += "（已自动过滤隧道重复流量）";
+        }
+        tip += "\n点击查看 60 秒吞吐趋势与分接口流量";
+        gtk_widget_set_tooltip_text(ns->bar_net_speed_btn, tip.c_str());
+    }
+
+    if (ns->net_speed_popover && gtk_widget_get_visible(ns->net_speed_popover)) {
+        refresh_net_popover(ns);
+    }
     return G_SOURCE_CONTINUE;
 }
 
@@ -492,6 +689,150 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
     GtkWidget *right = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_set_halign(right, GTK_ALIGN_END);
     gtk_widget_set_valign(right, GTK_ALIGN_CENTER);
+
+    GtkWidget *net_spd_btn = gtk_menu_button_new();
+    gtk_menu_button_set_has_frame(GTK_MENU_BUTTON(net_spd_btn), FALSE);
+    gtk_widget_add_css_class(net_spd_btn, "spinel-bar-menubtn");
+    gtk_widget_add_css_class(net_spd_btn, "spinel-bar-netspeed-btn");
+    ns->bar_net_speed_btn = net_spd_btn;
+
+    GtkWidget *net_spd_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+    gtk_widget_set_valign(net_spd_row, GTK_ALIGN_CENTER);
+    ns->bar_net_rx_lbl = gtk_label_new("↓0B");
+    gtk_widget_add_css_class(ns->bar_net_rx_lbl, "spinel-bar-netspeed-rx");
+    gtk_label_set_width_chars(GTK_LABEL(ns->bar_net_rx_lbl), 7);
+    gtk_label_set_xalign(GTK_LABEL(ns->bar_net_rx_lbl), 1.0f);
+    ns->bar_net_tx_lbl = gtk_label_new("↑0B");
+    gtk_widget_add_css_class(ns->bar_net_tx_lbl, "spinel-bar-netspeed-tx");
+    gtk_label_set_width_chars(GTK_LABEL(ns->bar_net_tx_lbl), 7);
+    gtk_label_set_xalign(GTK_LABEL(ns->bar_net_tx_lbl), 1.0f);
+    gtk_box_append(GTK_BOX(net_spd_row), ns->bar_net_rx_lbl);
+    gtk_box_append(GTK_BOX(net_spd_row), ns->bar_net_tx_lbl);
+    gtk_menu_button_set_child(GTK_MENU_BUTTON(net_spd_btn), net_spd_row);
+    gtk_widget_set_tooltip_text(net_spd_btn, "实时网速（点击查看流量统计与接口详情）");
+
+    GtkWidget *net_pop = gtk_popover_new();
+    gtk_popover_set_has_arrow(GTK_POPOVER(net_pop), FALSE);
+    gtk_widget_add_css_class(net_pop, "spinel-ctx-popover");
+    GtkWidget *net_pop_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_set_size_request(net_pop_box, 320, -1);
+
+    GtkWidget *np_head = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget *np_title = gtk_label_new("实时网络流量");
+    gtk_widget_add_css_class(np_title, "spinel-clip-head");
+    gtk_widget_set_halign(np_title, GTK_ALIGN_START);
+    ns->net_pop_iface_lbl = gtk_label_new("采样中");
+    gtk_widget_add_css_class(ns->net_pop_iface_lbl, "spinel-net-iface-tag");
+    gtk_widget_set_hexpand(ns->net_pop_iface_lbl, TRUE);
+    gtk_widget_set_halign(ns->net_pop_iface_lbl, GTK_ALIGN_START);
+
+    GtkWidget *np_reset_btn = gtk_button_new_with_label("重置");
+    gtk_widget_add_css_class(np_reset_btn, "spinel-clip-clr");
+    gtk_widget_set_tooltip_text(np_reset_btn, "重置本次会话累计流量与峰值统计");
+    g_signal_connect(np_reset_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
+        auto *n = static_cast<NativeShellState *>(d);
+        if (!n) return;
+        n->net_sampler.reset_session();
+        on_net_speed_tick(n);
+        refresh_net_popover(n);
+    }), ns);
+
+    GtkWidget *np_mon_btn = gtk_button_new_with_label("监视器");
+    gtk_widget_add_css_class(np_mon_btn, "spinel-clip-clr");
+    gtk_widget_set_tooltip_text(np_mon_btn, "在系统监视器中查看详尽进程与网络面板");
+    g_signal_connect(np_mon_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
+        auto *n = static_cast<NativeShellState *>(d);
+        if (!n) return;
+        trigger_cmd(n->app_state, "monitor:open:procs");
+        if (n->net_speed_popover) gtk_popover_popdown(GTK_POPOVER(n->net_speed_popover));
+    }), ns);
+
+    GtkWidget *np_set_btn = gtk_button_new_with_label("设置");
+    gtk_widget_add_css_class(np_set_btn, "spinel-clip-clr");
+    gtk_widget_set_tooltip_text(np_set_btn, "打开 Wi-Fi 与网络设置");
+    g_signal_connect(np_set_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
+        auto *n = static_cast<NativeShellState *>(d);
+        if (!n) return;
+        trigger_cmd(n->app_state, "settings:open:wifi");
+        if (n->net_speed_popover) gtk_popover_popdown(GTK_POPOVER(n->net_speed_popover));
+    }), ns);
+
+    gtk_box_append(GTK_BOX(np_head), np_title);
+    gtk_box_append(GTK_BOX(np_head), ns->net_pop_iface_lbl);
+    gtk_box_append(GTK_BOX(np_head), np_reset_btn);
+    gtk_box_append(GTK_BOX(np_head), np_mon_btn);
+    gtk_box_append(GTK_BOX(np_head), np_set_btn);
+    gtk_box_append(GTK_BOX(net_pop_box), np_head);
+
+    GtkWidget *np_cards = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    auto make_stat_card = [&](const char *title, bool is_rx, GtkWidget *&out_val, GtkWidget *&out_sub) {
+        GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+        gtk_widget_add_css_class(card, "spinel-net-stat-card");
+        gtk_widget_set_hexpand(card, TRUE);
+        GtkWidget *t_lbl = gtk_label_new(title);
+        gtk_widget_add_css_class(t_lbl, "spinel-net-stat-title");
+        gtk_widget_set_halign(t_lbl, GTK_ALIGN_START);
+        out_val = gtk_label_new("0 B/s");
+        gtk_widget_add_css_class(out_val, "spinel-net-stat-val");
+        gtk_widget_add_css_class(out_val, is_rx ? "rx" : "tx");
+        gtk_widget_set_halign(out_val, GTK_ALIGN_START);
+        out_sub = gtk_label_new("本次 0 B");
+        gtk_widget_add_css_class(out_sub, "spinel-net-stat-sub");
+        gtk_widget_set_halign(out_sub, GTK_ALIGN_START);
+        gtk_box_append(GTK_BOX(card), t_lbl);
+        gtk_box_append(GTK_BOX(card), out_val);
+        gtk_box_append(GTK_BOX(card), out_sub);
+        gtk_box_append(GTK_BOX(np_cards), card);
+    };
+    make_stat_card("↓ 实时下载", true, ns->net_pop_rx_rate_lbl, ns->net_pop_rx_sess_lbl);
+    make_stat_card("↑ 实时上传", false, ns->net_pop_tx_rate_lbl, ns->net_pop_tx_sess_lbl);
+    gtk_box_append(GTK_BOX(net_pop_box), np_cards);
+
+    GtkWidget *np_trend_head = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget *np_trend_lbl = gtk_label_new("近 60 秒吞吐趋势");
+    gtk_widget_add_css_class(np_trend_lbl, "spinel-net-stat-sub");
+    gtk_widget_set_halign(np_trend_lbl, GTK_ALIGN_START);
+    ns->net_pop_peak_lbl = gtk_label_new("峰值 ↓ 0B  ↑ 0B");
+    gtk_widget_add_css_class(ns->net_pop_peak_lbl, "spinel-net-stat-sub");
+    gtk_widget_set_hexpand(ns->net_pop_peak_lbl, TRUE);
+    gtk_widget_set_halign(ns->net_pop_peak_lbl, GTK_ALIGN_END);
+    gtk_box_append(GTK_BOX(np_trend_head), np_trend_lbl);
+    gtk_box_append(GTK_BOX(np_trend_head), ns->net_pop_peak_lbl);
+    gtk_box_append(GTK_BOX(net_pop_box), np_trend_head);
+
+    ns->net_pop_chart_da = gtk_drawing_area_new();
+    gtk_widget_set_size_request(ns->net_pop_chart_da, -1, 64);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(ns->net_pop_chart_da), draw_net_sparkline, ns, nullptr);
+    gtk_box_append(GTK_BOX(net_pop_box), ns->net_pop_chart_da);
+
+    gtk_box_append(GTK_BOX(net_pop_box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    GtkWidget *np_if_title = gtk_label_new("网络接口");
+    gtk_widget_add_css_class(np_if_title, "spinel-clip-head");
+    gtk_widget_set_halign(np_if_title, GTK_ALIGN_START);
+    gtk_box_append(GTK_BOX(net_pop_box), np_if_title);
+
+    ns->net_pop_ifaces_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_box_append(GTK_BOX(net_pop_box), ns->net_pop_ifaces_box);
+
+    GtkWidget *np_pin_btn = gtk_button_new_with_label("固定桌面网速微件");
+    gtk_widget_add_css_class(np_pin_btn, "spinel-ctx-item");
+    g_signal_connect(np_pin_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
+        auto *n = static_cast<NativeShellState *>(d);
+        if (!n) return;
+        trigger_cmd(n->app_state, "widget:add:net_speed");
+        if (n->net_speed_popover) gtk_popover_popdown(GTK_POPOVER(n->net_speed_popover));
+    }), ns);
+    gtk_box_append(GTK_BOX(net_pop_box), np_pin_btn);
+
+    gtk_popover_set_child(GTK_POPOVER(net_pop), net_pop_box);
+    ns->net_speed_popover = net_pop;
+    g_signal_connect(net_pop, "show", G_CALLBACK(+[](GtkWidget *, gpointer d) {
+        auto *n = static_cast<NativeShellState *>(d);
+        if (!n) return;
+        native_shell_set_cc_visible(n->app_state, false);
+        refresh_net_popover(n);
+    }), ns);
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(net_spd_btn), net_pop);
 
     GtkWidget *mem_btn = make_cmd_button(state, nullptr, "spinel-bar-pill-btn", "monitor:open:procs");
     ns->bar_mem_lbl = gtk_label_new("--");
@@ -956,6 +1297,7 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
     GtkWidget *pills_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     gtk_widget_set_valign(pills_box, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(pills_box), ns->bar_sandbox_btn);
+    gtk_box_append(GTK_BOX(pills_box), ns->bar_net_speed_btn);
     gtk_box_append(GTK_BOX(pills_box), mem_btn);
     gtk_box_append(GTK_BOX(pills_box), ime_btn);
 
@@ -990,6 +1332,7 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
         g_object_set_data_full(G_OBJECT(ns->bar_sandbox_btn), "spinel-cmd", g_strdup("launcher:toggle"), g_free);
         gtk_widget_set_tooltip_text(ns->bar_sandbox_btn, "当前处于隔离平行沙箱桌面（点击搜索应用）");
         gtk_widget_set_visible(ns->bar_sandbox_btn, TRUE);
+        gtk_widget_set_visible(ns->bar_net_speed_btn, FALSE);
         gtk_widget_set_visible(mem_btn, FALSE);
         gtk_widget_set_visible(clip_btn, FALSE);
         gtk_widget_set_visible(sep1, FALSE);
@@ -1009,6 +1352,10 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
     gtk_window_set_child(win, root);
 
     ns->bar_win = win;
+    if (!sb) {
+        on_net_speed_tick(ns);
+        ns->net_speed_timer_id = g_timeout_add_seconds(1, on_net_speed_tick, ns);
+    }
     const ClockFormatConfig &init_cfg = cached_clock_cfg(true);
     on_clock_tick(ns);
     ns->clock_timer_id = g_timeout_add_seconds(init_cfg.show_seconds ? 1 : 5, on_clock_tick, ns);
