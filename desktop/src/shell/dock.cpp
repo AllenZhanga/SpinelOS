@@ -1,4 +1,5 @@
 #include "shell_internal.hpp"
+#include "dock_geometry.hpp"
 #include "icon_resolver.hpp"
 #include "window_identity.hpp"
 #include "common.hpp"
@@ -18,8 +19,6 @@ namespace shell_internal {
 
 namespace {
 
-constexpr double kDockHeight = 124.0;
-constexpr double kDockBottomPad = 6.0;
 constexpr double kDockIconBase = 48.0;
 constexpr double kDockGap = 10.0;
 constexpr double kDockPadX = 16.0;
@@ -94,28 +93,92 @@ void compute_dock_layout(const NativeShellState *ns,
     }
 }
 
-void update_dock_input_region(NativeShellState *ns) {
+void update_dock_input_region(NativeShellState *ns,
+                              bool force = false,
+                              int override_w = 0,
+                              int override_h = 0,
+                              bool from_layout = false);
+
+void disconnect_dock_surface_layout(NativeShellState *ns) {
+    if (!ns) return;
+    if (ns->dock_input_surface) {
+        if (ns->dock_surface_layout_sig_id != 0 &&
+            g_signal_handler_is_connected(ns->dock_input_surface, ns->dock_surface_layout_sig_id)) {
+            g_signal_handler_disconnect(ns->dock_input_surface, ns->dock_surface_layout_sig_id);
+        }
+        g_object_remove_weak_pointer(
+            G_OBJECT(ns->dock_input_surface),
+            reinterpret_cast<gpointer *>(&ns->dock_input_surface));
+        ns->dock_input_surface = nullptr;
+    }
+    ns->dock_surface_layout_sig_id = 0;
+    ns->dock_input_rect_x = -1;
+    ns->dock_input_rect_y = -1;
+    ns->dock_input_rect_w = -1;
+    ns->dock_input_rect_h = -1;
+}
+
+void on_dock_surface_layout_after(GdkSurface *, int width, int height, gpointer user_data) {
+    update_dock_input_region(static_cast<NativeShellState *>(user_data), true, width, height, true);
+}
+
+void ensure_dock_surface_layout_hook(NativeShellState *ns, GdkSurface *surf) {
+    if (!ns || !surf) return;
+    if (ns->dock_input_surface == surf && ns->dock_surface_layout_sig_id != 0) return;
+    disconnect_dock_surface_layout(ns);
+    ns->dock_input_surface = surf;
+    g_object_add_weak_pointer(
+        G_OBJECT(surf),
+        reinterpret_cast<gpointer *>(&ns->dock_input_surface));
+    ns->dock_surface_layout_sig_id = g_signal_connect_after(
+        surf, "layout", G_CALLBACK(on_dock_surface_layout_after), ns);
+}
+
+void update_dock_input_region(NativeShellState *ns,
+                              bool force,
+                              int override_w,
+                              int override_h,
+                              bool from_layout) {
     if (!ns || !ns->dock_win || !ns->dock_da) return;
     GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(ns->dock_win));
     if (!surf) return;
+    ensure_dock_surface_layout_hook(ns, surf);
 
-    bool popover_open = ns->dock_popover && gtk_widget_get_visible(ns->dock_popover);
-    if (ns->dock_mode == "autohide" && !ns->dock_revealed && !ns->drag_active && !popover_open) {
-        int w = std::max(ns->dock_width, gtk_widget_get_width(ns->dock_da));
-        double pill_x = 0.0, pill_w = 0.0;
-        std::vector<double> centers;
-        compute_dock_layout(ns, w, pill_x, pill_w, centers);
-        cairo_rectangle_int_t rect{
-            std::max(0, static_cast<int>(std::floor(pill_x)) - 6),
-            static_cast<int>(kDockHeight) - 6,
-            std::clamp(static_cast<int>(std::ceil(pill_w)) + 12, 120, w),
-            6
-        };
-        cairo_region_t *reg = cairo_region_create_rectangle(&rect);
-        gdk_surface_set_input_region(surf, reg);
-        cairo_region_destroy(reg);
-    } else {
-        gdk_surface_set_input_region(surf, nullptr);
+    int w = override_w > 0 ? override_w : gtk_widget_get_width(ns->dock_da);
+    if (w <= 0) w = ns->dock_width;
+    int h = override_h > 0 ? override_h : gtk_widget_get_height(ns->dock_da);
+    if (h <= 0) h = static_cast<int>(kDockHeight);
+
+    double pill_x = 0.0, pill_w = 0.0;
+    std::vector<double> centers;
+    compute_dock_layout(ns, w, pill_x, pill_w, centers);
+
+    const bool popover_open = ns->dock_popover && gtk_widget_get_visible(ns->dock_popover);
+    const bool autohide_collapsed =
+        (ns->dock_mode == "autohide" && !ns->dock_revealed && !ns->drag_active && !popover_open);
+    const DockInputRect r = compute_dock_input_rect(w, h, pill_x, pill_w, autohide_collapsed);
+    if (r.width <= 0 || r.height <= 0) return;
+
+    if (!force &&
+        r.x == ns->dock_input_rect_x &&
+        r.y == ns->dock_input_rect_y &&
+        r.width == ns->dock_input_rect_w &&
+        r.height == ns->dock_input_rect_h) {
+        return;
+    }
+
+    ns->dock_input_rect_x = r.x;
+    ns->dock_input_rect_y = r.y;
+    ns->dock_input_rect_w = r.width;
+    ns->dock_input_rect_h = r.height;
+
+    cairo_rectangle_int_t rect{r.x, r.y, r.width, r.height};
+    cairo_region_t *reg = cairo_region_create_rectangle(&rect);
+    gdk_surface_set_input_region(surf, reg);
+    cairo_region_destroy(reg);
+
+    if (!from_layout && ns->dock_da) {
+        gtk_widget_queue_draw(ns->dock_da);
     }
 }
 
@@ -171,10 +234,10 @@ gboolean on_dock_anim_tick(gpointer user_data) {
         ns->dock_hide_progress = target_hide;
     }
 
+    update_dock_input_region(ns);
     if (ns->dock_da) gtk_widget_queue_draw(ns->dock_da);
     if (!moving) {
         ns->dock_anim_timer = 0;
-        update_dock_input_region(ns);
         return G_SOURCE_REMOVE;
     }
     return G_SOURCE_CONTINUE;
@@ -203,6 +266,7 @@ void schedule_dock_hide_if_needed(NativeShellState *ns) {
         bool popover_open = n->dock_popover && gtk_widget_get_visible(n->dock_popover);
         if (n->dock_mode == "autohide" && !n->drag_active && !popover_open) {
             n->dock_revealed = false;
+            update_dock_input_region(n);
             ensure_dock_anim(n);
         }
         return G_SOURCE_REMOVE;
@@ -213,7 +277,7 @@ void apply_dock_mode_state(NativeShellState *ns) {
     if (!ns) return;
     cancel_dock_hide_grace(ns);
     if (ns->dock_win) {
-        gtk_layer_set_exclusive_zone(ns->dock_win, ns->dock_mode == "autohide" ? 0 : 74);
+        gtk_layer_set_exclusive_zone(ns->dock_win, ns->dock_mode == "autohide" ? 0 : kDockExclusiveZone);
     }
     if (ns->dock_mode != "autohide") {
         ns->dock_revealed = true;
@@ -224,7 +288,7 @@ void apply_dock_mode_state(NativeShellState *ns) {
     if (ns->dock_mode != "magnify") {
         ns->hover_index = -1;
     }
-    update_dock_input_region(ns);
+    update_dock_input_region(ns, true);
     ensure_dock_anim(ns);
 }
 
@@ -453,7 +517,7 @@ void draw_dock_cb(GtkDrawingArea *, cairo_t *cr, int w, int h, gpointer user_dat
     std::vector<double> centers;
     compute_dock_layout(ns, w, pill_x, pill_w, centers);
 
-    double pill_h = 66.0;
+    double pill_h = kDockPillHeight;
     double pill_y = h - kDockBottomPad - pill_h;
     double pill_rad = 20.0;
     double y_shift = ns->dock_hide_progress * 78.0;
@@ -592,7 +656,7 @@ int hit_test_dock(const NativeShellState *ns, double x, double y) {
     if (ns->dock_mode == "autohide" && !ns->dock_revealed) return -1;
     int w = gtk_widget_get_width(ns->dock_da);
     int h = gtk_widget_get_height(ns->dock_da);
-    if (y < h - 78.0 || y > h - 2.0) return -1;
+    if (y < h - kDockBottomPad - kDockPillHeight - 4.0 || y > h) return -1;
 
     double pill_x = 0.0, pill_w = 0.0;
     std::vector<double> centers;
@@ -715,6 +779,7 @@ void show_dock_context_menu(NativeShellState *ns, int idx, double x) {
         gtk_widget_add_css_class(pop, "spinel-ctx-popover");
         g_signal_connect(pop, "closed", G_CALLBACK(+[](GtkPopover *, gpointer d) {
             auto *n = static_cast<NativeShellState *>(d);
+            update_dock_input_region(n);
             schedule_dock_hide_if_needed(n);
         }), ns);
 
@@ -809,11 +874,12 @@ void show_dock_context_menu(NativeShellState *ns, int idx, double x) {
     std::vector<double> centers;
     compute_dock_layout(ns, w, pill_x, pill_w, centers);
     double anchor_x = (idx >= 0 && idx < static_cast<int>(centers.size())) ? centers[idx] : x;
-    double pill_y = h - kDockBottomPad - 66.0;
+    double pill_y = h - kDockBottomPad - kDockPillHeight;
 
     GdkRectangle rect{static_cast<int>(std::round(anchor_x)), static_cast<int>(std::round(pill_y)), 1, 1};
     gtk_popover_set_pointing_to(GTK_POPOVER(ns->dock_popover), &rect);
     gtk_popover_popup(GTK_POPOVER(ns->dock_popover));
+    update_dock_input_region(ns);
     gtk_widget_queue_draw(ns->dock_da);
 }
 
@@ -896,6 +962,7 @@ void on_dock_drag_update(GtkGestureDrag *, double offset_x, double offset_y, gpo
         if (std::hypot(offset_x, offset_y) < 7.0) return;
         ns->drag_active = true;
         ns->hover_index = -1;
+        update_dock_input_region(ns);
     }
 
     int w = gtk_widget_get_width(ns->dock_da);
@@ -939,6 +1006,7 @@ void finish_dock_drag(NativeShellState *ns, bool save_if_dragged) {
         ns->drag_just_finished = true;
         if (save_if_dragged) save_dock_pins(ns);
         rebuild_dock_items(ns, list_tracked_windows());
+        update_dock_input_region(ns);
         ensure_dock_anim(ns);
     }
 }
@@ -1113,8 +1181,8 @@ void rebuild_dock_items(NativeShellState *ns, const std::vector<TrackedWindowInf
         ns->dock_width = target_w;
         gtk_widget_set_size_request(ns->dock_da, target_w, static_cast<int>(kDockHeight));
         gtk_window_set_default_size(ns->dock_win, target_w, static_cast<int>(kDockHeight));
-        update_dock_input_region(ns);
     }
+    update_dock_input_region(ns);
     if (need_anim) ensure_dock_anim(ns);
     if (ns->dock_da) gtk_widget_queue_draw(ns->dock_da);
 }
@@ -1135,11 +1203,17 @@ void build_native_dock(GtkApplication *app, NativeShellState *ns) {
     gtk_layer_set_layer(win, GTK_LAYER_SHELL_LAYER_TOP);
     gtk_layer_set_anchor(win, GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
     gtk_layer_set_margin(win, GTK_LAYER_SHELL_EDGE_BOTTOM, static_cast<int>(kDockBottomPad));
-    gtk_layer_set_exclusive_zone(win, ns->dock_mode == "autohide" ? 0 : 74);
+    gtk_layer_set_exclusive_zone(win, ns->dock_mode == "autohide" ? 0 : kDockExclusiveZone);
     gtk_layer_set_keyboard_mode(win, GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
 
     g_signal_connect_after(win, "map", G_CALLBACK(+[](GtkWidget *, gpointer d) {
-        update_dock_input_region(static_cast<NativeShellState *>(d));
+        update_dock_input_region(static_cast<NativeShellState *>(d), true);
+    }), ns);
+    g_signal_connect(win, "unmap", G_CALLBACK(+[](GtkWidget *, gpointer d) {
+        disconnect_dock_surface_layout(static_cast<NativeShellState *>(d));
+    }), ns);
+    g_signal_connect(win, "destroy", G_CALLBACK(+[](GtkWidget *, gpointer d) {
+        disconnect_dock_surface_layout(static_cast<NativeShellState *>(d));
     }), ns);
 
     ns->dock_da = gtk_drawing_area_new();

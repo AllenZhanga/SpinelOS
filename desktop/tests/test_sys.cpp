@@ -5,6 +5,7 @@
 #include "ime/control.hpp"
 #include "net_traffic.hpp"
 #include "phone_drop.hpp"
+#include "shell/dock_geometry.hpp"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -1107,6 +1108,28 @@ void test_phone_drop_engine() {
     fs::remove_all(tmp_dir, ec);
 }
 
+void test_dock_input_region_geometry() {
+    using namespace shell_internal;
+
+    // 1. Visible dock (`magnify` / `fixed` / revealed `autohide`): input region wraps only the visible pill
+    //    and stops strictly below the maximized window bottom (surface_h - kDockExclusiveZone == 50).
+    const DockInputRect vis = compute_dock_input_rect(1110, 124, 131.0, 848.0, false);
+    EXPECT((vis == DockInputRect{131, 52, 848, 72}));
+    EXPECT(vis.y > static_cast<int>(kDockHeight) - kDockExclusiveZone);
+
+    // 2. Autohide collapsed: only a 6px bottom reveal strip along the pill width.
+    const DockInputRect hidden = compute_dock_input_rect(1110, 124, 131.0, 848.0, true);
+    EXPECT((hidden == DockInputRect{125, 118, 860, 6}));
+
+    // 3. Edge clamping & degenerate surface sizes.
+    const DockInputRect clamped = compute_dock_input_rect(400, 124, -12.4, 500.2, false);
+    EXPECT((clamped == DockInputRect{0, 52, 400, 72}));
+    const DockInputRect collapsed_narrow = compute_dock_input_rect(100, 124, 10.0, 20.0, true);
+    EXPECT((collapsed_narrow == DockInputRect{4, 118, 96, 6}));
+    EXPECT((compute_dock_input_rect(0, 124, 10.0, 200.0, false) == DockInputRect{0, 0, 0, 0}));
+    EXPECT((compute_dock_input_rect(400, 0, 10.0, 200.0, false) == DockInputRect{0, 0, 0, 0}));
+}
+
 }  // namespace
 
 void run_sys_tests() {
@@ -1120,6 +1143,7 @@ void run_sys_tests() {
     test_display_persistence_and_restore();
     test_net_traffic_sampler();
     test_phone_drop_engine();
+    test_dock_input_region_geometry();
 }
 
 void run_native_ime_controls() {

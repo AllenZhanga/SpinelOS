@@ -220,6 +220,12 @@ struct NativeShellState {
     double dock_hide_progress = 0.0;    // 0.0 = visible, 1.0 = hidden off bottom
     guint dock_autohide_timer = 0;
     guint dock_hide_grace_timer = 0;
+    GdkSurface *dock_input_surface = nullptr;
+    gulong dock_surface_layout_sig_id = 0;
+    int dock_input_rect_x = -1;
+    int dock_input_rect_y = -1;
+    int dock_input_rect_w = -1;
+    int dock_input_rect_h = -1;
 
     struct LaunchingApp {
         std::string key;
