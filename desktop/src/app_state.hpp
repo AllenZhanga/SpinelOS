@@ -58,6 +58,9 @@ struct AppState {
     WebKitWebView *monitor_view = nullptr;
     bool memory_cleanup_running = false;
 
+    GtkWindow *drop_win = nullptr;
+    WebKitWebView *drop_view = nullptr;
+
     GtkWindow *surface_win = nullptr;
     WebKitWebView *surface_view = nullptr;
     std::string active_surface_id;

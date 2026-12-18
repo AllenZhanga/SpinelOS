@@ -2030,6 +2030,93 @@
     </div>
   </section>
 
+  <!-- 5c. Standalone Spinel Drop Phone Transfer Window (?mode=drop) -->
+  <section id="app-drop" class="app-window hidden">
+    <header class="win-toolbar">
+      <div class="bt-head-left" style="gap: 12px;">
+        <div>
+          <h2>手机快传</h2>
+          <p class="brand-sub">局域网扫码互传图片、原文件与双向文本，无需在手机安装任何 App</p>
+        </div>
+        <span id="drop-status-chip" class="status-chip">准备中...</span>
+      </div>
+      <div class="footer-actions nowrap">
+        <button type="button" class="btn small primary" data-cmd="drop:pick-files">发送文件给手机</button>
+        <button type="button" class="btn small" data-cmd="drop:open-dir">打开接收目录</button>
+        <button type="button" class="btn small" id="btn-drop-toggle" data-cmd="drop:toggle">停止服务</button>
+      </div>
+    </header>
+    <div class="win-body">
+      <div id="drop-feedback" class="feedback-banner hidden" role="status" style="margin-bottom: 12px;"></div>
+      <div class="drop-layout">
+        <div class="drop-col">
+          <section class="set-card">
+            <div class="sub-panel-head">
+              <strong>手机扫码连接</strong>
+              <div class="footer-actions nowrap">
+                <select id="drop-ip-select" class="select-input hidden" aria-label="选择局域网网卡 IP"></select>
+                <button type="button" class="btn small icon-btn" data-cmd="drop:regen-token" title="刷新访问口令与二维码" aria-label="刷新口令">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.5"/><path d="M13 2.5v3h-3"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="drop-qr-wrap">
+              <div id="drop-qr-box" class="drop-qr-box" aria-label="手机快传连接二维码"></div>
+            </div>
+            <div class="drop-url-bar">
+              <code id="drop-url-text" class="drop-url-code">正在获取局域网地址...</code>
+              <button type="button" class="btn small" id="btn-drop-copy-url">复制链接</button>
+            </div>
+            <p class="muted-hint" style="margin: 0;">请确认手机与电脑连接在同一 Wi-Fi / 局域网，使用手机相机或浏览器扫码即可打开传图与传文件页面。</p>
+          </section>
+
+          <section class="set-card">
+            <div class="sub-panel-head">
+              <strong>双向文字 / 链接互传</strong>
+              <button type="button" class="btn small" data-cmd="drop:send-clipboard" title="读取当前电脑剪贴板文字发送到手机">发剪贴板</button>
+            </div>
+            <div class="drop-text-composer">
+              <input type="text" id="drop-text-input" class="search-input" placeholder="输入文字或网址发送到手机..." />
+              <button type="button" class="btn small primary" id="btn-drop-send-text">发送</button>
+            </div>
+            <div id="drop-msg-list" class="drop-msg-list">
+              <div class="muted-hint">暂无互传文本（电脑发出的文字或手机发来的链接都会显示在此）</div>
+            </div>
+          </section>
+        </div>
+
+        <div class="drop-col">
+          <section class="set-card">
+            <div class="sub-panel-head">
+              <strong>发送给手机（扫码即可下载）</strong>
+              <div class="footer-actions nowrap">
+                <button type="button" class="btn small" data-cmd="drop:pick-files">添加文件</button>
+                <button type="button" class="btn small ghost" data-cmd="drop:clear-shared">清空</button>
+              </div>
+            </div>
+            <div id="drop-shared-list" class="drop-file-list">
+              <div class="muted-hint">点击「添加文件」或在 Spinel Files 右键文件选「发送到手机…」，手机端即可直接浏览图片和下载原文件。</div>
+            </div>
+          </section>
+
+          <section class="set-card">
+            <div class="sub-panel-head">
+              <div class="drop-recv-head">
+                <strong>手机发来的文件</strong>
+                <span id="drop-save-dir" class="muted-hint">~/Downloads/SpinelDrop</span>
+              </div>
+              <button type="button" class="btn small" data-cmd="drop:pick-dir">更改目录</button>
+            </div>
+            <div id="drop-active-uploads" class="drop-file-list hidden"></div>
+            <div id="drop-received-list" class="drop-file-list">
+              <div class="muted-hint">暂无收到的手机文件 · 手机网页选图上传后会自动保存到上方目录</div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- 5b. Standalone Spinel Doctor Health Check Window (?mode=doctor) -->
   <section id="app-doctor" class="app-window hidden">
     <header class="win-toolbar">
@@ -2619,6 +2706,7 @@
   <script defer src="js/settings_monitor_doctor.js"></script>
   <script defer src="js/settings_locale_time.js"></script>
   <script defer src="js/installer_welcome.js"></script>
+  <script defer src="js/phone_drop.js"></script>
   <script defer src="js/surface.js"></script>
 </body>
 </html>

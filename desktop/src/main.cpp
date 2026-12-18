@@ -19,6 +19,7 @@
 #include "ai/task_inbox.hpp"
 #include "app_store.hpp"
 #include "installer.hpp"
+#include "phone_drop.hpp"
 #include <malloc.h>
 #include <thread>
 #include <webkit/webkit.h>
@@ -154,6 +155,9 @@ void notify_dbus_action(const char *bus_name,
 
 #if SPINEL_HAS_WEBKIT
 
+spinel::drop::PhoneDropServer g_phone_drop;
+guint g_drop_timer_id = 0;
+
 struct AppWindowSlotCtx {
     AppState *state = nullptr;
     GtkWindow **win_slot = nullptr;
@@ -263,6 +267,13 @@ void on_app_window_destroy(GtkWidget *, gpointer user_data) {
     if (ctx) {
         if (ctx->state && ctx->view_slot == &ctx->state->settings_view) {
             stop_audio_tests(ctx->state);
+        }
+        if (ctx->state && ctx->view_slot == &ctx->state->drop_view) {
+            if (g_drop_timer_id) {
+                g_source_remove(g_drop_timer_id);
+                g_drop_timer_id = 0;
+            }
+            g_phone_drop.stop();
         }
         if (ctx->state && ctx->view_slot == &ctx->state->surface_view) {
             if (!ctx->state->surface_submitted && !ctx->state->active_surface_id.empty()) {
@@ -399,6 +410,253 @@ void open_monitor_window(AppState *state, const std::string &tab) {
     }
     push_theme_state(state);
     push_telemetry_to_view(state->monitor_view);
+}
+
+void push_phone_drop_state(AppState *state) {
+    if (!state || !state->drop_view) return;
+    std::string payload = g_phone_drop.snapshot_json();
+    eval_js(state->drop_view,
+            "window.__spinelDropState && window.__spinelDropState(" + payload + ");");
+}
+
+void emit_drop_feedback(AppState *state, bool ok, const std::string &msg) {
+    if (!state || !state->drop_view) return;
+    eval_js(state->drop_view,
+            "window.__spinelDropFeedback && window.__spinelDropFeedback(" +
+                std::string(ok ? "true" : "false") + ",\"" + json_escape(msg) + "\");");
+}
+
+std::vector<std::string> parse_drop_share_paths(const std::string &payload) {
+    std::vector<std::string> out;
+    std::string trimmed = trim_copy(payload);
+    if (trimmed.empty()) return out;
+    if (trimmed.find('\n') == std::string::npos && trimmed.rfind("drop:", 0) != 0) {
+        out.push_back(trimmed);
+        return out;
+    }
+    std::istringstream iss(payload);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("drop:share:", 0) == 0) {
+            std::string p = trim_copy(line.substr(11));
+            if (!p.empty()) out.push_back(p);
+        } else if (line.rfind("path=", 0) == 0) {
+            std::string p = trim_copy(line.substr(5));
+            if (!p.empty()) out.push_back(p);
+        }
+    }
+    return out;
+}
+
+void open_drop_window(AppState *state, const std::string &payload) {
+    if (!state) return;
+    bool existed = (state->drop_win != nullptr);
+    g_phone_drop.set_on_file_received([](const spinel::drop::ReceivedFile &rf) {
+        if (has_executable("notify-send")) {
+            spawn_argv_detached({
+                "notify-send",
+                "-a", "手机快传",
+                "收到来自手机的文件",
+                rf.name + "（已保存到 " + rf.path + "）"
+            });
+        }
+    });
+    if (!g_phone_drop.snapshot().running) {
+        g_phone_drop.start();
+    }
+    for (const auto &p : parse_drop_share_paths(payload)) {
+        g_phone_drop.add_shared_file(p);
+    }
+
+    ensure_app_window(state, &state->drop_win, &state->drop_view,
+                      "手机快传 · Spinel Drop", "?mode=drop", 920, 650);
+    if (g_drop_timer_id == 0) {
+        g_drop_timer_id = g_timeout_add_seconds(1, +[](gpointer d) -> gboolean {
+            auto *st = static_cast<AppState *>(d);
+            if (!st || st->shutting_down.load() || !st->drop_view) {
+                g_drop_timer_id = 0;
+                return G_SOURCE_REMOVE;
+            }
+            push_phone_drop_state(st);
+            return G_SOURCE_CONTINUE;
+        }, state);
+    }
+    if (existed) {
+        push_theme_state(state);
+        push_phone_drop_state(state);
+    }
+}
+
+void handle_drop_action(AppState *state, const std::string &action, const std::string &payload) {
+    if (!state) return;
+    if (action == "state") {
+        if (!g_phone_drop.snapshot().running) {
+            g_phone_drop.start();
+        }
+        push_theme_state(state);
+        push_phone_drop_state(state);
+        return;
+    }
+    if (action == "toggle") {
+        if (g_phone_drop.snapshot().running) {
+            g_phone_drop.stop();
+        } else {
+            g_phone_drop.start();
+        }
+        push_phone_drop_state(state);
+        return;
+    }
+    if (action == "regen-token") {
+        g_phone_drop.regenerate_token();
+        push_phone_drop_state(state);
+        emit_drop_feedback(state, true, "已刷新访问口令与二维码，旧链接已失效。");
+        return;
+    }
+    if (action == "select-ip") {
+        g_phone_drop.set_selected_ip(payload);
+        push_phone_drop_state(state);
+        return;
+    }
+    if (action == "remove-shared") {
+        g_phone_drop.remove_shared_file(payload);
+        push_phone_drop_state(state);
+        return;
+    }
+    if (action == "clear-shared") {
+        g_phone_drop.clear_shared_files();
+        push_phone_drop_state(state);
+        return;
+    }
+    if (action == "open-dir") {
+        std::string dir = g_phone_drop.snapshot().save_dir;
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        if (has_executable("spinel-files")) {
+            spawn_argv_detached({"spinel-files", dir});
+        } else {
+            spawn_argv_detached({"xdg-open", dir});
+        }
+        return;
+    }
+    if (action == "open-received") {
+        auto snap = g_phone_drop.snapshot();
+        for (const auto &rf : snap.received_files) {
+            if (rf.id == payload) {
+                if (has_executable("xdg-open")) {
+                    spawn_argv_detached({"xdg-open", rf.path});
+                } else if (has_executable("spinel-files")) {
+                    spawn_argv_detached({"spinel-files", fs::path(rf.path).parent_path().string()});
+                }
+                return;
+            }
+        }
+        emit_drop_feedback(state, false, "未找到该文件记录，可能已被移动或清理。");
+        return;
+    }
+    if (action == "send-text") {
+        std::string txt = payload;
+        if (txt.rfind("drop:send-text\n", 0) == 0) {
+            size_t pos = txt.find("text=");
+            txt = (pos != std::string::npos) ? txt.substr(pos + 5) : "";
+        }
+        txt = trim_copy(txt);
+        if (txt.empty()) return;
+        g_phone_drop.add_pc_text(txt);
+        push_phone_drop_state(state);
+        emit_drop_feedback(state, true, "文本已发送至手机页面。");
+        return;
+    }
+    if (action == "send-clipboard") {
+        if (!has_executable("wl-paste")) {
+            emit_drop_feedback(state, false, "未找到 wl-paste，无法读取系统剪贴板。");
+            return;
+        }
+        std::string clip_out;
+        int rc = 1;
+        if (!run_argv_capture({"wl-paste", "--no-newline"}, clip_out, rc) || rc != 0 || trim_copy(clip_out).empty()) {
+            emit_drop_feedback(state, false, "当前系统剪贴板没有可发送的文本。");
+            return;
+        }
+        g_phone_drop.add_pc_text(clip_out);
+        push_phone_drop_state(state);
+        emit_drop_feedback(state, true, "已将当前剪贴板文本发送到手机。");
+        return;
+    }
+    if (action == "copy-text") {
+        std::string txt = g_phone_drop.get_message_text(payload);
+        if (txt.empty()) return;
+        if (has_executable("wl-copy")) {
+            std::string out;
+            int rc = 1;
+            if (run_argv_stdin_capture({"wl-copy"}, txt, out, rc) && rc == 0) {
+                emit_drop_feedback(state, true, "已复制到电脑剪贴板。");
+                return;
+            }
+        }
+        emit_drop_feedback(state, false, "复制到剪贴板失败。");
+        return;
+    }
+    if (action == "pick-files") {
+        GtkFileDialog *dlg = gtk_file_dialog_new();
+        gtk_file_dialog_set_title(dlg, "选择要发送到手机的图片或文件");
+        gtk_file_dialog_open_multiple(dlg, state->drop_win, nullptr,
+            +[](GObject *src, GAsyncResult *res, gpointer data) {
+                auto *st = static_cast<AppState *>(data);
+                GListModel *model = gtk_file_dialog_open_multiple_finish(GTK_FILE_DIALOG(src), res, nullptr);
+                if (model) {
+                    guint n = g_list_model_get_n_items(model);
+                    int added = 0;
+                    for (guint i = 0; i < n; ++i) {
+                        GFile *f = G_FILE(g_list_model_get_item(model, i));
+                        if (f) {
+                            char *path = g_file_get_path(f);
+                            if (path && *path && g_phone_drop.add_shared_file(path)) ++added;
+                            g_free(path);
+                            g_object_unref(f);
+                        }
+                    }
+                    g_object_unref(model);
+                    if (st && !st->shutting_down.load()) {
+                        push_phone_drop_state(st);
+                        if (added > 0) {
+                            emit_drop_feedback(st, true, "已添加 " + std::to_string(added) + " 个文件到发送列表，手机扫码即可下载。");
+                        }
+                    }
+                }
+            }, state);
+        g_object_unref(dlg);
+        return;
+    }
+    if (action == "pick-dir") {
+        GtkFileDialog *dlg = gtk_file_dialog_new();
+        gtk_file_dialog_set_title(dlg, "选择手机上传文件的保存目录");
+        std::string cur = g_phone_drop.snapshot().save_dir;
+        std::error_code ec;
+        GFile *init_folder = g_file_new_for_path(
+            fs::is_directory(cur, ec) ? cur.c_str() : home_dir().c_str());
+        gtk_file_dialog_set_initial_folder(dlg, init_folder);
+        g_object_unref(init_folder);
+        gtk_file_dialog_select_folder(dlg, state->drop_win, nullptr,
+            +[](GObject *src, GAsyncResult *res, gpointer data) {
+                auto *st = static_cast<AppState *>(data);
+                GFile *folder = gtk_file_dialog_select_folder_finish(GTK_FILE_DIALOG(src), res, nullptr);
+                if (folder) {
+                    char *path = g_file_get_path(folder);
+                    if (path && *path) {
+                        g_phone_drop.set_save_dir(path);
+                    }
+                    g_free(path);
+                    g_object_unref(folder);
+                    if (st && !st->shutting_down.load()) {
+                        push_phone_drop_state(st);
+                        emit_drop_feedback(st, true, "已更新接收保存目录。");
+                    }
+                }
+            }, state);
+        g_object_unref(dlg);
+        return;
+    }
 }
 
 void resolve_surface_on_bus(const std::string &sid,
@@ -981,6 +1239,9 @@ void open_monitor_window(AppState *, const std::string &tab) {
     std::string arg = (tab == "logs:mcp") ? "logs:mcp" : (tab == "logs" ? "logs" : "procs");
     launch_webui_cmd("monitor:open:" + arg);
 }
+void open_drop_window(AppState *, const std::string &payload) {
+    launch_webui_cmd(payload.empty() ? "drop:open" : payload);
+}
 void open_surface_window(AppState *, const std::string &surface_id) {
     std::string sid = trim_copy(surface_id);
     if (!sid.empty()) launch_webui_cmd("surface:open:" + sid);
@@ -1249,6 +1510,7 @@ void handle_shell_command(AppState *state, const std::string &cmd) {
     actions.open_guide = open_guide_window;
     actions.open_doctor = open_doctor_window;
     actions.open_monitor = open_monitor_window;
+    actions.open_drop = open_drop_window;
     actions.open_surface = open_surface_window;
     actions.run_intent = run_intent_action;
     actions.push_all_telemetry = push_all_telemetry;
@@ -1265,6 +1527,7 @@ void handle_shell_command(AppState *state, const std::string &cmd) {
     actions.surface_submit = handle_surface_submit;
     actions.batch_undo = handle_batch_undo;
     actions.ai_engine_action = handle_ai_engine_action;
+    actions.drop_action = handle_drop_action;
     actions.close_welcome = +[](AppState *s) {
         if (s && s->welcome_win) gtk_window_close(s->welcome_win);
     };

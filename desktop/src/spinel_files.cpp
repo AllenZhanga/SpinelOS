@@ -796,6 +796,40 @@ void open_quick_look_win(FilesWin *fw, const fs::path &p) {
                     [fw](const fs::path &target) { open_item_action(fw, target); });
 }
 
+void send_files_to_phone(FilesWin *fw, const std::vector<fs::path> &paths) {
+    std::error_code ec;
+    std::string payload = "drop:share";
+    int count = 0;
+    for (const auto &p : paths) {
+        if (fs::exists(p, ec) && fs::is_regular_file(p, ec)) {
+            payload += "\npath=" + p.string();
+            ++count;
+        }
+    }
+    if (count == 0) {
+        if (fw && fw->status_label) {
+            gtk_label_set_text(GTK_LABEL(fw->status_label), "仅支持发送普通文件或图片到手机");
+        }
+        return;
+    }
+    std::string webui_bin;
+    fs::path exe = fs::read_symlink("/proc/self/exe", ec);
+    if (!exe.empty() && fs::exists(exe.parent_path() / "spinel-webui", ec)) {
+        webui_bin = (exe.parent_path() / "spinel-webui").string();
+    } else if (has_executable("spinel-webui")) {
+        webui_bin = "spinel-webui";
+    }
+    if (webui_bin.empty()) {
+        show_error_alert(fw, "无法打开手机快传", "未找到 spinel-webui 组件。");
+        return;
+    }
+    spawn_argv_detached({webui_bin, payload});
+    if (fw && fw->status_label) {
+        gtk_label_set_text(GTK_LABEL(fw->status_label),
+                           ("已发送到手机快传（" + std::to_string(count) + " 个文件）").c_str());
+    }
+}
+
 void show_context_menu(FilesWin *fw, GtkWidget *anchor, double x, double y, const fs::path &item_path) {
     GtkWidget *pop = gtk_popover_new();
     gtk_widget_set_parent(pop, anchor);
@@ -855,6 +889,15 @@ void show_context_menu(FilesWin *fw, GtkWidget *anchor, double x, double y, cons
         }
     } else if (sel.size() > 1) {
         std::string n_str = std::to_string(sel.size());
+        std::error_code ec_sel;
+        int reg_cnt = 0;
+        for (const auto &p : sel) {
+            if (fs::exists(p, ec_sel) && fs::is_regular_file(p, ec_sel)) ++reg_cnt;
+        }
+        if (reg_cnt > 0) {
+            std::string lbl = "发送到手机… (" + std::to_string(reg_cnt) + " 个文件)";
+            add_btn(lbl.c_str(), false, [fw, sel]() { send_files_to_phone(fw, sel); });
+        }
         add_btn(("压缩这 " + n_str + " 项为 .zip").c_str(), false, [fw, sel]() { do_compress_zip(fw, sel); });
         add_btn(("复制选中的 " + n_str + " 项 (Ctrl+C)").c_str(), false, [fw, sel]() {
             do_copy_files(fw, sel, false);
@@ -896,7 +939,12 @@ void show_context_menu(FilesWin *fw, GtkWidget *anchor, double x, double y, cons
         }
         add_btn("打开", false, [fw, item_path]() { open_item_action(fw, item_path); });
         add_btn("快速预览 (Space)", false, [fw, item_path]() { open_quick_look_win(fw, item_path); });
-        if (!is_dir) add_btn("打开方式…", false, [fw, item_path]() { open_item_action(fw, item_path, true); });
+        if (!is_dir) {
+            add_btn("打开方式…", false, [fw, item_path]() { open_item_action(fw, item_path, true); });
+            if (fs::is_regular_file(item_path, ec)) {
+                add_btn("发送到手机…", false, [fw, item_path]() { send_files_to_phone(fw, {item_path}); });
+            }
+        }
         if (is_dir) {
             add_btn("在此目录打开终端", false, [item_path]() { open_terminal_at(item_path); });
             add_btn("在平行沙箱中打开工作区", false, [fw, item_path]() {

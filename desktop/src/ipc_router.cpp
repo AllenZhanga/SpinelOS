@@ -292,7 +292,7 @@ bool dispatch_ipc_command(AppState *state,
             "wallpaper:pick-image", "launch:steam", "launch:steam-gamepadui"
         };
         static const char *kSandboxBlockedPrefix[] = {
-            "settings:", "store:", "monitor:", "doctor:", "sandbox:", "devices:",
+            "settings:", "store:", "monitor:", "doctor:", "drop:", "sandbox:", "devices:",
             "relay:", "power:", "steam:", "theme:", "ota:", "wallpaper:builtin:", "system:screenshot"
         };
         bool blocked = false;
@@ -897,6 +897,42 @@ bool dispatch_ipc_command(AppState *state,
             std::string tab = r.param("tab", r.param("id", "procs"));
             if (a.open_monitor) a.open_monitor(s, tab == "logs" ? "logs" : "procs");
         }},
+        {"drop:open", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
+            native_shell_set_cc_visible(s, false);
+            if (a.open_drop) a.open_drop(s, "");
+        }},
+        {"drop:share", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            native_shell_set_cc_visible(s, false);
+            if (a.open_drop) a.open_drop(s, r.legacy_raw);
+        }},
+        {"drop:state", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            if (a.drop_action) a.drop_action(s, "state", r.legacy_raw);
+        }},
+        {"drop:toggle", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            if (a.drop_action) a.drop_action(s, "toggle", r.legacy_raw);
+        }},
+        {"drop:regen-token", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            if (a.drop_action) a.drop_action(s, "regen-token", r.legacy_raw);
+        }},
+        {"drop:pick-files", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            if (a.drop_action) a.drop_action(s, "pick-files", r.legacy_raw);
+        }},
+        {"drop:pick-dir", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            if (a.drop_action) a.drop_action(s, "pick-dir", r.legacy_raw);
+        }},
+        {"drop:open-dir", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            if (a.drop_action) a.drop_action(s, "open-dir", r.legacy_raw);
+        }},
+        {"drop:clear-shared", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            if (a.drop_action) a.drop_action(s, "clear-shared", r.legacy_raw);
+        }},
+        {"drop:send-text", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            std::string txt = r.param("text");
+            if (a.drop_action) a.drop_action(s, "send-text", txt.empty() ? r.legacy_raw : txt);
+        }},
+        {"drop:send-clipboard", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            if (a.drop_action) a.drop_action(s, "send-clipboard", r.legacy_raw);
+        }},
         {"devices:audio-disable", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
             disable_audio_device(s, r.legacy_raw);
         }},
@@ -1204,6 +1240,22 @@ bool dispatch_ipc_command(AppState *state,
         {"widget:remove:", +[](AppState *, const IpcRequest &r, const IpcHostActions &) {
             std::string id = arg_or_param(r, "widget:remove:", {"id"});
             if (!id.empty()) spinel::widgets::remove_desktop_widget(id);
+        }},
+        {"drop:share:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            native_shell_set_cc_visible(s, false);
+            if (a.open_drop) a.open_drop(s, arg_or_param(r, "drop:share:", {"path"}));
+        }},
+        {"drop:select-ip:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            if (a.drop_action) a.drop_action(s, "select-ip", arg_or_param(r, "drop:select-ip:", {"ip"}));
+        }},
+        {"drop:remove-shared:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            if (a.drop_action) a.drop_action(s, "remove-shared", arg_or_param(r, "drop:remove-shared:", {"id"}));
+        }},
+        {"drop:open-received:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            if (a.drop_action) a.drop_action(s, "open-received", arg_or_param(r, "drop:open-received:", {"id"}));
+        }},
+        {"drop:copy-text:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
+            if (a.drop_action) a.drop_action(s, "copy-text", arg_or_param(r, "drop:copy-text:", {"id"}));
         }},
     };
 

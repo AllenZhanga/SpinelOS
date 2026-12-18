@@ -143,6 +143,7 @@ add_executable(spinel-tests
     src/wine_launcher.cpp
     src/temp_memory.cpp
     src/theme_manager.cpp
+    src/phone_drop.cpp
     src/desktop_apps.cpp
     src/steam_library.cpp
     src/spinel_dialog.cpp

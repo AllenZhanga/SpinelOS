@@ -4,6 +4,12 @@
 #include "desktop_widgets_model.hpp"
 #include "ime/control.hpp"
 #include "net_traffic.hpp"
+#include "phone_drop.hpp"
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 namespace spinel_test {
 
@@ -949,6 +955,158 @@ void test_net_traffic_sampler() {
     fs::remove_all(tmp_sys, ec);
 }
 
+void test_phone_drop_engine() {
+    using namespace spinel::drop;
+
+    // 1. Filename sanitization & collision resolution
+    EXPECT(sanitize_drop_filename("../../etc/passwd") == "passwd");
+    EXPECT(sanitize_drop_filename("C:\\Users\\test\\照片 01?.png") == "照片 01_.png");
+    EXPECT(sanitize_drop_filename("...hidden.jpg") == "hidden.jpg");
+    EXPECT(sanitize_drop_filename("") == "phone_file");
+
+    std::error_code ec;
+    const fs::path tmp_dir = fs::temp_directory_path() / "spinel_test_phone_drop";
+    fs::remove_all(tmp_dir, ec);
+    fs::create_directories(tmp_dir / "recv", ec);
+
+    EXPECT(write_text_file((tmp_dir / "recv/img.png").string(), "a"));
+    fs::path p1 = resolve_unique_drop_path(tmp_dir / "recv", "img.png");
+    EXPECT(p1.filename() == "img (1).png");
+    EXPECT(write_text_file(p1.string(), "b"));
+    fs::path p2 = resolve_unique_drop_path(tmp_dir / "recv", "img.png");
+    EXPECT(p2.filename() == "img (2).png");
+
+    // 2. QR SVG generator
+    std::string qr1 = generate_qr_svg("http://192.168.31.42:53318/?t=AbC12345");
+    EXPECT(qr1.find("<svg") == 0);
+    EXPECT(qr1.find("viewBox=\"0 0 ") != std::string::npos);
+    EXPECT(qr1.find("<path fill=\"#0f172a\" d=\"M") != std::string::npos);
+    EXPECT(qr1.find("</svg>") != std::string::npos);
+    std::string qr_long = generate_qr_svg("http://192.168.100.200:53318/?t=A1B2C3D4&extra=some_longer_query_parameter_12345");
+    EXPECT(qr_long.find("<svg") == 0 && qr_long.find("</svg>") != std::string::npos);
+
+    // 3. Live loopback PhoneDropServer round-trip
+    const fs::path shared_file = tmp_dir / "sample_photo.jpg";
+    std::string shared_bytes;
+    for (int i = 0; i < 4096; ++i) shared_bytes.push_back(static_cast<char>((i * 37) & 0xff));
+    EXPECT(write_text_file(shared_file.string(), shared_bytes));
+
+    PhoneDropServer srv;
+    srv.set_save_dir((tmp_dir / "recv").string());
+    EXPECT(srv.start(0));
+    DropSnapshot st = srv.snapshot();
+    EXPECT(st.running && st.port > 0 && !st.token.empty());
+    EXPECT(srv.add_shared_file(shared_file.string()));
+    srv.add_pc_text("电脑发来测试链接 https://example.com");
+    st = srv.snapshot();
+    EXPECT(st.shared_files.size() == 1);
+    EXPECT(st.shared_files[0].is_image);
+    EXPECT(st.messages.size() == 1 && st.messages[0].sender == "pc");
+    const std::string sid = st.shared_files[0].id;
+    const std::string tok = st.token;
+
+    auto http_call = [&](const std::string &raw_req) -> std::string {
+        int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) return "";
+        sockaddr_in sin{};
+        sin.sin_family = AF_INET;
+        sin.sin_port = htons(st.port);
+        ::inet_pton(AF_INET, "127.0.0.1", &sin.sin_addr);
+        if (::connect(fd, reinterpret_cast<sockaddr *>(&sin), sizeof(sin)) != 0) {
+            ::close(fd);
+            return "";
+        }
+        size_t sent = 0;
+        while (sent < raw_req.size()) {
+            ssize_t n = ::send(fd, raw_req.data() + sent, raw_req.size() - sent, 0);
+            if (n <= 0) break;
+            sent += static_cast<size_t>(n);
+        }
+        std::string resp;
+        char buf[4096];
+        for (;;) {
+            ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
+            if (n <= 0) break;
+            resp.append(buf, static_cast<size_t>(n));
+        }
+        ::close(fd);
+        return resp;
+    };
+
+    // Auth check: bad token rejected
+    std::string unauth = http_call("GET /api/files?t=WRONG HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    EXPECT(unauth.find("401 Unauthorized") != std::string::npos);
+
+    // Portal page + /api/files
+    std::string portal = http_call("GET /?t=" + tok + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    EXPECT(portal.find("200 OK") != std::string::npos && portal.find("手机快传") != std::string::npos);
+
+    std::string files_json = http_call("GET /api/files?t=" + tok + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    EXPECT(files_json.find("sample_photo.jpg") != std::string::npos);
+
+    // Full download & Range 206 download
+    std::string dl_full = http_call("GET /api/download/" + sid + "?t=" + tok + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    size_t hdr_end = dl_full.find("\r\n\r\n");
+    EXPECT(hdr_end != std::string::npos);
+    EXPECT(dl_full.substr(0, hdr_end).find("200 OK") != std::string::npos);
+    EXPECT(dl_full.substr(hdr_end + 4) == shared_bytes);
+
+    std::string dl_part = http_call("GET /api/download/" + sid + "?t=" + tok + " HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=0-4\r\nConnection: close\r\n\r\n");
+    size_t ph_end = dl_part.find("\r\n\r\n");
+    EXPECT(ph_end != std::string::npos);
+    EXPECT(dl_part.substr(0, ph_end).find("206 Partial Content") != std::string::npos);
+    EXPECT(dl_part.substr(ph_end + 4) == shared_bytes.substr(0, 5));
+
+    // Streaming binary upload
+    std::string up_payload;
+    for (int i = 0; i < 8192; ++i) up_payload.push_back(static_cast<char>((255 - i) & 0xff));
+    std::string up_req =
+        "POST /api/upload?t=" + tok + "&name=" + percent_encode("我的照片.png") + " HTTP/1.1\r\n"
+        "Host: 127.0.0.1\r\n"
+        "Content-Length: " + std::to_string(up_payload.size()) + "\r\n"
+        "Connection: close\r\n\r\n" + up_payload;
+    std::string up_resp = http_call(up_req);
+    EXPECT(up_resp.find("\"ok\":true") != std::string::npos);
+
+    st = srv.snapshot();
+    EXPECT(st.received_files.size() == 1);
+    EXPECT(st.received_files[0].name == "我的照片.png");
+    EXPECT(st.received_files[0].size == up_payload.size());
+    std::ifstream recv_ifs(st.received_files[0].path, std::ios::binary);
+    std::string recv_disk((std::istreambuf_iterator<char>(recv_ifs)), std::istreambuf_iterator<char>());
+    EXPECT(recv_disk == up_payload);
+
+    // Phone -> PC text message
+    std::string phone_msg = "来自手机的文本 123";
+    std::string txt_resp = http_call(
+        "POST /api/text?t=" + tok + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: " +
+        std::to_string(phone_msg.size()) + "\r\nConnection: close\r\n\r\n" + phone_msg);
+    EXPECT(txt_resp.find("\"ok\":true") != std::string::npos);
+    st = srv.snapshot();
+    EXPECT(st.messages.size() == 2 && st.messages[1].sender == "phone" && st.messages[1].text == phone_msg);
+
+    srv.stop();
+    EXPECT(!srv.snapshot().running);
+
+    // 4. IPC dispatch routing for drop:*
+    IpcHostActions acts;
+    static std::string got_open_payload;
+    static std::string got_act;
+    got_open_payload.clear();
+    got_act.clear();
+    acts.open_drop = +[](AppState *, const std::string &payload) { got_open_payload = payload; };
+    acts.drop_action = +[](AppState *, const std::string &action, const std::string &) { got_act = action; };
+    AppState dummy_state;
+    EXPECT(dispatch_ipc_command(&dummy_state, "drop:open", acts));
+    EXPECT(got_open_payload.empty());
+    EXPECT(dispatch_ipc_command(&dummy_state, "drop:share:/tmp/demo.png", acts));
+    EXPECT(got_open_payload == "/tmp/demo.png");
+    EXPECT(dispatch_ipc_command(&dummy_state, "drop:regen-token", acts));
+    EXPECT(got_act == "regen-token");
+
+    fs::remove_all(tmp_dir, ec);
+}
+
 }  // namespace
 
 void run_sys_tests() {
@@ -961,6 +1119,7 @@ void run_sys_tests() {
     test_desktop_widgets_and_island_mood();
     test_display_persistence_and_restore();
     test_net_traffic_sampler();
+    test_phone_drop_engine();
 }
 
 void run_native_ime_controls() {

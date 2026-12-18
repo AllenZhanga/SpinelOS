@@ -34,6 +34,7 @@ void rebuild_launcher_index(NativeShellState *ns) {
         {"应用中心", "安装原生软件、办公工具、AI 大模型与管理全部应用", "store app center market launchpad pacman", "store:open", "", "store"},
         {"游戏中心", "浏览 Steam 游戏库、单游戏调优与清理游戏缓存", "games library steam launcher center", "games:open", "", "games"},
         {"文件管理 (Spinel Files)", "轻量原生文件管理、外置盘、解压与压缩", "files manager folder spinel-files", "launch:files", "", "files"},
+        {"手机快传 (Spinel Drop)", "局域网扫码与手机互传原图、文件与文本（免装 App）", "drop phone mobile share transfer qr photo 手机 互传 快传 传图 传文件 扫码", "drop:open", "", "files"},
         {steam_installed ? "Steam 客户端" : "安装 Steam 客户端",
          steam_installed ? "启动 Valve Steam 游戏平台" : "前往应用商店一键安装 Steam",
          "steam valve game", steam_installed ? "launch:steam" : "store:open:steam",

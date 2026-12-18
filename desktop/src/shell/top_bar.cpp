@@ -334,6 +334,9 @@ void sync_top_bar_app_menus(NativeShellState *ns,
         } else if (hay.find("系统监视器") != std::string::npos || hay.find("spinel monitor") != std::string::npos) {
             profile = "monitor";
             out_display_name = "系统监视器";
+        } else if (hay.find("手机快传") != std::string::npos || hay.find("spinel drop") != std::string::npos) {
+            profile = "drop";
+            out_display_name = "手机快传";
         } else if (hay.find("spinel doctor") != std::string::npos) {
             profile = "doctor";
             out_display_name = "Spinel Doctor";
@@ -637,6 +640,7 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
         {"应用中心", "store:open"},
         {"游戏中心", "games:open"},
         {"系统监视器", "monitor:open:procs"},
+        {"手机快传 (扫码传图/文件)", "drop:open"},
         {"Spinel Doctor 体检", "doctor:open"},
         {nullptr, ""},
         {"锁定屏幕", "system:lock"},

@@ -443,6 +443,7 @@ void build_native_control_center(GtkApplication *app, NativeShellState *ns) {
     gtk_box_append(GTK_BOX(conn_card), make_cc_pill(state, BarGlyph::Bluetooth, "active-blue", "蓝牙", "蓝牙设备", "settings:open:bt", true, &ns->cc_bt_circle, &ns->cc_bt_val));
     gtk_box_append(GTK_BOX(conn_card), make_cc_pill(state, BarGlyph::Gamepad, "active-blue", "GameMode", "已开启", "perf:toggle-gamemode", false, &ns->cc_gm_circle, &ns->cc_gm_val, &ns->cc_gm_dot));
     gtk_box_append(GTK_BOX(conn_card), make_cc_pill(state, BarGlyph::Dnd, "active-indigo", "勿扰模式", "已关闭", "dnd:toggle", false, &ns->cc_dnd_circle, &ns->cc_dnd_val, &ns->cc_dnd_dot));
+    gtk_box_append(GTK_BOX(conn_card), make_cc_pill(state, BarGlyph::Wifi, "active-blue", "手机快传", "扫码互传", "drop:open", true, nullptr, nullptr));
 
     GtkWidget *right_col = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_widget_set_hexpand(right_col, TRUE);
@@ -507,6 +508,7 @@ void build_native_control_center(GtkApplication *app, NativeShellState *ns) {
 std::string resolve_switcher_app_name(const NativeShellState *ns, const TrackedWindowInfo &w) {
     std::string hay = to_lower_copy(w.app_id + " " + w.title);
     if (hay.find("系统监视器") != std::string::npos || hay.find("spinel monitor") != std::string::npos) return "系统监视器";
+    if (hay.find("手机快传") != std::string::npos || hay.find("spinel drop") != std::string::npos) return "手机快传";
     if (hay.find("spinel doctor") != std::string::npos) return "Spinel Doctor";
     if (hay.find("系统设置") != std::string::npos || hay.find("settings") != std::string::npos) return "系统设置";
     if (hay.find("游戏中心") != std::string::npos || hay.find("游戏与启动中心") != std::string::npos ||

@@ -4030,3 +4030,148 @@ button.status-chip.chip-interactive.active {
   margin-top: auto;
   padding-top: 4px;
 }
+
+/* Spinel Drop (LAN Phone Transfer) */
+.drop-layout {
+  display: grid;
+  grid-template-columns: minmax(290px, 370px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+@media (max-width: 780px) {
+  .drop-layout { grid-template-columns: 1fr; }
+}
+.drop-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.drop-qr-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 6px 0;
+}
+.drop-qr-box {
+  width: 178px;
+  height: 178px;
+  padding: 8px;
+  border-radius: var(--r-md);
+  background: #ffffff;
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+.drop-qr-box svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.drop-url-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: rgba(148, 163, 184, 0.06);
+}
+.drop-url-code {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  font-family: ui-monospace, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: all;
+}
+.drop-text-composer {
+  display: flex;
+  gap: 8px;
+}
+.drop-text-composer .search-input {
+  flex: 1;
+  min-width: 0;
+}
+.drop-msg-list, .drop-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.drop-msg-row, .drop-file-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: rgba(148, 163, 184, 0.05);
+}
+.drop-msg-body {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  font-size: 12.5px;
+  word-break: break-word;
+}
+.drop-msg-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.drop-file-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.drop-file-meta strong {
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.drop-file-meta small {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.drop-recv-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.drop-recv-head span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 280px;
+}
+.drop-prog-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.20);
+  overflow: hidden;
+  margin-top: 3px;
+}
+.drop-prog-bar {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.15s ease;
+}

@@ -317,6 +317,7 @@ add_executable(spinel-webui
     src/steam_library.cpp
     ${SPINEL_SYS_SOURCES}
     src/installer.cpp
+    src/phone_drop.cpp
     src/desktop_apps.cpp
     src/wine_launcher.cpp
     src/temp_memory.cpp

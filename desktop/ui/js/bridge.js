@@ -15,6 +15,7 @@
     welcome: "app-welcome",
     doctor: "app-doctor",
     monitor: "app-monitor",
+    drop: "app-drop",
     surface: "app-surface",
     guide: "app-guide"
   };
