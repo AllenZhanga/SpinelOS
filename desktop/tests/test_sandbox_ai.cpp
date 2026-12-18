@@ -231,6 +231,59 @@ void test_relay_crypto_and_stream() {
         EXPECT(bdec.width == cap_w);
     }
 
+    // 3a-jpeg. Hybrid TurboJPEG + Zlib codec: legacy compatibility, keyframe & dirty-rect decoding
+    {
+        const int jw = 256, jh = 256;
+        std::vector<uint8_t> grad(jw * jh * 4);
+        for (int y = 0; y < jh; ++y) {
+            for (int x = 0; x < jw; ++x) {
+                size_t off = (static_cast<size_t>(y) * jw + x) * 4;
+                grad[off + 0] = static_cast<uint8_t>(x);               // B
+                grad[off + 1] = static_cast<uint8_t>(y);               // G
+                grad[off + 2] = static_cast<uint8_t>((x + y) >> 1);    // R
+                grad[off + 3] = 0xFF;                                  // A
+            }
+        }
+        sandbox_stream::TileEncoderState jenc;
+        sandbox_stream::TileDecoderState jdec;
+        std::vector<uint8_t> jpkt;
+
+        // With allow_jpeg=false (legacy client), FLAG_JPEG_RECT must never be set
+        EXPECT(sandbox_stream::encode_tile_frame(jenc, grad.data(), jw, jh, jw * 4, true, 0, jpkt, false));
+        EXPECT((jpkt[4] & sandbox_stream::FRAME_FLAG_JPEG_RECT) == 0);
+
+        // With allow_jpeg=true on keyframe, emits JPEG rect significantly smaller than raw 256 KiB frame
+        jenc.reset();
+        EXPECT(sandbox_stream::encode_tile_frame(jenc, grad.data(), jw, jh, jw * 4, true, 0, jpkt, true, 74));
+        EXPECT((jpkt[4] & sandbox_stream::FRAME_FLAG_JPEG_RECT) != 0);
+        EXPECT((jpkt[4] & sandbox_stream::FRAME_FLAG_KEYFRAME) != 0);
+        EXPECT(jpkt.size() < 24u * 1024u);
+        EXPECT(sandbox_stream::decode_tile_frame(jdec, jpkt.data(), jpkt.size()));
+        EXPECT(jdec.width == jw && jdec.height == jh);
+        // Check corner pixel accuracy (bottom-right has high B and G, low R/2)
+        size_t corner = (static_cast<size_t>(240) * jw + 240) * 4;
+        EXPECT(jdec.bgra[corner + 0] > 210 && jdec.bgra[corner + 1] > 210);
+
+        // Partial JPEG dirty-rect update: flip bottom-right quadrant to bright red
+        for (int y = 140; y < 250; ++y) {
+            for (int x = 140; x < 250; ++x) {
+                size_t off = (static_cast<size_t>(y) * jw + x) * 4;
+                grad[off + 0] = 0;
+                grad[off + 1] = 0;
+                grad[off + 2] = 250;
+                grad[off + 3] = 255;
+            }
+        }
+        EXPECT(sandbox_stream::encode_tile_frame(jenc, grad.data(), jw, jh, jw * 4, false, 0, jpkt, true, 76));
+        EXPECT((jpkt[4] & sandbox_stream::FRAME_FLAG_JPEG_RECT) != 0);
+        EXPECT((jpkt[4] & sandbox_stream::FRAME_FLAG_KEYFRAME) == 0);
+        EXPECT(sandbox_stream::decode_tile_frame(jdec, jpkt.data(), jpkt.size()));
+        size_t red_off = (static_cast<size_t>(180) * jw + 180) * 4;
+        size_t old_off = (static_cast<size_t>(20) * jw + 20) * 4;
+        EXPECT(jdec.bgra[red_off + 2] > 210 && jdec.bgra[red_off + 0] < 40);
+        EXPECT(jdec.bgra[old_off + 0] < 50 && jdec.bgra[old_off + 1] < 50);
+    }
+
     // 3b. Wayland screencopy SHM conversion (24-bit BGR888 / RGB888, 30-bit XRGB2101010 & bounds checks)
     {
         // WL_SHM_FORMAT_BGR888 (0x34324742): LE [23:0] B:G:R => memory [R, G, B], 3 bpp!

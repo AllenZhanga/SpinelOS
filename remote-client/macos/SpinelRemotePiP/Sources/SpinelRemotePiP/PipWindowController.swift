@@ -21,6 +21,7 @@ private final class PipVideoCanvasView: NSView {
     private var frameHeight: Int = 0
     private var lastRenderRect: NSRect = .zero
     private var trackingArea: NSTrackingArea?
+    private var lastMoveSendTime: TimeInterval = 0
 
     override var acceptsFirstResponder: Bool { true }
     override var mouseDownCanMoveWindow: Bool { !takeover }
@@ -112,8 +113,11 @@ private final class PipVideoCanvasView: NSView {
         return (nx, ny)
     }
 
-    private func sendMouseMove(_ event: NSEvent) {
+    private func sendMouseMove(_ event: NSEvent, force: Bool = false) {
         guard takeover, let (nx, ny) = normalizedPointer(from: event) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if !force && (now - lastMoveSendTime) < 0.016 { return }
+        lastMoveSendTime = now
         var p = Data(capacity: 4)
         p.append(UInt8((nx >> 8) & 0xFF))
         p.append(UInt8(nx & 0xFF))
@@ -123,7 +127,7 @@ private final class PipVideoCanvasView: NSView {
     }
 
     private func sendMouseButton(_ evdevBtn: UInt32, pressed: Bool, event: NSEvent) {
-        sendMouseMove(event)
+        sendMouseMove(event, force: true)
         var p = Data(capacity: 5)
         var bBE = evdevBtn.bigEndian
         withUnsafeBytes(of: &bBE) { p.append(contentsOf: $0) }
@@ -380,8 +384,8 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
         super.init(window: win)
         win.delegate = self
 
-        // Enqueue initial session target config, mode, and keyframe request strictly in FIFO order off the main thread.
-        sendControl(.sessionConfig, Data([hostMode ? 1 : 0]))
+        // Enqueue initial session target config (with JPEG rect support), mode, and keyframe request strictly in FIFO order off the main thread.
+        sendControl(.sessionConfig, Data([hostMode ? 1 : 0, SandboxSessionCaps.jpegRect]))
         sendControl(.setMode, SandboxModePayload.encode(takeover: hostMode, maxWidth: 0))
 
         setupUI(peerName: peerName, mapCommandToCtrl: mapCommandToCtrl)
@@ -777,10 +781,35 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
         onClosed()
     }
 
+    private final class FrameRenderCoalescer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var scheduled = false
+        private var latest: (Int, Int, Data)?
+
+        func enqueue(width: Int, height: Int, bgra: Data) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            latest = (width, height, bgra)
+            if scheduled { return false }
+            scheduled = true
+            return true
+        }
+
+        func drain() -> (Int, Int, Data)? {
+            lock.lock()
+            defer { lock.unlock() }
+            scheduled = false
+            let out = latest
+            latest = nil
+            return out
+        }
+    }
+
     private func startRxLoop() {
         let tun = tunnel
         let stop = stopToken
         let tx = txQueue
+        let coalescer = FrameRenderCoalescer()
         rxQueue.async { [weak self] in
             let dec = TileDecoder()
             var lastKF = Date.distantPast
@@ -852,21 +881,20 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
                 }
                 if msg.type == SandboxMsgType.frameTile.rawValue {
                     if dec.decodeTileFrame(msg.payload) {
-                        let w = dec.width
-                        let h = dec.height
-                        let bgraCopy = dec.bgra
-                        Task { @MainActor [weak self] in
-                            guard let self else { return }
-                            if !self.hasReceivedFrame || self.lastFrameWidth != w || self.lastFrameHeight != h {
-                                self.hasReceivedFrame = true
-                                self.lastFrameWidth = w
-                                self.lastFrameHeight = h
-                                self.retryTimer?.invalidate()
-                                self.retryTimer = nil
-                                self.baseStatusText = "\(self.peerName) · \(self.hostMode ? "主机" : "沙箱") · \(tun.transportLabel) · \(w)×\(h)"
-                                self.statusLabel.stringValue = self.baseStatusText
+                        if coalescer.enqueue(width: dec.width, height: dec.height, bgra: dec.bgra) {
+                            Task { @MainActor [weak self] in
+                                guard let self, let (w, h, bgraCopy) = coalescer.drain() else { return }
+                                if !self.hasReceivedFrame || self.lastFrameWidth != w || self.lastFrameHeight != h {
+                                    self.hasReceivedFrame = true
+                                    self.lastFrameWidth = w
+                                    self.lastFrameHeight = h
+                                    self.retryTimer?.invalidate()
+                                    self.retryTimer = nil
+                                    self.baseStatusText = "\(self.peerName) · \(self.hostMode ? "主机" : "沙箱") · \(tun.transportLabel) · \(w)×\(h)"
+                                    self.statusLabel.stringValue = self.baseStatusText
+                                }
+                                self.videoView.updateFrame(width: w, height: h, bgra: bgraCopy)
                             }
-                            self.videoView.updateFrame(width: w, height: h, bgra: bgraCopy)
                         }
                     } else if Date().timeIntervalSince(lastKF) > 0.8 {
                         lastKF = Date()

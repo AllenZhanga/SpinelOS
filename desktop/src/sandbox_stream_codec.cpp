@@ -1,6 +1,7 @@
 #include "sandbox_stream_codec.hpp"
 #include "ai/json_util.hpp"
 
+#include <turbojpeg.h>
 #include <zlib.h>
 
 #include <algorithm>
@@ -32,6 +33,53 @@ bool read_u16(const uint8_t *p, size_t &off, size_t len, uint16_t &out) {
     return true;
 }
 
+bool encode_jpeg_rect(const uint8_t *frame_ptr,
+                      int frame_stride,
+                      int dst_w,
+                      int dst_h,
+                      bool need_key,
+                      int rx,
+                      int ry,
+                      int rw,
+                      int rh,
+                      int quality,
+                      std::vector<uint8_t> &out_packet) {
+    if (!frame_ptr || rw <= 0 || rh <= 0 || rx < 0 || ry < 0 ||
+        rx + rw > dst_w || ry + rh > dst_h) {
+        return false;
+    }
+    tjhandle tj = tjInitCompress();
+    if (!tj) return false;
+
+    const uint8_t *src_ptr = frame_ptr + static_cast<size_t>(ry) * frame_stride + static_cast<size_t>(rx) * 4;
+    unsigned char *jpeg_buf = nullptr;
+    unsigned long jpeg_sz = 0;
+    int q = std::clamp(quality, 35, 92);
+    int rc = tjCompress2(tj, src_ptr, rw, frame_stride, rh, TJPF_BGRX,
+                         &jpeg_buf, &jpeg_sz, TJSAMP_420, q, TJFLAG_FASTDCT);
+    if (rc != 0 || !jpeg_buf || jpeg_sz == 0) {
+        if (jpeg_buf) tjFree(jpeg_buf);
+        tjDestroy(tj);
+        return false;
+    }
+
+    out_packet.clear();
+    out_packet.reserve(13 + jpeg_sz);
+    write_u16(out_packet, static_cast<uint16_t>(dst_w));
+    write_u16(out_packet, static_cast<uint16_t>(dst_h));
+    uint8_t flags = FRAME_FLAG_JPEG_RECT | (need_key ? FRAME_FLAG_KEYFRAME : 0);
+    out_packet.push_back(flags);
+    write_u16(out_packet, static_cast<uint16_t>(rx));
+    write_u16(out_packet, static_cast<uint16_t>(ry));
+    write_u16(out_packet, static_cast<uint16_t>(rw));
+    write_u16(out_packet, static_cast<uint16_t>(rh));
+    out_packet.insert(out_packet.end(), jpeg_buf, jpeg_buf + jpeg_sz);
+
+    tjFree(jpeg_buf);
+    tjDestroy(tj);
+    return true;
+}
+
 }  // namespace
 
 bool encode_tile_frame(TileEncoderState &st,
@@ -41,7 +89,9 @@ bool encode_tile_frame(TileEncoderState &st,
                        int src_stride,
                        bool force_keyframe,
                        int target_max_w,
-                       std::vector<uint8_t> &out_packet) {
+                       std::vector<uint8_t> &out_packet,
+                       bool allow_jpeg,
+                       int jpeg_quality) {
     if (!src_bgra || src_w <= 0 || src_h <= 0 || src_stride < src_w * 4) return false;
 
     int dst_w = src_w;
@@ -80,13 +130,17 @@ bool encode_tile_frame(TileEncoderState &st,
     const int ts = st.tile_size;
     const int cols = (dst_w + ts - 1) / ts;
     const int rows = (dst_h + ts - 1) / ts;
-    if (static_cast<int>(st.prev_hashes.size()) != cols * rows) {
-        st.prev_hashes.assign(static_cast<size_t>(cols * rows), 0ULL);
+    const int total_tiles = cols * rows;
+    if (static_cast<int>(st.prev_hashes.size()) != total_tiles) {
+        st.prev_hashes.assign(static_cast<size_t>(total_tiles), 0ULL);
         need_key = true;
     }
 
-    std::vector<uint8_t> raw_tiles;
+    std::vector<uint16_t> dirty_coords;
+    dirty_coords.reserve(64 * 2);
     uint16_t changed_count = 0;
+    int min_tx = cols, max_tx = -1;
+    int min_ty = rows, max_ty = -1;
 
     for (int ty = 0; ty < rows; ++ty) {
         int y0 = ty * ts;
@@ -104,27 +158,58 @@ bool encode_tile_frame(TileEncoderState &st,
             if (!need_key && st.prev_hashes[idx] == h) continue;
             st.prev_hashes[idx] = h;
             ++changed_count;
-
-            write_u16(raw_tiles, static_cast<uint16_t>(tx));
-            write_u16(raw_tiles, static_cast<uint16_t>(ty));
-            size_t old_sz = raw_tiles.size();
-            raw_tiles.resize(old_sz + static_cast<size_t>(tw * th * 4));
-            uint8_t *dst_p = raw_tiles.data() + old_sz;
-            for (int r = 0; r < th; ++r) {
-                const uint8_t *rowp = frame_ptr + static_cast<size_t>(y0 + r) * frame_stride + static_cast<size_t>(x0) * 4;
-                std::memcpy(dst_p + static_cast<size_t>(r) * tw * 4, rowp, static_cast<size_t>(tw) * 4);
-            }
+            dirty_coords.push_back(static_cast<uint16_t>(tx));
+            dirty_coords.push_back(static_cast<uint16_t>(ty));
+            min_tx = std::min(min_tx, tx);
+            max_tx = std::max(max_tx, tx);
+            min_ty = std::min(min_ty, ty);
+            max_ty = std::max(max_ty, ty);
         }
     }
 
     if (changed_count == 0) return false;
 
+    const int rx = need_key ? 0 : (min_tx * ts);
+    const int ry = need_key ? 0 : (min_ty * ts);
+    const int rx_end = need_key ? dst_w : std::min(dst_w, (max_tx + 1) * ts);
+    const int ry_end = need_key ? dst_h : std::min(dst_h, (max_ty + 1) * ts);
+    const int rw = std::max(1, rx_end - rx);
+    const int rh = std::max(1, ry_end - ry);
+
+    if (allow_jpeg &&
+        (need_key || changed_count * 100 > total_tiles * 18 || changed_count > 64)) {
+        if (encode_jpeg_rect(frame_ptr, frame_stride, dst_w, dst_h, need_key,
+                             rx, ry, rw, rh, jpeg_quality, out_packet)) {
+            ++st.frame_seq;
+            return true;
+        }
+    }
+
+    std::vector<uint8_t> raw_tiles;
+    for (size_t i = 0; i < dirty_coords.size(); i += 2) {
+        int tx = dirty_coords[i];
+        int ty = dirty_coords[i + 1];
+        int x0 = tx * ts;
+        int y0 = ty * ts;
+        int tw = std::min(ts, dst_w - x0);
+        int th = std::min(ts, dst_h - y0);
+        write_u16(raw_tiles, static_cast<uint16_t>(tx));
+        write_u16(raw_tiles, static_cast<uint16_t>(ty));
+        size_t old_sz = raw_tiles.size();
+        raw_tiles.resize(old_sz + static_cast<size_t>(tw * th * 4));
+        uint8_t *dst_p = raw_tiles.data() + old_sz;
+        for (int r = 0; r < th; ++r) {
+            const uint8_t *rowp = frame_ptr + static_cast<size_t>(y0 + r) * frame_stride + static_cast<size_t>(x0) * 4;
+            std::memcpy(dst_p + static_cast<size_t>(r) * tw * 4, rowp, static_cast<size_t>(tw) * 4);
+        }
+    }
+
     uLongf comp_bound = compressBound(static_cast<uLong>(raw_tiles.size()));
     out_packet.clear();
-    out_packet.reserve(11 + comp_bound);
+    out_packet.reserve(13 + comp_bound);
     write_u16(out_packet, static_cast<uint16_t>(dst_w));
     write_u16(out_packet, static_cast<uint16_t>(dst_h));
-    out_packet.push_back(need_key ? 1 : 0);
+    out_packet.push_back(need_key ? FRAME_FLAG_KEYFRAME : 0);
     write_u16(out_packet, static_cast<uint16_t>(ts));
     write_u16(out_packet, changed_count);
     // Uncompressed length (u32 BE)
@@ -141,6 +226,16 @@ bool encode_tile_frame(TileEncoderState &st,
                         raw_tiles.data(), static_cast<uLong>(raw_tiles.size()), 1);
     if (zrc != Z_OK) return false;
     out_packet.resize(hdr_sz + actual_comp);
+
+    if (allow_jpeg && out_packet.size() > 140u * 1024u) {
+        std::vector<uint8_t> jpeg_pkt;
+        if (encode_jpeg_rect(frame_ptr, frame_stride, dst_w, dst_h, need_key,
+                             rx, ry, rw, rh, jpeg_quality, jpeg_pkt) &&
+            jpeg_pkt.size() < out_packet.size()) {
+            out_packet = std::move(jpeg_pkt);
+        }
+    }
+
     ++st.frame_seq;
     return true;
 }
@@ -154,7 +249,9 @@ bool encode_tile_frame_with_budget(TileEncoderState &st,
                                    int requested_max_w,
                                    size_t max_packet_bytes,
                                    int &in_out_effective_max_w,
-                                   std::vector<uint8_t> &out_packet) {
+                                   std::vector<uint8_t> &out_packet,
+                                   bool allow_jpeg,
+                                   int jpeg_quality) {
     if (!src_bgra || src_w <= 0 || src_h <= 0 || src_stride < src_w * 4) return false;
 
     int w_target = (requested_max_w > 0) ? std::min(src_w, requested_max_w) : src_w;
@@ -162,17 +259,28 @@ bool encode_tile_frame_with_budget(TileEncoderState &st,
         w_target = in_out_effective_max_w;
     }
 
-    if (!encode_tile_frame(st, src_bgra, src_w, src_h, src_stride, force_keyframe, w_target, out_packet)) {
+    if (!encode_tile_frame(st, src_bgra, src_w, src_h, src_stride, force_keyframe,
+                           w_target, out_packet, allow_jpeg, jpeg_quality)) {
         return false;
     }
     if (max_packet_bytes == 0 || out_packet.size() <= max_packet_bytes) {
         return true;
     }
 
+    if (allow_jpeg && jpeg_quality > 48) {
+        int lower_q = std::max(44, jpeg_quality - 18);
+        if (encode_tile_frame(st, src_bgra, src_w, src_h, src_stride, true,
+                              w_target, out_packet, true, lower_q) &&
+            out_packet.size() <= max_packet_bytes) {
+            return true;
+        }
+    }
+
     static constexpr int kStepDownWidths[] = {2560, 1920, 1600, 1280, 960, 640};
     for (int cw : kStepDownWidths) {
         if (cw >= st.width) continue;
-        if (encode_tile_frame(st, src_bgra, src_w, src_h, src_stride, true, cw, out_packet)) {
+        if (encode_tile_frame(st, src_bgra, src_w, src_h, src_stride, true,
+                              cw, out_packet, allow_jpeg, std::max(48, jpeg_quality - 10))) {
             in_out_effective_max_w = cw;
             if (out_packet.size() <= max_packet_bytes) {
                 return true;
@@ -185,11 +293,48 @@ bool encode_tile_frame_with_budget(TileEncoderState &st,
 bool decode_tile_frame(TileDecoderState &st, const uint8_t *packet, size_t len) {
     if (!packet || len < 13) return false;
     size_t off = 0;
-    uint16_t w = 0, h = 0, ts = 0, count = 0;
+    uint16_t w = 0, h = 0;
     if (!read_u16(packet, off, len, w) || !read_u16(packet, off, len, h)) return false;
     uint8_t flags = packet[off++];
+    if (w == 0 || h == 0 || w > 4096 || h > 4096) return false;
+
+    if ((flags & FRAME_FLAG_JPEG_RECT) != 0) {
+        uint16_t rx = 0, ry = 0, rw = 0, rh = 0;
+        if (!read_u16(packet, off, len, rx) || !read_u16(packet, off, len, ry) ||
+            !read_u16(packet, off, len, rw) || !read_u16(packet, off, len, rh)) {
+            return false;
+        }
+        if (rw == 0 || rh == 0 || rx + rw > w || ry + rh > h || off >= len) return false;
+
+        tjhandle tj = tjInitDecompress();
+        if (!tj) return false;
+        int jw = 0, jh = 0, jsub = 0, jcs = 0;
+        const unsigned char *jdata = packet + off;
+        unsigned long jsz = static_cast<unsigned long>(len - off);
+        if (tjDecompressHeader3(tj, jdata, jsz, &jw, &jh, &jsub, &jcs) != 0 ||
+            jw != static_cast<int>(rw) || jh != static_cast<int>(rh)) {
+            tjDestroy(tj);
+            return false;
+        }
+
+        if ((flags & FRAME_FLAG_KEYFRAME) || st.width != w || st.height != h ||
+            st.bgra.size() != static_cast<size_t>(w) * h * 4) {
+            st.width = w;
+            st.height = h;
+            st.bgra.assign(static_cast<size_t>(w) * h * 4, 0);
+        }
+
+        uint8_t *dst_ptr = st.bgra.data() + (static_cast<size_t>(ry) * w + rx) * 4;
+        int rc = tjDecompress2(tj, jdata, jsz, dst_ptr, static_cast<int>(rw),
+                               static_cast<int>(w) * 4, static_cast<int>(rh),
+                               TJPF_BGRA, TJFLAG_FASTDCT);
+        tjDestroy(tj);
+        return rc == 0;
+    }
+
+    uint16_t ts = 0, count = 0;
     if (!read_u16(packet, off, len, ts) || !read_u16(packet, off, len, count)) return false;
-    if (off + 4 > len || w == 0 || h == 0 || w > 4096 || h > 4096 || ts == 0) return false;
+    if (off + 4 > len || ts == 0) return false;
     uint32_t raw_len = (static_cast<uint32_t>(packet[off]) << 24) |
                        (static_cast<uint32_t>(packet[off + 1]) << 16) |
                        (static_cast<uint32_t>(packet[off + 2]) << 8) |

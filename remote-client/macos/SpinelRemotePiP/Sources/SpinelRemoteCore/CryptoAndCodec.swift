@@ -1,5 +1,7 @@
+import CoreGraphics
 import CryptoKit
 import Foundation
+import ImageIO
 import zlib
 
 public enum SandboxMsgType: UInt8, Sendable {
@@ -37,6 +39,10 @@ public struct RemoteDisplayInfo: Codable, Identifiable, Equatable, Sendable {
         self.h = h
         self.active = active
     }
+}
+
+public enum SandboxSessionCaps {
+    public static let jpegRect: UInt8 = 0x01
 }
 
 public enum SandboxModePayload {
@@ -156,6 +162,70 @@ public final class TileDecoder {
         let w = Int((UInt16(bytes[0]) << 8) | UInt16(bytes[1]))
         let h = Int((UInt16(bytes[2]) << 8) | UInt16(bytes[3]))
         let flags = bytes[4]
+
+        guard w > 0, h > 0, w <= 4096, h <= 4096 else {
+            return false
+        }
+
+        if (flags & 0x02) != 0 {
+            let rx = Int((UInt16(bytes[5]) << 8) | UInt16(bytes[6]))
+            let ry = Int((UInt16(bytes[7]) << 8) | UInt16(bytes[8]))
+            let rw = Int((UInt16(bytes[9]) << 8) | UInt16(bytes[10]))
+            let rh = Int((UInt16(bytes[11]) << 8) | UInt16(bytes[12]))
+            guard rw > 0, rh > 0, rx + rw <= w, ry + rh <= h, packet.count > 13 else {
+                return false
+            }
+
+            let jpegData = packet.subdata(in: 13..<packet.count) as CFData
+            guard let src = CGImageSourceCreateWithData(jpegData, nil),
+                  let cgImg = CGImageSourceCreateImageAtIndex(src, 0, nil),
+                  cgImg.width == rw, cgImg.height == rh else {
+                return false
+            }
+
+            var rectBuf = [UInt8](repeating: 0, count: rw * rh * 4)
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+            let drawn = rectBuf.withUnsafeMutableBytes { rptr -> Bool in
+                guard let ctx = CGContext(
+                    data: rptr.baseAddress,
+                    width: rw,
+                    height: rh,
+                    bitsPerComponent: 8,
+                    bytesPerRow: rw * 4,
+                    space: cs,
+                    bitmapInfo: bitmapInfo
+                ) else {
+                    return false
+                }
+                ctx.interpolationQuality = .none
+                ctx.draw(cgImg, in: CGRect(x: 0, y: 0, width: rw, height: rh))
+                return true
+            }
+            guard drawn else { return false }
+
+            let expectedSize = w * h * 4
+            if (flags & 1) != 0 || width != w || height != h || bgra.count != expectedSize {
+                width = w
+                height = h
+                bgra = Data(repeating: 0, count: expectedSize)
+            }
+
+            return bgra.withUnsafeMutableBytes { framePtr -> Bool in
+                guard let frameBase = framePtr.bindMemory(to: UInt8.self).baseAddress else { return false }
+                rectBuf.withUnsafeBufferPointer { sbuf in
+                    guard let srcBase = sbuf.baseAddress else { return }
+                    let rowBytes = rw * 4
+                    for r in 0..<rh {
+                        let dstOffset = ((ry + r) * w + rx) * 4
+                        let srcOffset = r * rowBytes
+                        memcpy(frameBase + dstOffset, srcBase + srcOffset, rowBytes)
+                    }
+                }
+                return true
+            }
+        }
+
         let ts = Int((UInt16(bytes[5]) << 8) | UInt16(bytes[6]))
         let count = Int((UInt16(bytes[7]) << 8) | UInt16(bytes[8]))
         let rawLen = (UInt32(bytes[9]) << 24) |
@@ -163,8 +233,7 @@ public final class TileDecoder {
                      (UInt32(bytes[11]) << 8) |
                      UInt32(bytes[12])
 
-        guard w > 0, h > 0, w <= 4096, h <= 4096, ts > 0,
-              rawLen > 0, rawLen <= 64 * 1024 * 1024 else {
+        guard ts > 0, rawLen > 0, rawLen <= 64 * 1024 * 1024 else {
             return false
         }
 

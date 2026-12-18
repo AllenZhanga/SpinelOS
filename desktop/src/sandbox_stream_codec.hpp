@@ -27,6 +27,10 @@ enum MsgType : uint8_t {
     MSG_KEEPALIVE      = 17, // bidirectional empty keepalive for UDP liveness detection
 };
 
+constexpr uint8_t SESSION_CAP_JPEG_RECT = 0x01;
+constexpr uint8_t FRAME_FLAG_KEYFRAME   = 0x01;
+constexpr uint8_t FRAME_FLAG_JPEG_RECT  = 0x02;
+
 struct TileEncoderState {
     int width = 0;
     int height = 0;
@@ -62,9 +66,11 @@ bool encode_tile_frame(TileEncoderState &st,
                        int src_stride,
                        bool force_keyframe,
                        int target_max_w,
-                       std::vector<uint8_t> &out_packet);
+                       std::vector<uint8_t> &out_packet,
+                       bool allow_jpeg = false,
+                       int jpeg_quality = 74);
 
-// Encodes BGRA32 frame while honoring an upper packet byte budget by stepping down resolution cleanly.
+// Encodes BGRA32 frame while honoring an upper packet byte budget by stepping down quality/resolution cleanly.
 // Updates in_out_effective_max_w across ticks to avoid keyframe thrashing on unchanged/delta frames.
 bool encode_tile_frame_with_budget(TileEncoderState &st,
                                    const uint8_t *src_bgra,
@@ -75,7 +81,9 @@ bool encode_tile_frame_with_budget(TileEncoderState &st,
                                    int requested_max_w,
                                    size_t max_packet_bytes,
                                    int &in_out_effective_max_w,
-                                   std::vector<uint8_t> &out_packet);
+                                   std::vector<uint8_t> &out_packet,
+                                   bool allow_jpeg = false,
+                                   int jpeg_quality = 74);
 
 // Decodes MSG_FRAME_TILE packet into TileDecoderState::bgra.
 bool decode_tile_frame(TileDecoderState &st, const uint8_t *packet, size_t len);

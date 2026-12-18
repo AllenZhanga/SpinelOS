@@ -36,6 +36,7 @@ endif()
 if(SPINEL_BUILD_SHELL OR SPINEL_BUILD_WEBUI OR SPINEL_BUILD_SANDBOX OR BUILD_TESTING)
     find_package(OpenSSL REQUIRED)
     pkg_check_modules(ZLIB REQUIRED IMPORTED_TARGET zlib)
+    pkg_check_modules(TURBOJPEG REQUIRED IMPORTED_TARGET libturbojpeg)
 endif()
 if(SPINEL_BUILD_WEBUI OR SPINEL_BUILD_AGENT_TOOLS OR BUILD_TESTING)
     find_package(CURL REQUIRED)
@@ -275,6 +276,7 @@ target_link_libraries(spinel-shell PRIVATE
     OpenSSL::SSL
     OpenSSL::Crypto
     PkgConfig::ZLIB
+    PkgConfig::TURBOJPEG
 )
 
 target_compile_options(spinel-shell PRIVATE
@@ -343,6 +345,7 @@ target_link_libraries(spinel-webui PRIVATE
     OpenSSL::Crypto
     CURL::libcurl
     PkgConfig::ZLIB
+    PkgConfig::TURBOJPEG
 )
 
 target_compile_options(spinel-webui PRIVATE
@@ -460,6 +463,7 @@ target_link_libraries(spinel-sandbox PRIVATE
     OpenSSL::SSL
     OpenSSL::Crypto
     PkgConfig::ZLIB
+    PkgConfig::TURBOJPEG
 )
 
 target_compile_options(spinel-sandbox PRIVATE

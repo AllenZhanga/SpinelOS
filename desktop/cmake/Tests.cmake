@@ -174,6 +174,7 @@ target_link_libraries(spinel-tests PRIVATE
     OpenSSL::Crypto
     CURL::libcurl
     PkgConfig::ZLIB
+    PkgConfig::TURBOJPEG
 )
 
 target_compile_options(spinel-tests PRIVATE

@@ -1,7 +1,10 @@
 import AppKit
+import CoreGraphics
 import CryptoKit
 import Foundation
+import ImageIO
 import SpinelRemoteCore
+import UniformTypeIdentifiers
 import zlib
 
 func check(_ cond: @autoclosure () -> Bool, _ msg: String) {
@@ -114,6 +117,62 @@ enum SpinelRemoteSelfTest {
         let dispJSON = #"[{"index":0,"name":"DP-1","w":2560,"h":1440,"active":true},{"index":1,"name":"HDMI-A-1","w":1920,"h":1080,"active":false}]"#
         let decodedDisps = try? JSONDecoder().decode([RemoteDisplayInfo].self, from: Data(dispJSON.utf8))
         check(decodedDisps?.count == 2 && decodedDisps?[0].name == "DP-1" && decodedDisps?[1].w == 1920, "decode displays")
+
+        // 6. Hybrid JPEG dirty-rect decode (orientation + BGRA channel order + offset blit)
+        check(SandboxSessionCaps.jpegRect == 0x01, "sessionCapJpegRect")
+        let rw = 32
+        let rh = 32
+        var srcBgra = [UInt8](repeating: 0, count: rw * rh * 4)
+        for y in 0..<rh {
+            for x in 0..<rw {
+                let off = (y * rw + x) * 4
+                if y < rh / 2 {
+                    // Top half: pure Red in LE BGRA (B=0, G=0, R=255, A=255)
+                    srcBgra[off + 0] = 0
+                    srcBgra[off + 1] = 0
+                    srcBgra[off + 2] = 255
+                    srcBgra[off + 3] = 255
+                } else {
+                    // Bottom half: pure Blue in LE BGRA (B=255, G=0, R=0, A=255)
+                    srcBgra[off + 0] = 255
+                    srcBgra[off + 1] = 0
+                    srcBgra[off + 2] = 0
+                    srcBgra[off + 3] = 255
+                }
+            }
+        }
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let binfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+        let prov = CGDataProvider(data: Data(srcBgra) as CFData)!
+        let testImg = CGImage(
+            width: rw, height: rh, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: rw * 4,
+            space: cs, bitmapInfo: CGBitmapInfo(rawValue: binfo),
+            provider: prov, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        )!
+        let jpegOut = NSMutableData()
+        let dest = CGImageDestinationCreateWithData(jpegOut, UTType.jpeg.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(dest, testImg, [kCGImageDestinationLossyCompressionQuality: 0.92] as CFDictionary)
+        check(CGImageDestinationFinalize(dest), "encode test JPEG")
+
+        var jp = Data()
+        let fw: UInt16 = 64
+        let fh: UInt16 = 64
+        let rx: UInt16 = 16
+        let ry: UInt16 = 16
+        let urw = UInt16(rw)
+        let urh = UInt16(rh)
+        for v in [fw, fh] { jp.append(UInt8(v >> 8)); jp.append(UInt8(v & 0xFF)) }
+        jp.append(0x03) // FLAG_KEYFRAME | FLAG_JPEG_RECT
+        for v in [rx, ry, urw, urh] { jp.append(UInt8(v >> 8)); jp.append(UInt8(v & 0xFF)) }
+        jp.append(jpegOut as Data)
+
+        let jdec = TileDecoder()
+        check(jdec.decodeTileFrame(jp), "decode jpeg rect")
+        check(jdec.width == 64 && jdec.height == 64, "jpeg canvas dims")
+        let topPxOff = ((16 + 4) * 64 + (16 + 4)) * 4
+        let botPxOff = ((16 + 26) * 64 + (16 + 4)) * 4
+        check(jdec.bgra[topPxOff + 2] > 200 && jdec.bgra[topPxOff + 0] < 50, "jpeg top row is red")
+        check(jdec.bgra[botPxOff + 0] > 200 && jdec.bgra[botPxOff + 2] < 50, "jpeg bottom row is blue")
 
         print("All SpinelRemoteCore self-tests passed.")
     }

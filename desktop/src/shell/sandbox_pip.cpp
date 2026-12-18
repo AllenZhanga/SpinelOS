@@ -181,6 +181,7 @@ struct SandboxPipState {
     std::vector<RemoteDisplayInfo> remote_displays;
     int remote_w = 0;
     int remote_h = 0;
+    uint32_t last_remote_move_ms = 0;
 
     // Local Wayland sandbox client objects
     struct wl_display *wl_dpy = nullptr;
@@ -731,8 +732,11 @@ void connect_remote_tunnel(SandboxPipState *pip, const std::string &device_id, b
             pip->remote_tun = shared_tun;
             pip->remote_status = shared_tun->transport_label();
         }
-        uint8_t target_byte = host_mode ? 1 : 0;
-        shared_tun->send_msg(sandbox_stream::MSG_SESSION_CONFIG, &target_byte, 1);
+        uint8_t sess_cfg[2] = {
+            static_cast<uint8_t>(host_mode ? 1 : 0),
+            sandbox_stream::SESSION_CAP_JPEG_RECT,
+        };
+        shared_tun->send_msg(sandbox_stream::MSG_SESSION_CONFIG, sess_cfg, sizeof(sess_cfg));
         send_remote_mode(shared_tun, init_takeover, 0);
         shared_tun->send_msg(sandbox_stream::MSG_KEYFRAME_REQ, nullptr, 0);
 
@@ -1730,6 +1734,9 @@ void init_sandbox_pip(NativeShellState *ns) {
         uint32_t ny = 0;
         if (!compute_video_norm_coords(p, x, y, nx, ny)) return;
         if (auto tun = grab_remote_tun(p)) {
+            uint32_t t = now_msec();
+            if (static_cast<uint32_t>(t - p->last_remote_move_ms) < 16u) return;
+            p->last_remote_move_ms = t;
             std::vector<uint8_t> pl;
             put_u16(pl, static_cast<uint16_t>(nx));
             put_u16(pl, static_cast<uint16_t>(ny));

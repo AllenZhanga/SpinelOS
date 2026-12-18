@@ -643,6 +643,7 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
     const uint64_t my_epoch = g_session_epoch.fetch_add(1) + 1;
 
     bool target_host = false;
+    bool client_supports_jpeg = false;
     bool initial_takeover = false;
     for (int i = 0; i < 20 && !g_stop_hostd.load() && tun->is_open(); ++i) {
         uint8_t mtype = 0;
@@ -650,6 +651,7 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
         if (!tun->recv_msg(mtype, data, 100)) continue;
         if (mtype == sandbox_stream::MSG_SESSION_CONFIG && !data.empty()) {
             target_host = (data[0] != 0);
+            client_supports_jpeg = (data.size() >= 2 && (data[1] & sandbox_stream::SESSION_CAP_JPEG_RECT) != 0);
             initial_takeover = target_host;
             break;
         }
@@ -971,10 +973,13 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
     sandbox_stream::TileEncoderState enc;
     std::vector<uint8_t> pkt;
     bool logged_first_frame = false;
+    int adaptive_q = tun->is_udp() ? 78 : 72;
+    int fast_send_streak = 0;
     auto last_ai_push = std::chrono::steady_clock::now() - std::chrono::seconds(5);
     auto last_keepalive_tx = std::chrono::steady_clock::now();
     std::string last_ai_state;
     while (!g_stop_hostd.load() && !sess_done.load() && g_session_epoch.load() == my_epoch && tun->is_open()) {
+        auto frame_start = std::chrono::steady_clock::now();
         if (!target_host && !query_sandbox_status().running) break;
 
         if (tun->is_udp() &&
@@ -1078,19 +1083,24 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
             wl_display_flush(hw.dpy);
         }
 
+        int send_ms = 0;
         if (hw.frame_ok && !hw.bgra.empty()) {
             if (display_changed.exchange(false)) {
                 enc.reset();
                 effective_cap_w.store(0);
             }
             bool kf = keyframe_req.exchange(false);
-            int auto_w = target_host ? 2560 : 1920;
+            int auto_w = (target_host && tun->is_udp()) ? 2560 : 1920;
             int cw = custom_max_w.load();
             int max_w = takeover_mode.load() ? (cw > 0 ? cw : auto_w) : 640;
             int cap_w = effective_cap_w.load();
+            size_t soft_budget = client_supports_jpeg
+                ? std::min(tun->max_frame_bytes(), static_cast<size_t>(tun->is_udp() ? 480u * 1024u : 220u * 1024u))
+                : tun->max_frame_bytes();
             bool encoded = sandbox_stream::encode_tile_frame_with_budget(
                 enc, hw.bgra.data(), static_cast<int>(hw.w), static_cast<int>(hw.h),
-                static_cast<int>(hw.w * 4), kf, max_w, tun->max_frame_bytes(), cap_w, pkt);
+                static_cast<int>(hw.w * 4), kf, max_w, soft_budget, cap_w, pkt,
+                client_supports_jpeg, adaptive_q);
             effective_cap_w.store(cap_w);
             if (encoded) {
                 if (!logged_first_frame) {
@@ -1098,15 +1108,39 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
                     append_app_log("[RelayHostd] first frame " + std::to_string(hw.w) + "x" +
                                    std::to_string(hw.h) + " encoded=" + std::to_string(enc.width) + "x" +
                                    std::to_string(enc.height) + " fmt=" + std::to_string(hw.fmt) +
+                                   " jpeg=" + std::string(client_supports_jpeg ? "yes" : "no") +
                                    " pkt=" + std::to_string(pkt.size()) + "B");
                 }
+                auto tx_t0 = std::chrono::steady_clock::now();
                 if (!tun->send_msg(sandbox_stream::MSG_FRAME_TILE, pkt.data(), pkt.size())) {
                     break;
                 }
+                send_ms = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - tx_t0).count());
+                if (client_supports_jpeg) {
+                    if (send_ms > 90) {
+                        adaptive_q = std::max(46, adaptive_q - 10);
+                        fast_send_streak = 0;
+                    } else if (send_ms < 25) {
+                        if (++fast_send_streak >= 20) {
+                            int ceil_q = tun->is_udp() ? 80 : 76;
+                            adaptive_q = std::min(ceil_q, adaptive_q + 4);
+                            if (effective_cap_w.load() > 0) effective_cap_w.store(0);
+                            fast_send_streak = 0;
+                        }
+                    } else {
+                        fast_send_streak = 0;
+                    }
+                }
             }
         }
-        int interval_ms = takeover_mode.load() ? 35 : 100;
-        std::this_thread::sleep_for(std::chrono::milliseconds(interval_ms));
+        int target_ms = takeover_mode.load()
+            ? (send_ms > 90 ? std::min(120, send_ms) : 33)
+            : 100;
+        int elapsed_ms = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - frame_start).count());
+        int wait_ms = std::max(2, target_ms - elapsed_ms);
+        std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
     }
 
     if (g_session_epoch.load() != my_epoch && tun->is_open()) {

@@ -8,6 +8,7 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netdb.h>
+#include <netinet/tcp.h>
 #include <openssl/bio.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
@@ -302,7 +303,11 @@ public:
             struct timeval tv{8, 0};
             ::setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
             ::setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-            if (::connect(sock, ai->ai_addr, ai->ai_addrlen) == 0) break;
+            if (::connect(sock, ai->ai_addr, ai->ai_addrlen) == 0) {
+                int nodelay = 1;
+                ::setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+                break;
+            }
             ::close(sock);
             sock = -1;
         }
