@@ -1086,8 +1086,25 @@ std::vector<std::string> derive_app_quit_process_names(const std::string &app_id
         {"spinel-files", {"spinel-files", nullptr, nullptr, nullptr}},
         {"spinel-terminal", {"spinel-terminal", nullptr, nullptr, nullptr}},
     };
+    auto matches_family = [](const std::string &hay_str, std::string_view needle) {
+        if (needle == "code") {
+            auto is_boundary = [](char c) {
+                return c == '.' || c == '-' || c == '_' || c == ' ' || c == '\t';
+            };
+            std::size_t pos = 0;
+            while ((pos = hay_str.find(needle, pos)) != std::string::npos) {
+                const bool left_ok = (pos == 0) || is_boundary(hay_str[pos - 1]);
+                const std::size_t end = pos + needle.size();
+                const bool right_ok = (end == hay_str.size()) || is_boundary(hay_str[end]);
+                if (left_ok && right_ok) return true;
+                ++pos;
+            }
+            return false;
+        }
+        return hay_str.find(needle) != std::string::npos;
+    };
     for (const auto &fam : kFamilies) {
-        if (hay.find(fam.needle) != std::string::npos) {
+        if (matches_family(hay, fam.needle)) {
             for (const char *b : fam.bins) {
                 if (b) push_unique(b);
             }

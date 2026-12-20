@@ -84,6 +84,38 @@ void proton_window_identity() {
     EXPECT(matches_term("steam_app_default", "米哈游启动器", "米哈游启动器"));
     EXPECT(matches_term("steamwebhelper", "Steam", "steam"));
     EXPECT(app_match_text("steam_app_default", "米哈游启动器") == "米哈游启动器");
+    // Dedicated non-empty app_ids must not match against window titles.
+    EXPECT(!matches_term("Antigravity", "onetext - Antigravity", "onetext"));
+    EXPECT(!matches_term("org.spinelos.terminal", "/home/allen/Code/onetext", "onetext"));
+    EXPECT(matches_term("dev.onetext.OneText", "untitled.md — Code — OneText", "dev.onetext.onetext"));
+    EXPECT(matches_term("org.spinelos.webui", "Spinel OS 系统设置", "spinel os 系统设置"));
+    EXPECT(app_match_text("dev.onetext.OneText", "untitled-2.md — Code — OneText") == "dev.onetext.OneText");
+    EXPECT(app_match_text("org.spinelos.webui", "Spinel OS 系统设置") == "org.spinelos.webui Spinel OS 系统设置");
+
+    struct TestPin { std::vector<std::string> win_match; };
+    const std::vector<TestPin> pins = {
+        {{"dev.onetext.onetext", "onetext"}},
+        {{"spinel os 系统设置", "spinelos 系统设置"}},
+        {{"dev.onetext.onetext", "onetext"}},
+    };
+    const std::vector<DockWindowMatchInput> open_wins = {
+        {1, "Antigravity", "onetext - Antigravity", false},
+        {2, "org.spinelos.terminal", "/home/allen/Code/onetext", false},
+        {3, "dev.onetext.OneText", "untitled-2.md — Code 等 2 个项目 — OneText", true},
+        {4, "org.spinelos.webui", "Spinel OS 系统设置", false},
+    };
+    const auto assigned = match_pins_to_windows(pins, open_wins);
+    EXPECT(assigned.size() == 3);
+    EXPECT(assigned[0] == 2);  // OneText pin matches real OneText window (index 2, id 3)
+    EXPECT(assigned[1] == 3);  // WebUI settings pin still matches by title
+    EXPECT(assigned[2] == -1); // Second overlapping pin must not steal the same window
+
+    const std::vector<DockWindowMatchInput> closed_onetext = {
+        {1, "Antigravity", "onetext - Antigravity", true},
+        {2, "org.spinelos.terminal", "/home/allen/Code/onetext", false},
+    };
+    const auto closed_assigned = match_pins_to_windows(std::vector<TestPin>{{{"dev.onetext.onetext", "onetext"}}}, closed_onetext);
+    EXPECT(closed_assigned[0] == -1);
     std::vector<DesktopAppInfo> apps(3);
     apps[0].id = "steam"; apps[0].name = "Steam"; apps[0].startup_wm_class = "steam";
     apps[1].id = "wine-hoyo"; apps[1].name = "米哈游启动器"; apps[1].startup_wm_class = "steam_app_default";

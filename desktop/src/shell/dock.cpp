@@ -471,6 +471,15 @@ DockPinSpec resolve_pin_spec_from_item(const NativeShellState *ns, const DockIte
         return {"终端", "launch:terminal", "terminal", {}, {"spinel-terminal", "org.spinelos.terminal", "spinel 终端", "ptyxis", "org.gnome.ptyxis", "foot"}};
     }
 
+    auto push_unique_term = [](std::vector<std::string> &terms, const std::string &raw) {
+        std::string val = to_lower_copy(trim_copy(raw));
+        if (val.empty()) return;
+        if (std::find(terms.begin(), terms.end(), val) == terms.end()) {
+            terms.push_back(std::move(val));
+        }
+    };
+    const bool use_title = spinel::window_identity::uses_title_for_identity(item.app_id);
+
     if (ns) {
         const auto *found = find_desktop_app_for_window(ns->desktop_apps, item.app_id, item.label);
         if (found) {
@@ -480,11 +489,13 @@ DockPinSpec resolve_pin_spec_from_item(const NativeShellState *ns, const DockIte
             spec.kind = match_app_kind(found->id + " " + found->name);
             if (!found->id.empty()) spec.icon_keys.push_back(found->id);
             if (!found->icon_name.empty()) spec.icon_keys.push_back(found->icon_name);
-            if (!item.app_id.empty()) spec.win_match.push_back(to_lower_copy(item.app_id));
-            if (!found->startup_wm_class.empty()) spec.win_match.push_back(to_lower_copy(found->startup_wm_class));
-            if (!found->exec_name.empty()) spec.win_match.push_back(to_lower_copy(found->exec_name));
-            if (!found->name.empty()) spec.win_match.push_back(to_lower_copy(found->name));
-            if (item.app_id.empty() && !item.label.empty()) spec.win_match.push_back(to_lower_copy(item.label));
+            if (!item.app_id.empty()) push_unique_term(spec.win_match, item.app_id);
+            if (!found->startup_wm_class.empty()) push_unique_term(spec.win_match, found->startup_wm_class);
+            if (!found->exec_name.empty()) push_unique_term(spec.win_match, found->exec_name);
+            if (use_title) {
+                if (!found->name.empty()) push_unique_term(spec.win_match, found->name);
+                if (!item.label.empty()) push_unique_term(spec.win_match, item.label);
+            }
             return spec;
         }
     }
@@ -503,10 +514,10 @@ DockPinSpec resolve_pin_spec_from_item(const NativeShellState *ns, const DockIte
     }
     if (!item.app_id.empty()) {
         fallback.icon_keys.push_back(item.app_id);
-        fallback.win_match.push_back(to_lower_copy(item.app_id));
+        push_unique_term(fallback.win_match, item.app_id);
     }
-    if (!item.label.empty()) {
-        fallback.win_match.push_back(to_lower_copy(item.label));
+    if (use_title && !item.label.empty()) {
+        push_unique_term(fallback.win_match, item.label);
     }
     return fallback;
 }
@@ -1057,18 +1068,21 @@ void rebuild_dock_items(NativeShellState *ns, const std::vector<TrackedWindowInf
                        }),
         ns->launching_apps.end());
 
+    std::vector<spinel::window_identity::DockWindowMatchInput> match_windows;
+    match_windows.reserve(windows.size());
+    for (const auto &w : windows) {
+        match_windows.push_back({w.id, w.app_id, w.title, w.activated});
+    }
+    const std::vector<int> assigned =
+        spinel::window_identity::match_pins_to_windows(ns->dock_pins, match_windows);
+
     std::vector<bool> launch_consumed(ns->launching_apps.size(), false);
     std::vector<uint64_t> matched_ids;
     bool need_anim = !ns->launching_apps.empty();
     ns->pinned_items.clear();
-    for (const auto &d : ns->dock_pins) {
-        const TrackedWindowInfo *matched = nullptr;
-        for (const auto &w : windows) {
-            if (window_matches_terms(w, d.win_match)) {
-                matched = &w;
-                break;
-            }
-        }
+    for (std::size_t pi = 0; pi < ns->dock_pins.size(); ++pi) {
+        const auto &d = ns->dock_pins[pi];
+        const TrackedWindowInfo *matched = (assigned[pi] >= 0) ? &windows[static_cast<std::size_t>(assigned[pi])] : nullptr;
         DockItem item;
         item.label = d.title;
         item.cmd = d.cmd;

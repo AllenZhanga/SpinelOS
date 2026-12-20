@@ -465,6 +465,23 @@ void test_dock_quit_and_store_helpers() {
     const auto chrome_names = derive_app_quit_process_names("google-chrome", "Google Chrome", "");
     EXPECT(!chrome_names.empty());
 
+    auto has_name = [](const std::vector<std::string> &list, const std::string &target) {
+        return std::find(list.begin(), list.end(), target) != list.end();
+    };
+    // Document titles containing "Code" or "steam" must not trigger cross-app process kills.
+    const auto onetext_names = derive_app_quit_process_names(
+        "dev.onetext.OneText", "untitled-2.md — Code 等 2 个项目 — OneText", "");
+    EXPECT(!has_name(onetext_names, "code") && !has_name(onetext_names, "code-oss"));
+    const auto agy_names = derive_app_quit_process_names(
+        "Antigravity", "steam-compat - Antigravity", "");
+    EXPECT(!has_name(agy_names, "steam") && !has_name(agy_names, "steamwebhelper"));
+    const auto codereader_names = derive_app_quit_process_names("dev.example.CodeReader", "doc", "");
+    EXPECT(!has_name(codereader_names, "code") && !has_name(codereader_names, "code-oss"));
+    const auto vscode_names = derive_app_quit_process_names("code", "README.md - Visual Studio Code", "");
+    EXPECT(has_name(vscode_names, "code") && has_name(vscode_names, "code-oss"));
+    const auto vscode_rdns = derive_app_quit_process_names("com.visualstudio.code", "project", "");
+    EXPECT(has_name(vscode_rdns, "code") && has_name(vscode_rdns, "code-oss"));
+
     EXPECT(select_ollama_pacman_pkg(true, false) == "ollama-cuda");
     EXPECT(select_ollama_pacman_pkg(false, true) == "ollama-rocm");
     EXPECT(select_ollama_pacman_pkg(false, false) == "ollama");
