@@ -119,6 +119,10 @@ if [ "$MODE" != "ui" ]; then
   if [ -f /tmp/spinel-dev/mimeapps.list ]; then
     sudo install -Dm644 /tmp/spinel-dev/mimeapps.list /etc/xdg/mimeapps.list
   fi
+  if [ ! -f /etc/systemd/timesyncd.conf.d/50-spinelos-ntp.conf ] && [ -f /tmp/spinel-dev/50-spinelos-ntp.conf ]; then
+    sudo install -Dm644 /tmp/spinel-dev/50-spinelos-ntp.conf /etc/systemd/timesyncd.conf.d/50-spinelos-ntp.conf
+    sudo systemctl restart systemd-timesyncd.service 2>/dev/null || true
+  fi
   for old_fm in thunar-archive-plugin thunar; do
     if pacman -Qq "$old_fm" >/dev/null 2>&1; then
       echo "==> Removing third-party file manager $old_fm (replaced by Spinel Files)..."
@@ -165,6 +169,9 @@ if [ "$MODE" = "full" ]; then
       if ! (sudo grep -q 'pam_securetty\.so' "${dest_file}" 2>/dev/null && ! sudo grep -qE 'BEGIN SpinelOS keyring|pam_gnome_keyring\.so' "${dest_file}" 2>/dev/null); then
         continue
       fi
+    fi
+    if [ "${dest_file}" = "/etc/systemd/timesyncd.conf.d/50-spinelos-ntp.conf" ] && sudo test -e "${dest_file}"; then
+      continue
     fi
     if [ -f "/tmp/spinel-dev/${stage_rel}" ]; then
       sudo install "-Dm${fmode}" "/tmp/spinel-dev/${stage_rel}" "${dest_file}"
@@ -382,6 +389,7 @@ if [[ "${MODE}" != "ui" ]]; then
     "${ROOT_DIR}/scripts/manifest.env"
     "${ROOT_DIR}/archiso/airootfs/etc/spinelos/ota.conf"
     "${ROOT_DIR}/archiso/airootfs/etc/containers/registries.conf.d/10-spinel-mirrors.conf"
+    "${ROOT_DIR}/archiso/airootfs/etc/systemd/timesyncd.conf.d/50-spinelos-ntp.conf"
     "${ROOT_DIR}/archiso/airootfs/usr/share/dbus-1/services/org.spinelos.FileManager1.service"
     "${ROOT_DIR}/archiso/airootfs/etc/xdg/mimeapps.list"
   )

@@ -701,6 +701,10 @@ apply_stage_and_restart() {
     if [[ -f "${stage_dir}/assets/mimeapps.list" ]]; then
       atomic_install_file 644 "${stage_dir}/assets/mimeapps.list" /etc/xdg/mimeapps.list
     fi
+    if [[ ! -f /etc/systemd/timesyncd.conf.d/50-spinelos-ntp.conf && -f "${stage_dir}/assets/50-spinelos-ntp.conf" ]]; then
+      atomic_install_file 644 "${stage_dir}/assets/50-spinelos-ntp.conf" /etc/systemd/timesyncd.conf.d/50-spinelos-ntp.conf
+      systemctl restart systemd-timesyncd.service 2>/dev/null || true
+    fi
     mkdir -p /etc/spinelos
     if [[ -f "${stage_dir}/etc/spinelos/manifest.env" ]]; then
       atomic_install_file 644 "${stage_dir}/etc/spinelos/manifest.env" /etc/spinelos/manifest.env
@@ -824,6 +828,10 @@ apply_stage_and_restart() {
       grub-mkconfig -o /boot/grub/grub.cfg
     fi
     [[ -f "${stage_dir}/full/zram-generator.conf" ]] && atomic_install_file 644 "${stage_dir}/full/zram-generator.conf" /etc/systemd/zram-generator.conf
+    if [[ ! -f /etc/systemd/timesyncd.conf.d/50-spinelos-ntp.conf && -f "${stage_dir}/full/50-spinelos-ntp.conf" ]]; then
+      atomic_install_file 644 "${stage_dir}/full/50-spinelos-ntp.conf" /etc/systemd/timesyncd.conf.d/50-spinelos-ntp.conf
+      systemctl restart systemd-timesyncd.service 2>/dev/null || true
+    fi
     [[ -f "${stage_dir}/full/90-spinel-backlight.rules" ]] && atomic_install_file 644 "${stage_dir}/full/90-spinel-backlight.rules" /etc/udev/rules.d/90-spinel-backlight.rules
     [[ -f "${stage_dir}/full/49-spinelos-udisks.rules" ]] && atomic_install_file 644 "${stage_dir}/full/49-spinelos-udisks.rules" /etc/polkit-1/rules.d/49-spinelos-udisks.rules
     systemctl reload-or-restart polkit.service 2>/dev/null || true

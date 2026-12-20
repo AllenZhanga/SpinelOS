@@ -345,6 +345,7 @@ if [[ -f "$SFS_PATH" ]]; then
     /etc/systemd/user/spinel-session.target \
     /usr/share/applications/mimeapps.list \
     /etc/systemd/system-preset/00-spinel-network.preset \
+    /etc/systemd/timesyncd.conf.d/50-spinelos-ntp.conf \
     /etc/containers/registries.conf.d/10-spinel-mirrors.conf \
     /etc/greetd/config.toml \
     /etc/pam.d/greetd \
@@ -459,6 +460,7 @@ for subf in /etc/subuid /etc/subgid; do
   fi
 done
 systemctl enable cups.service >/dev/null 2>&1 || true
+systemctl enable systemd-timesyncd.service >/dev/null 2>&1 || true
 if [[ -x /usr/local/bin/spinel-proxy-route ]]; then
   systemctl enable spinel-proxy-route.service >/dev/null
 fi

@@ -122,6 +122,7 @@ done
 cp -f "${ROOT_DIR}/build/linux-amd64/spinel-proxy-route.service" "${STAGE_ABS}/assets/"
 cp -f "${ROOT_DIR}/archiso/airootfs/usr/share/dbus-1/services/org.spinelos.FileManager1.service" "${STAGE_ABS}/assets/"
 cp -f "${ROOT_DIR}/archiso/airootfs/etc/xdg/mimeapps.list" "${STAGE_ABS}/assets/"
+cp -f "${ROOT_DIR}/archiso/airootfs/etc/systemd/timesyncd.conf.d/50-spinelos-ntp.conf" "${STAGE_ABS}/assets/"
 
 cp -a "${ROOT_DIR}/desktop/ui/." "${STAGE_ABS}/ui/"
 cp -f "${ROOT_DIR}/scripts/manifest.env" "${STAGE_ABS}/etc/spinelos/manifest.env"

@@ -346,6 +346,47 @@ void test_ipc_router() {
         EXPECT(!is_valid_datetime_string("2026-12-01 25:00:00"));
         EXPECT(!is_valid_datetime_string("bad-datetime"));
 
+        // NTP server validation, drop-in parsing/formatting & timesync-status parsing
+        EXPECT(is_valid_ntp_server("ntp.aliyun.com"));
+        EXPECT(is_valid_ntp_server("203.107.6.88"));
+        EXPECT(is_valid_ntp_server("2001:da8:205:1001::1"));
+        EXPECT(is_valid_ntp_server("router.lan"));
+        EXPECT(!is_valid_ntp_server(""));
+        EXPECT(!is_valid_ntp_server("ntp.aliyun.com;id"));
+        EXPECT(!is_valid_ntp_server("bad host"));
+        EXPECT(!is_valid_ntp_server("999.1.2.3"));
+        EXPECT(!is_valid_ntp_server("-bad.example.com"));
+        EXPECT(!is_valid_ntp_server("a..b.com"));
+
+        const std::string sample_conf =
+            "# comment\n"
+            "[Other]\n"
+            "NTP=ignored.example.com\n"
+            "[Time]\n"
+            "NTP=old.example.com\n"
+            "; override\n"
+            "NTP=ntp.aliyun.com ntp.tencent.com ntp.aliyun.com 203.107.6.88 bad;host\n";
+        auto parsed_ntp = parse_timesyncd_ntp_servers(sample_conf);
+        EXPECT(parsed_ntp.size() == 3);
+        EXPECT(parsed_ntp[0] == "ntp.aliyun.com");
+        EXPECT(parsed_ntp[1] == "ntp.tencent.com");
+        EXPECT(parsed_ntp[2] == "203.107.6.88");
+
+        std::string dropin = format_timesyncd_dropin({"ntp.aliyun.com", "203.107.6.88", "ntp.aliyun.com", "bad host"});
+        auto roundtrip = parse_timesyncd_ntp_servers(dropin);
+        EXPECT(roundtrip.size() == 2 && roundtrip[0] == "ntp.aliyun.com" && roundtrip[1] == "203.107.6.88");
+        auto fallback_rt = parse_timesyncd_ntp_servers(format_timesyncd_dropin({}));
+        EXPECT(fallback_rt.size() == 4 && fallback_rt[0] == "ntp.aliyun.com" && fallback_rt[3] == "203.107.6.88");
+
+        const std::string sample_status =
+            "       Server: 198.18.0.6 (3.arch.pool.ntp.org)\n"
+            "Poll interval: 1min 4s\n"
+            " Packet count: 0\n";
+        TimesyncStatusInfo ts_info = parse_timesync_status_output(sample_status);
+        EXPECT(ts_info.has_status);
+        EXPECT(ts_info.server == "198.18.0.6 (3.arch.pool.ntp.org)");
+        EXPECT(ts_info.packet_count == 0);
+
         ClockFormatConfig ccfg;
         ccfg.use_24h = false;
         ccfg.show_seconds = true;
@@ -356,6 +397,7 @@ void test_ipc_router() {
     EXPECT(dispatch_ipc_command(&dummy, "settings:open:locale", mock_actions, &reply));
     EXPECT(last_tab == "locale");
     EXPECT(dispatch_ipc_command(&dummy, "settings:locale-get", mock_actions, &reply));
+    EXPECT(dispatch_ipc_command(&dummy, "settings:locale-set-ntp-servers\nservers=bad host!", mock_actions, &reply));
     EXPECT(dispatch_ipc_command(&dummy, "monitor:memory-clean\nmode=quick", mock_actions, &reply));
     static bool doctor_opened = false;
     mock_actions.open_doctor = +[](AppState *) { doctor_opened = true; };
@@ -378,6 +420,8 @@ void test_ipc_router() {
     EXPECT(parse_ipv4_mask_prefix("/16", pfx) && pfx == 16);
     EXPECT(!parse_ipv4_mask_prefix("255.0.255.0", pfx));
     dummy.shutting_down.store(true);
+    EXPECT(dispatch_ipc_command(&dummy, "settings:locale-sync-ntp", mock_actions, &reply));
+    EXPECT(dispatch_ipc_command(&dummy, "settings:locale-set-ntp-servers\nservers=ntp.aliyun.com,203.107.6.88", mock_actions, &reply));
     EXPECT(dispatch_ipc_command(&dummy, "settings:devices-get", mock_actions, &reply));
     EXPECT(dispatch_ipc_command(&dummy, "settings:audio-test-speaker:stop", mock_actions, &reply));
     EXPECT(dispatch_ipc_command(&dummy, "settings:audio-test-mic:stop", mock_actions, &reply));

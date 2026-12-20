@@ -356,14 +356,26 @@ struct ClockFormatConfig {
     bool show_seconds = false;
 };
 
+struct TimesyncStatusInfo {
+    std::string server;
+    int packet_count = 0;
+    bool has_status = false;
+};
+
 bool is_valid_timezone_name(const std::string &tz);
 bool is_valid_locale_name(const std::string &loc);
 bool is_valid_datetime_string(const std::string &dt);
+bool is_valid_ntp_server(const std::string &host);
+std::vector<std::string> parse_timesyncd_ntp_servers(const std::string &conf_text);
+std::string format_timesyncd_dropin(const std::vector<std::string> &servers);
+TimesyncStatusInfo parse_timesync_status_output(const std::string &output);
 ClockFormatConfig load_clock_format_config();
 bool save_clock_format_config(const ClockFormatConfig &cfg);
 void push_locale_time_state(AppState *state);
 void set_system_timezone(AppState *state, const std::string &payload);
 void set_system_ntp(AppState *state, const std::string &payload);
+void set_system_ntp_servers(AppState *state, const std::string &payload);
+void sync_system_ntp_now(AppState *state, const std::string &payload);
 void set_system_datetime(AppState *state, const std::string &payload);
 void set_system_local_rtc(AppState *state, const std::string &payload);
 void set_system_locale(AppState *state, const std::string &payload);

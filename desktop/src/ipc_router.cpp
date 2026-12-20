@@ -572,6 +572,12 @@ bool dispatch_ipc_command(AppState *state,
         {"settings:locale-set-ntp", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
             set_system_ntp(s, r.legacy_raw);
         }},
+        {"settings:locale-set-ntp-servers", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            set_system_ntp_servers(s, r.legacy_raw);
+        }},
+        {"settings:locale-sync-ntp", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            sync_system_ntp_now(s, r.legacy_raw);
+        }},
         {"settings:locale-set-time", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
             set_system_datetime(s, r.legacy_raw);
         }},

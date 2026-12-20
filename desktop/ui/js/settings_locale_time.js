@@ -4,6 +4,13 @@
   const { buildKvCommand } = UI.helpers;
 
   const ntpSwitch = document.getElementById("btn-locale-ntp");
+  const ntpSyncBtn = document.getElementById("btn-locale-ntp-sync");
+  const ntpCnPresetBtn = document.getElementById("btn-locale-ntp-cn-preset");
+  const ntpSaveBtn = document.getElementById("btn-locale-ntp-save");
+  const ntpPresetListEl = document.getElementById("locale-ntp-preset-list");
+  const ntpCustomInput = document.getElementById("locale-ntp-custom-input");
+  const ntpHintEl = document.getElementById("locale-ntp-hint");
+  const ntpServerStatusEl = document.getElementById("locale-ntp-server-status");
   const clock24Switch = document.getElementById("btn-locale-24h");
   const secondsSwitch = document.getElementById("btn-locale-seconds");
   const rtcSwitch = document.getElementById("btn-locale-rtc");
@@ -12,6 +19,13 @@
   const tzSelect = document.getElementById("locale-tz-select");
   const langSelect = document.getElementById("locale-lang-select");
   const manualRow = document.getElementById("locale-manual-time-row");
+
+  const RECOMMENDED_CN_NTP = [
+    "ntp.aliyun.com",
+    "ntp.tencent.com",
+    "time.edu.cn",
+    "203.107.6.88"
+  ];
 
   let localeTabVisible = false;
   let clockTickTimer = null;
@@ -24,6 +38,80 @@
   let baseEpochMs = 0;
   let basePerfMs = 0;
   let pendingAuthAction = null;
+  let ntpPresets = [];
+  let selectedNtpServers = new Set(RECOMMENDED_CN_NTP);
+  let ntpServersInitialized = false;
+
+  function parseCustomNtpTokens(raw) {
+    return String(raw || "")
+      .split(/[\s,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  function renderNtpPresetChips() {
+    if (!ntpPresetListEl) return;
+    ntpPresetListEl.textContent = "";
+    ntpPresets.forEach((preset) => {
+      const host = String(preset.host || "").trim();
+      if (!host) return;
+      const selected = selectedNtpServers.has(host);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `locale-ntp-chip${selected ? " is-selected" : ""}`;
+      btn.setAttribute("aria-pressed", selected ? "true" : "false");
+      btn.dataset.ntpHost = host;
+
+      const check = document.createElement("span");
+      check.className = "locale-ntp-chip-check";
+      check.setAttribute("aria-hidden", "true");
+      check.textContent = selected ? "✓" : "";
+
+      const body = document.createElement("span");
+      body.className = "locale-ntp-chip-body";
+
+      const titleRow = document.createElement("span");
+      titleRow.className = "locale-ntp-chip-title";
+      const labelEl = document.createElement("strong");
+      labelEl.textContent = preset.label || host;
+      const tagEl = document.createElement("span");
+      tagEl.className = "locale-ntp-chip-tag";
+      tagEl.textContent = preset.region || "NTP";
+      titleRow.appendChild(labelEl);
+      titleRow.appendChild(tagEl);
+
+      const hostEl = document.createElement("span");
+      hostEl.className = "locale-ntp-chip-host";
+      hostEl.textContent = host;
+
+      body.appendChild(titleRow);
+      body.appendChild(hostEl);
+      btn.appendChild(check);
+      btn.appendChild(body);
+
+      btn.addEventListener("click", () => {
+        if (selectedNtpServers.has(host)) {
+          selectedNtpServers.delete(host);
+        } else {
+          selectedNtpServers.add(host);
+        }
+        renderNtpPresetChips();
+      });
+
+      ntpPresetListEl.appendChild(btn);
+    });
+  }
+
+  function setNtpBusy(busy) {
+    if (ntpSyncBtn) {
+      ntpSyncBtn.disabled = busy;
+      ntpSyncBtn.classList.toggle("is-busy", busy);
+    }
+    if (ntpSaveBtn) {
+      ntpSaveBtn.disabled = busy;
+      ntpSaveBtn.classList.toggle("is-busy", busy);
+    }
+  }
 
   function updateClockHero() {
     const timeEl = document.getElementById("locale-live-time");
@@ -157,6 +245,63 @@
     const langBadge = document.getElementById("locale-lang-badge");
     if (langBadge) langBadge.textContent = data.locale || "--";
 
+    const activeServer = String(data.ntp_server_active || "").trim();
+    const packetCount = Number.isFinite(data.ntp_packet_count) ? data.ntp_packet_count : 0;
+    const isFakeIp = activeServer.includes("198.18.");
+    if (ntpHintEl) {
+      if (!currentNtp) {
+        ntpHintEl.textContent = "已关闭自动校时，可手动设定日期时间";
+      } else if (data.ntp_sync) {
+        ntpHintEl.textContent = activeServer
+          ? `已与 ${activeServer} 完成时间同步（数据包 ${packetCount}）`
+          : "已通过 systemd-timesyncd 完成网络校时";
+      } else if (isFakeIp) {
+        ntpHintEl.textContent = `当前服务器解析为代理 Fake-IP（${activeServer}），建议切换国内服务器或勾选直连 IP 203.107.6.88`;
+      } else if (activeServer) {
+        ntpHintEl.textContent = `正在尝试连接 ${activeServer}（数据包 ${packetCount}）`;
+      } else {
+        ntpHintEl.textContent = "通过 systemd-timesyncd 自动同步网络标准时间";
+      }
+    }
+    if (ntpServerStatusEl) {
+      if (activeServer) {
+        const stateText = data.ntp_sync ? "已同步" : (isFakeIp ? "Fake-IP 超时风险" : "未同步");
+        ntpServerStatusEl.textContent = `当前源：${activeServer} · ${stateText}`;
+      } else {
+        ntpServerStatusEl.textContent = "支持同时勾选多个服务器（按顺序故障切换）";
+      }
+    }
+
+    if (Array.isArray(data.ntp_presets)) {
+      ntpPresets = data.ntp_presets;
+    }
+    if (Array.isArray(data.ntp_servers)) {
+      const presetHostSet = new Set(ntpPresets.map((p) => String(p.host || "").trim()).filter(Boolean));
+      const nextSelected = new Set();
+      const customHosts = [];
+      data.ntp_servers.forEach((rawHost) => {
+        const h = String(rawHost || "").trim();
+        if (!h) return;
+        if (presetHostSet.has(h)) {
+          nextSelected.add(h);
+        } else {
+          customHosts.push(h);
+        }
+      });
+      if (!ntpServersInitialized || document.activeElement !== ntpCustomInput) {
+        selectedNtpServers = nextSelected;
+        if (ntpCustomInput && document.activeElement !== ntpCustomInput) {
+          ntpCustomInput.value = customHosts.join(", ");
+        }
+        ntpServersInitialized = true;
+      }
+      renderNtpPresetChips();
+    } else if (ntpPresets.length > 0 && !ntpServersInitialized) {
+      renderNtpPresetChips();
+    }
+
+    setNtpBusy(false);
+
     if (dtInput && data.local_datetime && document.activeElement !== dtInput) {
       dtInput.value = String(data.local_datetime).replace(" ", "T");
     }
@@ -185,6 +330,7 @@
   };
 
   window.__spinelLocaleTimeFeedback = (ok, msg, needAuth) => {
+    setNtpBusy(false);
     showFeedback("locale-feedback", msg || "", !ok);
     if (needAuth && pendingAuthAction) {
       const modal = document.getElementById("locale-pass-modal");
@@ -199,6 +345,35 @@
 
   ntpSwitch?.addEventListener("click", () => {
     sendLocaleAction("settings:locale-set-ntp", { enabled: !currentNtp ? "1" : "0" });
+  });
+  ntpSyncBtn?.addEventListener("click", () => {
+    setNtpBusy(true);
+    sendLocaleAction("settings:locale-sync-ntp", {});
+  });
+  ntpCnPresetBtn?.addEventListener("click", () => {
+    selectedNtpServers = new Set(RECOMMENDED_CN_NTP);
+    renderNtpPresetChips();
+  });
+  ntpSaveBtn?.addEventListener("click", () => {
+    const merged = [];
+    const seen = new Set();
+    const pushHost = (h) => {
+      const t = String(h || "").trim();
+      if (!t || seen.has(t)) return;
+      seen.add(t);
+      merged.push(t);
+    };
+    ntpPresets.forEach((p) => {
+      if (selectedNtpServers.has(p.host)) pushHost(p.host);
+    });
+    selectedNtpServers.forEach(pushHost);
+    parseCustomNtpTokens(ntpCustomInput?.value || "").forEach(pushHost);
+    if (merged.length === 0) {
+      showFeedback("locale-feedback", "请至少勾选或输入一个时间同步服务器。", true);
+      return;
+    }
+    setNtpBusy(true);
+    sendLocaleAction("settings:locale-set-ntp-servers", { servers: merged.join(",") });
   });
   clock24Switch?.addEventListener("click", () => {
     sendLocaleAction("settings:locale-set-clock", {

@@ -586,7 +586,26 @@
               <strong>自动网络校时 (NTP)</strong>
               <span class="muted-hint" id="locale-ntp-hint">通过 systemd-timesyncd 自动同步网络标准时间</span>
             </div>
-            <button type="button" class="sp-switch" id="btn-locale-ntp" role="switch" aria-checked="true" aria-label="自动网络校时" title="开启/关闭自动网络校时"><span class="sp-switch-thumb"></span></button>
+            <div class="footer-actions nowrap">
+              <button type="button" class="btn small" id="btn-locale-ntp-sync" title="重启校时服务并立即同步网络时间">立即校时</button>
+              <button type="button" class="sp-switch" id="btn-locale-ntp" role="switch" aria-checked="true" aria-label="自动网络校时" title="开启/关闭自动网络校时"><span class="sp-switch-thumb"></span></button>
+            </div>
+          </div>
+          <div class="perf-row perf-row-stack" id="locale-ntp-servers-row">
+            <div class="locale-ntp-head">
+              <div class="perf-row-info">
+                <strong>时间同步服务器（多选）</strong>
+                <span class="muted-hint" id="locale-ntp-server-status">当前源：检测中...</span>
+              </div>
+              <div class="footer-actions nowrap">
+                <button type="button" class="btn small" id="btn-locale-ntp-cn-preset" title="一键勾选推荐的国内服务器组合（含直连 IP）">推荐国内组合</button>
+                <button type="button" class="btn small primary" id="btn-locale-ntp-save" title="保存所选 NTP 服务器并立即重新校时">保存并校时</button>
+              </div>
+            </div>
+            <div class="locale-ntp-grid" id="locale-ntp-preset-list" role="group" aria-label="时间同步服务器多选"></div>
+            <div class="locale-ntp-custom-row">
+              <input type="text" class="search-input" id="locale-ntp-custom-input" placeholder="可选：自定义服务器（域名或 IP，多个用逗号或空格分隔）" aria-label="自定义 NTP 服务器" />
+            </div>
           </div>
           <div class="perf-row" id="locale-manual-time-row">
             <div class="perf-row-info">
