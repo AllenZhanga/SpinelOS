@@ -67,14 +67,17 @@ set(IME_PROTOCOLS "${input-method-unstable-v2_HEADER}" "${input-method-unstable-
     "${virtual-keyboard-unstable-v1_HEADER}" "${virtual-keyboard-unstable-v1_SOURCE}" "${text-input-unstable-v3_HEADER}")
 
 add_library(spinel-ime-core STATIC src/ime/preferences.cpp src/ime/dictionary.cpp
-    src/ime/voice_config.cpp
+    src/ime/voice_config.cpp src/ime/bigram_model.cpp src/ime/lexicon_import.cpp
     src/ime/dictionary_binary.cpp src/ime/storage.cpp src/ime/user_dictionary.cpp src/ime/decoder.cpp src/ime/session.cpp
     src/ime/english_lexicon.cpp src/ime/mixed_candidates.cpp src/ime/magic_commands.cpp)
 file(MAKE_DIRECTORY "${SPINEL_IME_OUTPUT_DIRECTORY}/data")
 configure_file(data/english/words.tsv "${SPINEL_IME_OUTPUT_DIRECTORY}/data/english.tsv" COPYONLY)
+configure_file(data/spinel-modern/bigrams.tsv "${SPINEL_IME_OUTPUT_DIRECTORY}/data/bigrams.tsv" COPYONLY)
 if(SPINEL_IME_INSTALL)
     install(FILES data/english/words.tsv DESTINATION "${CMAKE_INSTALL_DATADIR}/spinel-ime" RENAME english.tsv COMPONENT Runtime)
+    install(FILES data/spinel-modern/bigrams.tsv DESTINATION "${CMAKE_INSTALL_DATADIR}/spinel-ime" RENAME bigrams.tsv COMPONENT Runtime)
     install(DIRECTORY data/english DESTINATION "${CMAKE_INSTALL_DATADIR}/spinel-ime/sources" COMPONENT Runtime)
+    install(DIRECTORY data/spinel-modern DESTINATION "${CMAKE_INSTALL_DATADIR}/spinel-ime/sources" COMPONENT Runtime)
 endif()
 target_include_directories(spinel-ime-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(spinel-ime-core PUBLIC PkgConfig::IME_GIO)
@@ -95,11 +98,12 @@ if(SPINEL_IME_DEFAULT_DICTIONARY)
     if(NOT ime_dictionary_sha256 STREQUAL "e341598343a0f0f2035bb1aafc34a7f3bb7887deeecb3f60796262aaa2983e6b")
         message(FATAL_ERROR "Bundled dictionary differs from its pinned source; update provenance deliberately")
     endif()
+    set(ime_modern_dictionary_source "${CMAKE_CURRENT_SOURCE_DIR}/data/spinel-modern/modern.tsv")
     set(ime_default_dictionary "${CMAKE_CURRENT_BINARY_DIR}/data/system.spindict")
     add_custom_command(OUTPUT "${ime_default_dictionary}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/data"
-        COMMAND "$<TARGET_FILE:spinel-ime-query>" --dictionary "${ime_dictionary_source}" --compile "${ime_default_dictionary}"
-        DEPENDS spinel-ime-query "${ime_dictionary_source}"
+        COMMAND "$<TARGET_FILE:spinel-ime-query>" --dictionary "${ime_dictionary_source}" --dictionary "${ime_modern_dictionary_source}" --compile "${ime_default_dictionary}"
+        DEPENDS spinel-ime-query "${ime_dictionary_source}" "${ime_modern_dictionary_source}"
         VERBATIM)
     add_custom_target(spinel-ime-dictionary ALL DEPENDS "${ime_default_dictionary}")
     if(SPINEL_IME_INSTALL)

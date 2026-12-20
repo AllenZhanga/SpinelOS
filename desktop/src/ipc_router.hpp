@@ -53,6 +53,7 @@ struct IpcHostActions {
     void (*notify_webui_sync)(const char *action) = nullptr;
     void (*pick_wallpaper)(AppState *) = nullptr;
     void (*pick_offline_ota)(AppState *) = nullptr;
+    void (*pick_ime_dict)(AppState *) = nullptr;
     void (*window_toggle)(uint64_t wid) = nullptr;
     void (*window_maximize)(uint64_t wid) = nullptr;
     void (*window_minimize)(uint64_t wid) = nullptr;

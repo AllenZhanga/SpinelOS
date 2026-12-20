@@ -41,5 +41,10 @@ xim_args=()
 if [[ -n ${DISPLAY:-} ]]; then
   xim_args+=(--xim)
 fi
-exec "$prefix/bin/spinel-ime" --supervise --dictionary "$prefix/share/spinel-ime/system.spindict" \
+dict_path="$prefix/share/spinel-ime/system.spindict"
+merged_dict="${XDG_DATA_HOME:-$HOME/.local/share}/spinel-ime/dictionaries/merged.spindict"
+if [[ -s "$merged_dict" ]]; then
+  dict_path="$merged_dict"
+fi
+exec "$prefix/bin/spinel-ime" --supervise --dictionary "$dict_path" \
   "${xim_args[@]}" --log-file "$state/session.log" --notify-failure

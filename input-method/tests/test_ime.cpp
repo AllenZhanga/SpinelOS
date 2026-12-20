@@ -4,11 +4,14 @@
 #include "ime/preferences.hpp"
 #include "ime/input_rules.hpp"
 #include "ime/magic_commands.hpp"
+#include "ime/bigram_model.hpp"
+#include "ime/lexicon_import.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <fstream>
@@ -885,6 +888,173 @@ void test_magic_commands() {
     std::filesystem::remove(clip_path, ec);
 }
 
+void test_bigrams_and_prefix_association() {
+    using namespace spinel::ime;
+    std::istringstream dict_src(
+        "今天\tjin tian\t500\n"
+        "天\ttian\t1000\n"
+        "气\tqi\t1000\n"
+        "天气\ttian qi\t100\n"
+        "添置\ttian zhi\t100\n"
+        "填起\ttian qi\t5000\n"
+        "输\tshu\t1000\n"
+        "输入法\tshu ru fa\t5000\n"
+        "人工智能\tren gong zhi neng\t8000\n"
+        "人工\tren gong\t10000\n");
+    Dictionary dict;
+    EXPECT(dict.load(dict_src).ok);
+
+    std::istringstream bg_src("# comment\n今天\t天气\t500\n人工\t智能\t200\n");
+    BigramModel bg;
+    EXPECT(bg.load(bg_src).ok && bg.size() == 2);
+    EXPECT(bg.bonus("今天", "天气") > 2.0);
+    EXPECT(bg.bonus("今天", "添置") == 0.0);
+
+    // Without bigram, 填起 (freq 5000) beats 天气 (freq 100); with bigram, 今天+天气 wins.
+    Decoder plain(dict);
+    EXPECT(plain.decode("jintiantianqi")[0].text == "今天填起");
+    Decoder scored(dict, nullptr, nullptr, false, &bg);
+    EXPECT(scored.decode("jintiantianqi")[0].text == "今天天气");
+
+    // Session cross-commit context carries last committed word to next query.
+    Session sess(scored);
+    for (char c : std::string("jintian")) sess.handle(Key::Character, c);
+    auto first = sess.handle(Key::Space);
+    EXPECT(first.committed == "今天" && first.prev_committed.empty());
+    for (char c : std::string("tianqi")) sess.handle(Key::Character, c);
+    EXPECT(sess.candidates().front().text == "天气");
+    auto second = sess.handle(Key::Space);
+    EXPECT(second.committed == "天气" && second.prev_committed == "今天");
+    bg.record_session_pair("人工", "智能");
+    EXPECT(bg.bonus("人工", "智能") > 2.5);
+
+    // Prefix completions on in-memory & mapped dictionary without displacing exact rank 1.
+    const auto p_in = parse_pinyin_input("rengong");
+    EXPECT(p_in.has_value());
+    auto mem_assoc = dict.prefix_completions(*p_in, 4);
+    EXPECT(!mem_assoc.empty() && dict.word(mem_assoc[0]).text == "人工智能");
+    auto cands = scored.candidates("rengong", 9);
+    EXPECT(!cands.empty() && cands[0].text == "人工");
+    EXPECT(std::any_of(cands.begin(), cands.end(), [](const Candidate &c) {
+        return c.text == "人工智能" && c.completion;
+    }));
+
+    char name[] = "/tmp/spinel-ime-bg.XXXXXX";
+    const auto dir = mkdtemp(name);
+    EXPECT(dir != nullptr);
+    if (!dir) return;
+    const auto base_path = std::filesystem::path(dir) / "base.spindict";
+    std::string err;
+    EXPECT(dict.save_binary(base_path, err));
+    Dictionary mapped;
+    EXPECT(mapped.load_binary(base_path).ok);
+    auto map_assoc = mapped.prefix_completions(*p_in, 4);
+    EXPECT(!map_assoc.empty() && mapped.word(map_assoc[0]).text == "人工智能");
+
+    // load_with_base merges extra TSV overlay transactionally.
+    std::istringstream extra("大模型\tda mo xing\t9000\n天气\ttian qi\t2000\n");
+    std::istream *extras[] = {&extra};
+    Dictionary merged;
+    EXPECT(merged.load_with_base(base_path, extras).ok);
+    EXPECT(merged.size() == dict.size() + 1);
+    EXPECT(Decoder(merged).decode("damoxing")[0].text == "大模型");
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+void test_lexicon_import() {
+    using namespace spinel::ime;
+    char name[] = "/tmp/spinel-ime-imp.XXXXXX";
+    const auto dir = mkdtemp(name);
+    EXPECT(dir != nullptr);
+    if (!dir) return;
+    const std::filesystem::path root(dir);
+
+    // 1. Rime .dict.yaml with header, comments, % weight, invalid rows
+    const auto yaml_src = root / "demo.dict.yaml";
+    const auto yaml_out = root / "demo.tsv";
+    {
+        std::ofstream ofs(yaml_src);
+        ofs << "---\nname: \"Demo Rime Pack\"\nversion: \"1.0\"\n...\n"
+            << "# comment\n"
+            << "微信\twei xin\t500\n"
+            << "绿茶\tlv cha\t12%\n"
+            << "坏行没有制表符\n"
+            << "坏拼音\tbadzzz\t10\n"
+            << "微信\twei xin\t300\n";
+    }
+    auto yres = import_lexicon_file(yaml_src, yaml_out, "auto");
+    EXPECT(yres.ok && yres.format == "yaml" && yres.title == "Demo Rime Pack");
+    EXPECT(yres.imported == 2 && yres.skipped == 2);
+    Dictionary ydict;
+    std::ifstream yifs(yaml_out);
+    EXPECT(ydict.load(yifs).ok && ydict.size() == 2);
+    EXPECT(Decoder(ydict).decode("weixin")[0].text == "微信");
+
+    // 2. Synthetic valid Sougou .scel file
+    const auto scel_src = root / "sougou.scel";
+    const auto scel_out = root / "sougou.tsv";
+    auto append_u16 = [](std::vector<std::uint8_t> &b, std::uint16_t v) {
+        b.push_back(static_cast<std::uint8_t>(v & 0xff));
+        b.push_back(static_cast<std::uint8_t>((v >> 8) & 0xff));
+    };
+    auto append_utf16 = [&](std::vector<std::uint8_t> &b, const std::vector<std::uint16_t> &units) {
+        for (auto u : units) append_u16(b, u);
+    };
+    std::vector<std::uint8_t> scel(0x2628, 0);
+    const std::uint8_t hdr[] = {0x40, 0x15, 0x00, 0x00, 0x44, 0x43, 0x53, 0x01};
+    std::copy(std::begin(hdr), std::end(hdr), scel.begin());
+    // Title at 0x130: "词" (0x8BCD) "库" (0x5E93)
+    scel[0x130] = 0xcd; scel[0x131] = 0x8b;
+    scel[0x132] = 0x93; scel[0x133] = 0x5e;
+    // Pinyin table at 0x1540
+    scel[0x1540] = 0x9d; scel[0x1541] = 0x01; scel[0x1542] = 0x00; scel[0x1543] = 0x00;
+    std::size_t py_off = 0x1544;
+    auto write_py = [&](std::uint16_t idx, const char *s) {
+        const std::uint16_t len = static_cast<std::uint16_t>(std::strlen(s) * 2);
+        scel[py_off] = idx & 0xff; scel[py_off + 1] = idx >> 8;
+        scel[py_off + 2] = len & 0xff; scel[py_off + 3] = len >> 8;
+        py_off += 4;
+        for (const char *p = s; *p; ++p) {
+            scel[py_off] = static_cast<std::uint8_t>(*p);
+            scel[py_off + 1] = 0;
+            py_off += 2;
+        }
+    };
+    write_py(0, "ce");
+    write_py(1, "shi");
+    // Word block at 0x2628: 1 word "测试" (0x6D4B, 0x8BD5), freq 777
+    append_u16(scel, 1);  // same_count
+    append_u16(scel, 4);  // py_bytes (2 * u16)
+    append_u16(scel, 0);
+    append_u16(scel, 1);
+    append_u16(scel, 4);  // word_bytes (2 * u16)
+    append_utf16(scel, {0x6d4b, 0x8bd5});
+    append_u16(scel, 2);  // ext_len
+    append_u16(scel, 777);
+    {
+        std::ofstream ofs(scel_src, std::ios::binary);
+        ofs.write(reinterpret_cast<const char *>(scel.data()), static_cast<std::streamsize>(scel.size()));
+    }
+    auto sres = import_lexicon_file(scel_src, scel_out, "auto");
+    EXPECT(sres.ok && sres.format == "scel" && sres.title == "词库" && sres.imported == 1);
+    Dictionary sdict;
+    std::ifstream sifs(scel_out);
+    EXPECT(sdict.load(sifs).ok && Decoder(sdict).decode("ceshi")[0].text == "测试");
+
+    // 3. Reject malformed .scel
+    const auto bad_scel = root / "bad.scel";
+    {
+        std::ofstream ofs(bad_scel, std::ios::binary);
+        ofs << "not a scel file";
+    }
+    EXPECT(!import_lexicon_file(bad_scel, scel_out, "scel").ok);
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -898,6 +1068,8 @@ int main() {
     test_preferences();
     test_typo_fuzzy_and_partial_ranking();
     test_magic_commands();
+    test_bigrams_and_prefix_association();
+    test_lexicon_import();
     if (failures) {
         std::cerr << failures << " input method assertion(s) failed\n";
         return 1;

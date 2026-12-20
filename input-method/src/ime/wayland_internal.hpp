@@ -2,6 +2,7 @@
 
 // Private frontend state shared by the protocol, keyboard and text-sync units.
 #include "wayland_frontend.hpp"
+#include "bigram_model.hpp"
 #include "text_state.hpp"
 #include "supervisor.hpp"
 #include "session.hpp"
@@ -174,7 +175,7 @@ struct Seat {
 struct Frontend {
     WaylandOptions options;
     UserDictionary *personal;
-    const Dictionary &dictionary;
+    Dictionary &dictionary;
     wl_display *display = nullptr;
     wl_registry *registry = nullptr;
     wl_compositor *compositor = nullptr;
@@ -226,7 +227,7 @@ struct Frontend {
         }
     }
 
-    Frontend(const Dictionary &dictionary, UserDictionary *user, const WaylandOptions &settings)
+    Frontend(Dictionary &dictionary, UserDictionary *user, const WaylandOptions &settings)
         : options(settings), personal(user), dictionary(dictionary) {}
     ~Frontend() {
         control.reset();
@@ -274,6 +275,9 @@ struct Frontend {
         }, this);
     }
     void learn(const KeyResult &result) {
+        if (!result.committed.empty() && options.bigrams && !result.prev_committed.empty()) {
+            options.bigrams->record_session_pair(result.prev_committed, result.committed);
+        }
         if (!personal || !options.learning || result.learning_query.empty() || result.committed.empty()) return;
         const auto &text = result.learning_text.empty() ? result.committed : result.learning_text;
         // Longer phrases can be committed, but do not fit a personal word record.
@@ -314,6 +318,7 @@ struct Frontend {
         result.preferences.voice = options.voice;
         result.voice_ready = voice_ready;
         result.dictionary_entries = dictionary.size();
+        result.personal_entries = personal ? personal->size() : 0;
         return result;
     }
     void control_changed() {

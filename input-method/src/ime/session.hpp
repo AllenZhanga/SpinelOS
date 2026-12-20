@@ -19,6 +19,7 @@ struct KeyResult {
     bool rejected = false;
     std::string learning_query{};
     std::string learning_text{};
+    std::string prev_committed{};
 };
 
 class Session {
@@ -61,6 +62,7 @@ private:
     struct Segment { std::string text, raw; };
     std::vector<Segment> segments_;
     std::string converted_;
+    std::string last_committed_;
 };
 
 }  // namespace spinel::ime

@@ -6,12 +6,14 @@
 #include <array>
 #include <cerrno>
 #include <cstring>
+#include <deque>
 #include <fcntl.h>
 #include <limits>
 #include <stdexcept>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <unordered_set>
 
 namespace spinel::ime {
 namespace {
@@ -341,6 +343,77 @@ std::vector<std::size_t> Dictionary::mapped_exact_words(std::string_view letters
     const auto offset = get32(entry + 8);
     for (std::size_t i = 0; i < count; ++i) result.push_back(get32(map.record(3, offset + i, 4)));
     return result;
+}
+
+std::vector<std::size_t> Dictionary::mapped_prefix_completions(const PinyinInput &input, std::size_t limit) const {
+    const auto &map = *mapping_;
+    std::size_t node = 0;
+    for (std::size_t pos = 0; pos < input.letters.size();) {
+        const auto *parent = map.record(1, node, node_size);
+        std::optional<std::size_t> target;
+        std::size_t advance = 0;
+        bool ended_mid_edge = false;
+        const std::string_view remaining(input.letters.data() + pos, input.letters.size() - pos);
+        for (std::size_t i = 0; i < get32(parent + 4); ++i) {
+            const auto *edge = map.record(2, get32(parent) + i, edge_size);
+            const auto label = map.string(get32(edge), get32(edge + 4));
+            if (remaining.starts_with(label)) {
+                target = get32(edge + 8);
+                advance = label.size();
+                break;
+            }
+            if (label.starts_with(remaining)) {
+                target = get32(edge + 8);
+                advance = remaining.size();
+                ended_mid_edge = true;
+                break;
+            }
+        }
+        if (!target) return {};
+        node = *target;
+        pos += advance;
+        if (ended_mid_edge) break;
+    }
+
+    std::deque<std::size_t> queue;
+    queue.push_back(node);
+    std::vector<std::size_t> collected;
+    std::unordered_set<std::size_t> seen;
+    std::size_t visited = 0;
+    while (!queue.empty() && visited < 96 && collected.size() < 48) {
+        const std::size_t cur = queue.front();
+        queue.pop_front();
+        ++visited;
+        const auto *entry = map.record(1, cur, node_size);
+        const std::size_t word_off = get32(entry + 8);
+        const std::size_t word_cnt = get32(entry + 12);
+        for (std::size_t i = 0; i < word_cnt; ++i) {
+            const std::size_t idx = get32(map.record(3, word_off + i, 4));
+            const auto w = word(idx);
+            if (w.letters.size() > input.letters.size() &&
+                matches_boundaries(w, input, 0, input.letters.size()) &&
+                seen.insert(idx).second) {
+                collected.push_back(idx);
+                if (collected.size() >= 48) break;
+            }
+        }
+        if (collected.size() >= 48) break;
+        const std::size_t edge_off = get32(entry);
+        const std::size_t edge_cnt = get32(entry + 4);
+        for (std::size_t i = 0; i < edge_cnt; ++i) {
+            const auto *edge = map.record(2, edge_off + i, edge_size);
+            if (visited + queue.size() < 96) queue.push_back(get32(edge + 8));
+        }
+    }
+
+    std::sort(collected.begin(), collected.end(), [&](std::size_t a, std::size_t b) {
+        const auto wa = word(a), wb = word(b);
+        if (wa.frequency != wb.frequency) return wa.frequency > wb.frequency;
+        if (wa.letters.size() != wb.letters.size()) return wa.letters.size() < wb.letters.size();
+        return wa.text < wb.text;
+    });
+    if (collected.size() > limit) collected.resize(limit);
+    return collected;
 }
 
 }  // namespace spinel::ime

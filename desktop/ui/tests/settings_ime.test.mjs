@@ -13,6 +13,8 @@ function createSettings() {
   const elements = new Map();
   for (const id of ["ime-status-chip", "ime-mode-desc", "ime-dict-status", "ime-dictionary",
     "ime-page-size", "ime-shift-switch", "ime-fuzzy-pinyin", "btn-ime-ice", "ime-script", "ime-maintenance",
+    "ime-dict-import-btn", "ime-dict-clear-personal-btn", "ime-dict-pack-list", "ime-phrase-list",
+    "ime-phrase-word", "ime-phrase-pinyin", "ime-phrase-freq", "ime-phrase-add-btn",
     "ime-voice-enabled", "ime-voice-key", "ime-voice-provider", "ime-voice-endpoint", "ime-voice-model", "ime-voice-model-row",
     "ime-voice-api-key", "ime-voice-key-save", "ime-voice-key-clear", "ime-voice-key-status"]) {
     const attributes = new Map();
@@ -22,7 +24,9 @@ function createSettings() {
       value, hidden: value === "spinel", toggleAttribute() {}
     }));
     elements.set(id, {
-      value: "", textContent: "", disabled: false, hidden: false, events, options,
+      value: "", textContent: "", disabled: false, hidden: false, events, options, children: [],
+      replaceChildren() { this.children = []; },
+      appendChild(child) { this.children.push(child); },
       querySelector(selector) { return selector === '[value="spinel"]' ? options.find(option => option.value === "spinel") : null; },
       toggleAttribute(name, enabled) { if (name === "hidden") this.hidden = enabled; },
       classList: {
@@ -37,8 +41,21 @@ function createSettings() {
   const window = {
     SpinelUI: { state: {}, hooks: {}, helpers, sendCommand: (command) => commands.push(command), showFeedback() {} }
   };
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const evs = new Map();
+    return {
+      tag, className: "", textContent: "", type: "", children: [],
+      appendChild(c) { this.children.push(c); },
+      setAttribute(k, v) { attrs.set(k, v); },
+      getAttribute(k) { return attrs.get(k); },
+      addEventListener(k, h) { evs.set(k, h); },
+      events: evs
+    };
+  };
   const document = {
     getElementById: (id) => elements.get(id) || null,
+    createElement: (tag) => makeEl(tag),
     querySelectorAll: () => [],
     addEventListener() {}
   };
@@ -105,4 +122,37 @@ test("IME controls send preferences through the bridge and wait for confirmed st
   assert.equal(shift.disabled, true);
   assert.equal(fuzzy.disabled, true);
   assert.equal(pageSize.disabled, true);
+});
+
+test("IME dictionary manager renders packs/phrases safely and sends IPC commands", () => {
+  const { window, elements, commands } = createSettings();
+  window.__spinelImeState({ installed: true, running: true, dictionary_entries: 66700, personal_entries: 42 });
+  assert.match(elements.get("ime-dict-status").textContent, /个人学习 42 条/);
+
+  elements.get("ime-dict-import-btn").events.get("click")();
+  assert.equal(commands.pop(), "ime:dict-pick-import");
+  elements.get("ime-dict-clear-personal-btn").events.get("click")();
+  assert.equal(commands.pop(), "ime:dict-personal-clear");
+
+  elements.get("ime-phrase-word").value = "SpinelOS";
+  elements.get("ime-phrase-pinyin").value = "shi pi nuo";
+  elements.get("ime-phrase-freq").value = "500000";
+  elements.get("ime-phrase-add-btn").events.get("click")();
+  assert.equal(commands.pop(), "ime:dict-phrase-add\nword=SpinelOS\npinyin=shi pi nuo\nfreq=500000");
+
+  window.__spinelImeDictState({
+    packs: [{ id: "pack-1", name: "技术词库", format: "scel", enabled: true, entries: 1200, added_at: "2026-12-20 14:00" }],
+    custom_phrases: [{ word: "SpinelOS", pinyin: "shi pi nuo", frequency: 500000 }]
+  });
+  const packRow = elements.get("ime-dict-pack-list").children[0];
+  const toggleBtn = packRow.children[1].children[0];
+  const removeBtn = packRow.children[1].children[1];
+  toggleBtn.events.get("click")();
+  assert.equal(commands.pop(), "ime:dict-pack-toggle\nid=pack-1\nenabled=false");
+  removeBtn.events.get("click")();
+  assert.equal(commands.pop(), "ime:dict-pack-remove\nid=pack-1");
+
+  const phraseRow = elements.get("ime-phrase-list").children[0];
+  phraseRow.children[1].events.get("click")();
+  assert.equal(commands.pop(), "ime:dict-phrase-remove\nword=SpinelOS\npinyin=shi pi nuo");
 });

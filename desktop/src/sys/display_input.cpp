@@ -576,6 +576,7 @@ ImeStatusSnapshot query_ime_status() {
     snap.shift_switch = native.preferences.shift_switch;
     snap.fuzzy_pinyin = native.preferences.fuzzy_pinyin;
     snap.dictionary_entries = native.dictionary_entries;
+    snap.personal_entries = native.personal_entries;
     return snap;
 }
 
@@ -602,6 +603,7 @@ void push_ime_state(AppState *state) {
        << ",page_size:" << snap.page_size << ",shift_switch:" << (snap.shift_switch ? "true" : "false")
        << ",fuzzy_pinyin:" << (snap.fuzzy_pinyin ? "true" : "false")
        << ",dictionary_entries:" << snap.dictionary_entries
+       << ",personal_entries:" << snap.personal_entries
        << ",voice_enabled:" << (voice.enabled ? "true" : "false") << ",voice_ready:" << (native.voice_ready ? "true" : "false")
        << ",voice_key:\"" << json_escape(voice.key) << "\",voice_provider:\"" << json_escape(voice.provider)
        << "\",voice_endpoint:\"" << json_escape(voice.endpoint) << "\",voice_model:\"" << json_escape(voice.model) << "\"});";

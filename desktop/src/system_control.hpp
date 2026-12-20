@@ -150,6 +150,7 @@ struct ImeStatusSnapshot {
     bool fuzzy_pinyin = false;
     int page_size = 7;
     std::uint64_t dictionary_entries = 0;
+    std::uint64_t personal_entries = 0;
 };
 
 void ensure_input_defaults(bool is_light);

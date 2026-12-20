@@ -27,11 +27,12 @@ void Session::clear() {
 }
 
 void Session::focus_out() {
+    last_committed_.clear();
     clear();
 }
 
 void Session::refresh() {
-    candidates_ = decoder_.candidates(input_, max_candidates);
+    candidates_ = decoder_.candidates(input_, max_candidates, last_committed_);
     selected_ = 0;
     ++revision_;
 }
@@ -44,6 +45,7 @@ KeyResult Session::commit(std::string text) {
 KeyResult Session::set_chinese(bool enabled) {
     if (enabled == chinese_) return {};
     chinese_ = enabled;
+    last_committed_.clear();
     auto result = commit(raw_input());
     return result;
 }
@@ -90,8 +92,19 @@ KeyResult Session::select(std::size_t index) {
         return {true, {}, false};
     }
     const auto query = raw_input();
+    const std::string prev_ctx = last_committed_;
+    const bool had_segments = !segments_.empty();
+    const std::string final_piece = candidate.text;
     auto result = commit(converted_ + candidate.text);
     result.learning_query = query;
+    if (!candidate.english) {
+        result.prev_committed = prev_ctx;
+        const std::string &ctx_word = had_segments ? final_piece : result.committed;
+        if (!ctx_word.empty() && ctx_word.size() <= 24) last_committed_ = ctx_word;
+        else last_committed_.clear();
+    } else {
+        last_committed_.clear();
+    }
     return result;
 }
 
@@ -164,8 +177,10 @@ KeyResult Session::handle(Key key, char character) {
         case Key::Space:
             return candidates_.empty() ? commit(converted_ + input_) : select(selected_);
         case Key::Enter:
+            last_committed_.clear();
             return commit(raw_input());
         case Key::Escape:
+            last_committed_.clear();
             clear();
             break;
         default:

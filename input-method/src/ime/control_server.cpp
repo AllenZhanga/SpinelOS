@@ -12,6 +12,8 @@ struct ControlServer::Impl {
     std::function<void()> disconnected;
     std::function<void()> shutdown;
     std::function<bool(const std::string &, std::string &)> voice_key;
+    std::function<bool(const std::string &, std::string &)> reload_dictionary;
+    std::function<bool(std::string &)> clear_personal;
     GDBusConnection *bus = nullptr;
     GDBusNodeInfo *node = nullptr;
     guint registration = 0;
@@ -42,6 +44,7 @@ struct ControlServer::Impl {
         g_variant_builder_add(&builder, "{sv}", "light", g_variant_new_boolean(value.preferences.light));
         g_variant_builder_add(&builder, "{sv}", "fuzzy_pinyin", g_variant_new_boolean(value.preferences.fuzzy_pinyin));
         g_variant_builder_add(&builder, "{sv}", "dictionary_entries", g_variant_new_uint64(value.dictionary_entries));
+        g_variant_builder_add(&builder, "{sv}", "personal_entries", g_variant_new_uint64(value.personal_entries));
         g_variant_builder_add(&builder, "{sv}", "voice_enabled", g_variant_new_boolean(value.preferences.voice.enabled));
         g_variant_builder_add(&builder, "{sv}", "voice_ready", g_variant_new_boolean(value.voice_ready));
         for (auto [key, text] : {std::pair{"voice_key", &value.preferences.voice.key}, {"voice_provider", &value.preferences.voice.provider},
@@ -56,6 +59,28 @@ struct ControlServer::Impl {
         }
         if (g_str_equal(method, "GetState")) {
             g_dbus_method_invocation_return_value(invocation, g_variant_new("(@a{sv})", snapshot(state()))); return;
+        }
+        if (g_str_equal(method, "ReloadDictionary")) {
+            const char *path = nullptr;
+            g_variant_get(parameters, "(&s)", &path);
+            std::string error;
+            if (!reload_dictionary || !reload_dictionary(path ? path : "", error)) {
+                g_dbus_method_invocation_return_dbus_error(invocation, "org.spinelos.InputMethod1.Error.ReloadFailed",
+                    error.empty() ? "无法重载词库" : error.c_str());
+                return;
+            }
+            g_dbus_method_invocation_return_value(invocation, nullptr);
+            return;
+        }
+        if (g_str_equal(method, "ClearPersonalLearning")) {
+            std::string error;
+            if (!clear_personal || !clear_personal(error)) {
+                g_dbus_method_invocation_return_dbus_error(invocation, "org.spinelos.InputMethod1.Error.ClearFailed",
+                    error.empty() ? "无法清空个人学习记录" : error.c_str());
+                return;
+            }
+            g_dbus_method_invocation_return_value(invocation, nullptr);
+            return;
         }
         if (g_str_equal(method, "SetVoiceKey")) {
             const char *key = nullptr;
@@ -117,12 +142,16 @@ struct ControlServer::Impl {
 
 ControlServer::ControlServer(std::function<ControlState()> state, std::function<void(bool)> mode,
     std::function<bool(const Preferences &, std::string &)> preferences, std::function<void()> disconnected,
-    std::function<void()> shutdown, std::function<bool(const std::string &, std::string &)> voice_key)
+    std::function<void()> shutdown, std::function<bool(const std::string &, std::string &)> voice_key,
+    std::function<bool(const std::string &, std::string &)> reload_dictionary,
+    std::function<bool(std::string &)> clear_personal)
     : impl_(std::make_unique<Impl>()) {
     impl_->state = std::move(state); impl_->mode = std::move(mode); impl_->preferences = std::move(preferences);
     impl_->disconnected = std::move(disconnected);
     impl_->shutdown = std::move(shutdown);
     impl_->voice_key = std::move(voice_key);
+    impl_->reload_dictionary = std::move(reload_dictionary);
+    impl_->clear_personal = std::move(clear_personal);
 }
 ControlServer::~ControlServer() = default;
 
@@ -160,6 +189,8 @@ bool ControlServer::start(std::string &error, bool &temporary) {
         "<method name='SetChinese'><arg type='b' direction='in'/></method>"
         "<method name='SetPreferences'><arg type='a{sv}' direction='in'/></method>"
         "<method name='SetVoiceKey'><arg type='s' direction='in'/></method>"
+        "<method name='ReloadDictionary'><arg type='s' direction='in'/></method>"
+        "<method name='ClearPersonalLearning'/>"
         "<signal name='StateChanged'><arg type='a{sv}'/></signal></interface></node>", &failure);
     if (!self.node) { error = failure->message; return false; }
     static const GDBusInterfaceVTable table = {
@@ -181,7 +212,10 @@ bool ControlServer::start(std::string &error, bool &temporary) {
 void ControlServer::changed() {
     const auto current = impl_->state();
     if (impl_->last && impl_->last->chinese == current.chinese && impl_->last->active == current.active &&
-        impl_->last->learning == current.learning && impl_->last->voice_ready == current.voice_ready && impl_->last->preferences == current.preferences) return;
+        impl_->last->learning == current.learning && impl_->last->voice_ready == current.voice_ready &&
+        impl_->last->dictionary_entries == current.dictionary_entries &&
+        impl_->last->personal_entries == current.personal_entries &&
+        impl_->last->preferences == current.preferences) return;
     impl_->last = current;
     if (impl_->registration && !g_dbus_connection_is_closed(impl_->bus))
         g_dbus_connection_emit_signal(impl_->bus, nullptr, control_path, control_interface, "StateChanged",

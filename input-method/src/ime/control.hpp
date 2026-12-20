@@ -15,6 +15,7 @@ struct ControlState {
     bool present = false, running = false, chinese = true, active = false, learning = true, xim = false;
     Preferences preferences;
     std::uint64_t dictionary_entries = 0;
+    std::uint64_t personal_entries = 0;
     bool voice_ready = false;
 };
 
@@ -31,5 +32,8 @@ struct PreferencePatch {
 bool set_native_input_preferences(const PreferencePatch &preferences, std::string &error);
 // Empty key clears the stored credential. Never returns the credential to clients.
 bool set_native_voice_key(const std::string &key, std::string &error);
+// Empty path reloads the active merged user dictionary or base system dictionary.
+bool reload_native_dictionary(const std::string &path, std::string &error);
+bool clear_native_personal_learning(std::string &error);
 
 }  // namespace spinel::ime

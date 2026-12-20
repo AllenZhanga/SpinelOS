@@ -4,6 +4,7 @@
 #include "environment.hpp"
 #include "supervisor.hpp"
 #include "english_lexicon.hpp"
+#include "bigram_model.hpp"
 
 #include <charconv>
 #include <cstdlib>
@@ -14,7 +15,7 @@
 int main(int argc, char **argv) {
     spinel::ime::WaylandOptions options;
     spinel::ime::SupervisorOptions supervision;
-    std::string dictionary, personal, english_dictionary;
+    std::string dictionary, personal, english_dictionary, bigram_dictionary;
     bool mixed_english = true;
     std::string preferences_path;
     bool page_override = false, shift_override = false, theme_override = false, fuzzy_override = false, supervised = false;
@@ -26,7 +27,7 @@ int main(int argc, char **argv) {
             std::cout << "Usage: spinel-ime [--dictionary FILE.spindict] [--user-dictionary FILE]\n"
                          "                  [--english] [--dark] [--no-learning] [--no-shift-switch] [--fuzzy] [--page-size 3..9]\n"
                          "                  [--config FILE] [--no-control] [--xim] [--supervise] [--ready-fd FD]\n"
-                         "                  [--english-dictionary WORDS.tsv] [--no-mixed-english]\n"
+                         "                  [--english-dictionary WORDS.tsv] [--bigram-dictionary BIGRAMS.tsv] [--no-mixed-english]\n"
                          "                  [--log-file FILE] [--notify-failure] (require --supervise)\n"
                          "       spinel-ime --version | --check-environment\n"
                          "Requires a Linux Wayland compositor with input-method-v2 and virtual-keyboard-v1.\n"
@@ -48,6 +49,7 @@ int main(int argc, char **argv) {
         const std::string_view value(argv[++i]);
         if (option == "--dictionary") dictionary = value;
         else if (option == "--english-dictionary") english_dictionary = value;
+        else if (option == "--bigram-dictionary") bigram_dictionary = value;
         else if (option == "--log-file") supervision.log_file = value;
         else if (option == "--user-dictionary") personal = value;
         else if (option == "--config") preferences_path = value;
@@ -98,7 +100,7 @@ int main(int argc, char **argv) {
             command.emplace_back(argv[i]);
             // Preserve option values literally, even if a filename resembles
             // one of the supervisor-only flags removed above.
-            if (option == "--dictionary" || option == "--english-dictionary" || option == "--user-dictionary" || option == "--config" ||
+            if (option == "--dictionary" || option == "--english-dictionary" || option == "--bigram-dictionary" || option == "--user-dictionary" || option == "--config" ||
                 option == "--page-size" || option == "--exit-after-ms") command.emplace_back(argv[++i]);
         }
         return spinel::ime::supervise_service(command, options.ready_fd, supervision);
@@ -124,6 +126,32 @@ int main(int argc, char **argv) {
         spinel::ime::Dictionary system;
         const auto loaded = system.load_binary(dictionary);
         if (!loaded.ok) { std::cerr << "Cannot load dictionary: " << loaded.error << '\n'; return 1; }
+        options.system_dictionary_path = dictionary;
+        spinel::ime::BigramModel bigrams;
+        {
+            std::vector<std::filesystem::path> bg_paths;
+            if (!bigram_dictionary.empty()) bg_paths.emplace_back(bigram_dictionary);
+            else {
+                const char *data = std::getenv("XDG_DATA_HOME"), *home = std::getenv("HOME");
+                if (data && *data) bg_paths.emplace_back(std::filesystem::path(data) / "spinel-ime/bigrams.tsv");
+                else if (home && *home) bg_paths.emplace_back(std::filesystem::path(home) / ".local/share/spinel-ime/bigrams.tsv");
+                bg_paths.emplace_back(std::filesystem::path(dictionary).parent_path() / "bigrams.tsv");
+                std::error_code ec;
+                const auto executable = std::filesystem::read_symlink("/proc/self/exe", ec);
+                if (!ec) {
+                    bg_paths.emplace_back(executable.parent_path() / "data/bigrams.tsv");
+                    bg_paths.emplace_back(executable.parent_path().parent_path() / "share/spinel-ime/bigrams.tsv");
+                }
+                bg_paths.emplace_back(SPINEL_IME_DATA_DIR "/bigrams.tsv");
+            }
+            for (const auto &path : bg_paths) {
+                std::error_code ec;
+                if (bigram_dictionary.empty() && !std::filesystem::exists(path, ec)) continue;
+                const auto bg_loaded = bigrams.load_file(path);
+                if (bg_loaded.ok) { options.bigrams = &bigrams; break; }
+                std::cerr << "Bigram model unavailable from " << path << ": " << bg_loaded.error << '\n';
+            }
+        }
         spinel::ime::EnglishLexicon english;
         if (mixed_english) {
             std::vector<std::filesystem::path> paths;

@@ -67,7 +67,7 @@
       audio: ["settings:audio-get"],
       shortcuts: ["settings:shortcuts-get"],
       perf: ["perf:get"],
-      appearance: ["theme:refresh", "ime:status"],
+      appearance: ["theme:refresh", "ime:status", "ime:dict-status"],
       updates: ["ota:check", "store:refresh"],
       perms: ["settings:perms-get"],
       snapshots: ["settings:snapshots-get"]
@@ -347,7 +347,13 @@
       mode.textContent = `${current}按${data.shift_switch === false ? " Ctrl + Space" : " Shift 或 Ctrl + Space"}切换，也可使用顶栏输入法菜单。`;
     }
     const dictionary = document.getElementById("ime-dict-status");
-    if (dictionary) dictionary.textContent = `Spinel 词库 · ${Number(data.dictionary_entries || 0).toLocaleString()} 条`;
+    if (dictionary) {
+      const total = Number(data.dictionary_entries || 0).toLocaleString();
+      const personal = Number(data.personal_entries || 0);
+      dictionary.textContent = personal > 0
+        ? `Spinel 词库 · ${total} 条 · 个人学习 ${personal.toLocaleString()} 条`
+        : `Spinel 词库 · ${total} 条`;
+    }
     const pageSize = document.getElementById("ime-page-size");
     if (pageSize) {
       pageSize.value = String(data.page_size || 7);
@@ -427,6 +433,148 @@
       if (input) input.value = "";
     });
   }
+
+  const dictFormatLabel = (fmt) => {
+    if (fmt === "scel") return "搜狗";
+    if (fmt === "yaml") return "Rime";
+    return "TSV";
+  };
+
+  window.__spinelImeDictState = (data) => {
+    if (!data) return;
+    const packList = document.getElementById("ime-dict-pack-list");
+    if (packList) {
+      packList.replaceChildren();
+      const packs = Array.isArray(data.packs) ? data.packs : [];
+      if (packs.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "muted-hint ime-dict-empty";
+        empty.textContent = "暂未导入扩展词库";
+        packList.appendChild(empty);
+      } else {
+        for (const pack of packs) {
+          const row = document.createElement("div");
+          row.className = "ime-dict-item";
+          const info = document.createElement("div");
+          info.className = "ime-dict-item-info";
+          const titleLine = document.createElement("div");
+          titleLine.className = "ime-dict-item-title";
+          const nameEl = document.createElement("strong");
+          nameEl.textContent = pack.name || pack.id;
+          const badge = document.createElement("span");
+          badge.className = "ime-dict-badge";
+          badge.textContent = dictFormatLabel(pack.format);
+          titleLine.appendChild(nameEl);
+          titleLine.appendChild(badge);
+          const meta = document.createElement("span");
+          meta.className = "muted-hint";
+          meta.textContent = `${Number(pack.entries || 0).toLocaleString()} 条${pack.added_at ? " · " + pack.added_at : ""}`;
+          info.appendChild(titleLine);
+          info.appendChild(meta);
+
+          const controls = document.createElement("div");
+          controls.className = "ime-dict-actions";
+          const toggle = document.createElement("button");
+          toggle.type = "button";
+          toggle.className = `sp-switch${pack.enabled ? " is-on" : ""}`;
+          toggle.setAttribute("role", "switch");
+          toggle.setAttribute("aria-checked", String(Boolean(pack.enabled)));
+          toggle.setAttribute("aria-label", `启用词库 ${pack.name || pack.id}`);
+          const thumb = document.createElement("span");
+          thumb.className = "sp-switch-thumb";
+          toggle.appendChild(thumb);
+          toggle.addEventListener("click", () => {
+            sendCommand(buildKvCommand("ime:dict-pack-toggle", {
+              id: pack.id,
+              enabled: String(!pack.enabled)
+            }));
+          });
+          const removeBtn = document.createElement("button");
+          removeBtn.type = "button";
+          removeBtn.className = "btn small ghost";
+          removeBtn.textContent = "移除";
+          removeBtn.addEventListener("click", () => {
+            sendCommand(buildKvCommand("ime:dict-pack-remove", { id: pack.id }));
+          });
+          controls.appendChild(toggle);
+          controls.appendChild(removeBtn);
+
+          row.appendChild(info);
+          row.appendChild(controls);
+          packList.appendChild(row);
+        }
+      }
+    }
+
+    const phraseList = document.getElementById("ime-phrase-list");
+    if (phraseList) {
+      phraseList.replaceChildren();
+      const phrases = Array.isArray(data.custom_phrases) ? data.custom_phrases : [];
+      if (phrases.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "muted-hint ime-dict-empty";
+        empty.textContent = "暂无自定义短语";
+        phraseList.appendChild(empty);
+      } else {
+        for (const phrase of phrases) {
+          const row = document.createElement("div");
+          row.className = "ime-dict-item";
+          const info = document.createElement("div");
+          info.className = "ime-dict-item-info";
+          const titleLine = document.createElement("div");
+          titleLine.className = "ime-dict-item-title";
+          const wordEl = document.createElement("strong");
+          wordEl.textContent = phrase.word;
+          const badge = document.createElement("span");
+          badge.className = "ime-dict-badge";
+          badge.textContent = `权重 ${Number(phrase.frequency || 0).toLocaleString()}`;
+          titleLine.appendChild(wordEl);
+          titleLine.appendChild(badge);
+          const meta = document.createElement("span");
+          meta.className = "muted-hint";
+          meta.textContent = phrase.pinyin;
+          info.appendChild(titleLine);
+          info.appendChild(meta);
+
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "btn small ghost";
+          delBtn.textContent = "删除";
+          delBtn.addEventListener("click", () => {
+            sendCommand(buildKvCommand("ime:dict-phrase-remove", {
+              word: phrase.word,
+              pinyin: phrase.pinyin
+            }));
+          });
+          row.appendChild(info);
+          row.appendChild(delBtn);
+          phraseList.appendChild(row);
+        }
+      }
+    }
+  };
+
+  document.getElementById("ime-dict-import-btn")?.addEventListener("click", () => {
+    sendCommand("ime:dict-pick-import");
+  });
+  document.getElementById("ime-dict-clear-personal-btn")?.addEventListener("click", () => {
+    sendCommand("ime:dict-personal-clear");
+  });
+  document.getElementById("ime-phrase-add-btn")?.addEventListener("click", () => {
+    const wordInput = document.getElementById("ime-phrase-word");
+    const pyInput = document.getElementById("ime-phrase-pinyin");
+    const freqInput = document.getElementById("ime-phrase-freq");
+    const word = (wordInput?.value || "").trim();
+    const pinyin = (pyInput?.value || "").trim();
+    const freq = (freqInput?.value || "50000").trim();
+    if (!word || !pinyin) {
+      showFeedback("ime-feedback", "请填写词条内容和空格分隔的拼音。", true);
+      return;
+    }
+    sendCommand(buildKvCommand("ime:dict-phrase-add", { word, pinyin, freq }));
+    if (wordInput) wordInput.value = "";
+    if (pyInput) pyInput.value = "";
+  });
 
   window.__spinelImeFeedback = (ok, msg) => showFeedback("ime-feedback", msg || "", !ok);
 })();

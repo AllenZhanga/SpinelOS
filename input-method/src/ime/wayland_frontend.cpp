@@ -7,7 +7,7 @@ namespace spinel::ime::wayland_detail {
 
 Seat::Seat(Frontend &parent, wl_seat *surface_seat, std::uint32_t id)
     : owner(parent), seat(surface_seat),
-      decoder(parent.dictionary, parent.personal, parent.options.english_lexicon, parent.options.fuzzy_pinyin),
+      decoder(parent.dictionary, parent.personal, parent.options.english_lexicon, parent.options.fuzzy_pinyin, parent.options.bigrams),
       session(decoder, parent.options.page_size), magic(parent.options.page_size), registry_id(id) {
     recovery_pending = parent.options.recover_preedit;
     static const wl_seat_listener listener = {
@@ -430,6 +430,44 @@ int Frontend::run() {
             const bool ok = save_voice_key(options.preferences_path, options.voice, key, error);
             voice_ready = voice_key_ready(options.preferences_path, options.voice);
             return ok;
+        },
+        [&](const std::string &path, std::string &error) {
+            std::filesystem::path target = path;
+            if (target.empty()) {
+                const char *data = std::getenv("XDG_DATA_HOME"), *home = std::getenv("HOME");
+                std::filesystem::path merged;
+                if (data && *data) merged = std::filesystem::path(data) / "spinel-ime/dictionaries/merged.spindict";
+                else if (home && *home) merged = std::filesystem::path(home) / ".local/share/spinel-ime/dictionaries/merged.spindict";
+                std::error_code ec;
+                if (!merged.empty() && std::filesystem::is_regular_file(merged, ec) && !ec) target = merged;
+                else target = options.system_dictionary_path;
+            }
+            if (target.empty()) { error = "未指定有效词库路径"; return false; }
+            Dictionary next;
+            const auto loaded = next.load_binary(target);
+            if (!loaded.ok) { error = loaded.error.empty() ? "无法加载词库文件" : loaded.error; return false; }
+            for (const auto &seat : seats) {
+                seat->session.focus_out();
+                seat->update_popup();
+            }
+            dictionary = std::move(next);
+            control_changed();
+            return true;
+        },
+        [&](std::string &error) {
+            learning.clear();
+            if (learning_source) {
+                remove_source(learning_source);
+                learning_source = 0;
+            }
+            if (options.bigrams) options.bigrams->clear_session_pairs();
+            if (!personal) {
+                control_changed();
+                return true;
+            }
+            const bool ok = personal->clear(error);
+            control_changed();
+            return ok;
         });
         std::string error;
         bool temporary = false;
@@ -480,7 +518,7 @@ int Frontend::run() {
 
 namespace spinel::ime {
 
-int run_wayland(const Dictionary &dictionary, UserDictionary *personal, const WaylandOptions &options) {
+int run_wayland(Dictionary &dictionary, UserDictionary *personal, const WaylandOptions &options) {
     wayland_detail::Frontend frontend(dictionary, personal, options);
     return frontend.run();
 }

@@ -36,6 +36,7 @@ ControlState query_native_input() {
     gboolean xim = false, fuzzy = false;
     g_variant_lookup(dictionary, "xim", "b", &xim); state.xim = xim;
     g_variant_lookup(dictionary, "fuzzy_pinyin", "b", &fuzzy);
+    g_variant_lookup(dictionary, "personal_entries", "t", &state.personal_entries);
     state.preferences = {page_size, static_cast<bool>(shift), static_cast<bool>(light), static_cast<bool>(fuzzy)};
     gboolean voice_enabled = false, voice_ready = false;
     g_variant_lookup(dictionary, "voice_enabled", "b", &voice_enabled);
@@ -90,6 +91,20 @@ bool set_native_input_preferences(const PreferencePatch &preferences, std::strin
 bool set_native_voice_key(const std::string &key, std::string &error) {
     g_autoptr(GError) failure = nullptr;
     g_autoptr(GVariant) result = call("SetVoiceKey", g_variant_new("(s)", key.c_str()), G_VARIANT_TYPE("()"), &failure);
+    if (!result) error = failure ? failure->message : "input control is unavailable";
+    return result;
+}
+
+bool reload_native_dictionary(const std::string &path, std::string &error) {
+    g_autoptr(GError) failure = nullptr;
+    g_autoptr(GVariant) result = call("ReloadDictionary", g_variant_new("(s)", path.c_str()), G_VARIANT_TYPE("()"), &failure);
+    if (!result) error = failure ? failure->message : "input control is unavailable";
+    return result;
+}
+
+bool clear_native_personal_learning(std::string &error) {
+    g_autoptr(GError) failure = nullptr;
+    g_autoptr(GVariant) result = call("ClearPersonalLearning", nullptr, G_VARIANT_TYPE("()"), &failure);
     if (!result) error = failure ? failure->message : "input control is unavailable";
     return result;
 }

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <deque>
 #include <limits>
 #include <sstream>
 #include <unordered_map>
@@ -158,17 +159,16 @@ DictionaryLoadResult Dictionary::load(std::istream &input) {
     return load(streams);
 }
 
-DictionaryLoadResult Dictionary::load(std::span<std::istream *const> inputs) {
-    Dictionary next;
-    DictionaryLoadResult result;
-    std::unordered_map<std::string, std::size_t> duplicates;
+bool Dictionary::append_streams(std::span<std::istream *const> inputs,
+                                std::unordered_map<std::string, std::size_t> &duplicates,
+                                DictionaryLoadResult &result) {
     bool metadata = false;
     bool saw_data = false;
     std::size_t line_number = 0;
     const auto fail = [&](const std::string &message) {
         result.error_line = line_number;
         result.error = message;
-        return result;
+        return false;
     };
     std::string line;
     for (std::size_t source = 0; source < inputs.size(); ++source) {
@@ -227,22 +227,78 @@ DictionaryLoadResult Dictionary::load(std::span<std::istream *const> inputs) {
             const std::string key = word.text + '\t' + word.pronunciation;
             const auto existing = duplicates.find(key);
             if (existing != duplicates.end()) {
-                auto &frequency = next.words_[existing->second].frequency;
+                auto &frequency = words_[existing->second].frequency;
                 const auto sum = static_cast<std::uint64_t>(frequency) + word.frequency;
                 frequency = static_cast<std::uint32_t>(std::min(sum, static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max())));
                 ++result.duplicates;
             } else {
-                if (next.words_.size() >= 2000000) return fail("dictionary exceeds two million entries");
-                duplicates.emplace(key, next.words_.size());
-                next.words_.push_back(std::move(word));
+                if (words_.size() >= 2000000) return fail("dictionary exceeds two million entries");
+                duplicates.emplace(key, words_.size());
+                words_.push_back(std::move(word));
             }
         }
         if (input.bad()) return fail("failed to read dictionary");
         if (metadata) return fail("unterminated dictionary metadata header");
     }
-    if (next.words_.empty()) return fail("dictionary contains no entries");
+    return true;
+}
+
+DictionaryLoadResult Dictionary::load(std::span<std::istream *const> inputs) {
+    Dictionary next;
+    DictionaryLoadResult result;
+    std::unordered_map<std::string, std::size_t> duplicates;
+    if (!next.append_streams(inputs, duplicates, result)) return result;
+    if (next.words_.empty()) {
+        result.error = "dictionary contains no entries";
+        return result;
+    }
     // The duplicate table is only needed during import. Reuse its allocations
     // while building the larger query index instead of retaining both tables.
+    duplicates.clear();
+    duplicates.rehash(0);
+    next.build_index();
+    next.word_count_ = next.words_.size();
+    result.entries = next.words_.size();
+    result.ok = true;
+    *this = std::move(next);
+    return result;
+}
+
+DictionaryLoadResult Dictionary::load_with_base(const std::filesystem::path &base_binary,
+                                                std::span<std::istream *const> extra_inputs) {
+    Dictionary base;
+    DictionaryLoadResult result = base.load_binary(base_binary);
+    if (!result.ok) return result;
+
+    Dictionary next;
+    std::unordered_map<std::string, std::size_t> duplicates;
+    const auto base_count = base.size();
+    next.words_.reserve(base_count);
+    duplicates.reserve(base_count);
+    for (std::size_t i = 0; i < base_count; ++i) {
+        const auto view = base.word(i);
+        Word w{std::string(view.text), std::string(view.pronunciation),
+               std::string(view.letters), {view.boundaries.begin(), view.boundaries.end()},
+               view.frequency};
+        std::string key = w.text + '\t' + w.pronunciation;
+        auto it = duplicates.find(key);
+        if (it != duplicates.end()) {
+            auto &frequency = next.words_[it->second].frequency;
+            const auto sum = static_cast<std::uint64_t>(frequency) + w.frequency;
+            frequency = static_cast<std::uint32_t>(std::min(sum, static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max())));
+            ++result.duplicates;
+        } else {
+            duplicates.emplace(std::move(key), next.words_.size());
+            next.words_.push_back(std::move(w));
+        }
+    }
+    result.error_line = 0;
+    result.error_source = 0;
+    if (!next.append_streams(extra_inputs, duplicates, result)) return result;
+    if (next.words_.empty()) {
+        result.error = "dictionary contains no entries";
+        return result;
+    }
     duplicates.clear();
     duplicates.rehash(0);
     next.build_index();
@@ -380,6 +436,53 @@ std::vector<std::size_t> Dictionary::exact_words(std::string_view letters, std::
     const auto &indices = nodes_[node].words;
     const auto count = std::min(limit, indices.size());
     return {indices.begin(), indices.begin() + static_cast<std::ptrdiff_t>(count)};
+}
+
+std::vector<std::size_t> Dictionary::prefix_completions(const PinyinInput &input, std::size_t limit) const {
+    if (input.letters.size() < 4 || limit == 0) return {};
+    if (mapping_) return mapped_prefix_completions(input, limit);
+    if (nodes_.empty()) return {};
+
+    std::size_t node = 0;
+    for (const char letter : input.letters) {
+        const auto next = child(node, letter);
+        if (!next) return {};
+        node = *next;
+    }
+
+    std::deque<std::size_t> queue;
+    queue.push_back(node);
+    std::vector<std::size_t> collected;
+    std::unordered_set<std::size_t> seen;
+    std::size_t visited = 0;
+    while (!queue.empty() && visited < 96 && collected.size() < 48) {
+        const std::size_t cur = queue.front();
+        queue.pop_front();
+        ++visited;
+        for (const auto idx : nodes_[cur].words) {
+            const auto w = word(idx);
+            if (w.letters.size() > input.letters.size() &&
+                matches_boundaries(w, input, 0, input.letters.size()) &&
+                seen.insert(idx).second) {
+                collected.push_back(idx);
+                if (collected.size() >= 48) break;
+            }
+        }
+        if (collected.size() >= 48) break;
+        for (const auto &[ch, target] : nodes_[cur].children) {
+            (void)ch;
+            if (visited + queue.size() < 96) queue.push_back(target);
+        }
+    }
+
+    std::sort(collected.begin(), collected.end(), [&](std::size_t a, std::size_t b) {
+        const auto wa = word(a), wb = word(b);
+        if (wa.frequency != wb.frequency) return wa.frequency > wb.frequency;
+        if (wa.letters.size() != wb.letters.size()) return wa.letters.size() < wb.letters.size();
+        return wa.text < wb.text;
+    });
+    if (collected.size() > limit) collected.resize(limit);
+    return collected;
 }
 
 }  // namespace spinel::ime

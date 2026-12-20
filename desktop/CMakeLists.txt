@@ -201,6 +201,7 @@ set(SPINEL_SYS_SOURCES
     src/sys/default_apps_settings.cpp
     src/sys/network.cpp
     src/sys/display_input.cpp
+    src/sys/ime_dict_manager.cpp
     src/sys/audio_power.cpp
     src/sys/devices.cpp
     src/sys/doctor_logs.cpp

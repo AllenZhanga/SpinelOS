@@ -3229,6 +3229,75 @@ body.theme-light #btn-mic-test.is-testing {
   margin-top: 12px;
 }
 
+.ime-dict-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ime-dict-subhead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px 4px;
+  font-size: 13px;
+}
+
+.ime-dict-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 14px 12px;
+}
+
+.ime-dict-empty {
+  padding: 6px 2px;
+  font-size: 12px;
+}
+
+.ime-dict-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(128, 128, 128, 0.08);
+}
+
+.ime-dict-item-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ime-dict-item-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.ime-dict-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.16);
+  color: inherit;
+  opacity: 0.88;
+}
+
+.ime-phrase-form {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(140px, 1.3fr) auto auto;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 14px 10px;
+}
+
 /* Background services: compact macOS grouped list with inline runtime/startup controls. */
 .background-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 .background-toolbar .search-input { flex: 1; min-width: 160px; }

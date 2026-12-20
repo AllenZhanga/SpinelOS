@@ -10,6 +10,7 @@
 #include "sandbox_manager.hpp"
 #include "steam_library.hpp"
 #include "system_control.hpp"
+#include "sys/ime_dict_manager.hpp"
 #include "theme_manager.hpp"
 #include "ime/control.hpp"
 
@@ -723,6 +724,66 @@ bool dispatch_ipc_command(AppState *state,
         }},
         {"ime:restart", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             restart_input_daemon(s);
+        }},
+        {"ime:dict-status", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
+            push_ime_dict_state(s);
+        }},
+        {"ime:dict-pick-import", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
+            if (a.pick_ime_dict) a.pick_ime_dict(s);
+        }},
+        {"ime:dict-pack-toggle", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            std::string error;
+            const bool enabled = (r.param("enabled") == "true" || r.param("enabled") == "1");
+            const bool ok = toggle_ime_dict_pack(r.param("id"), enabled, error);
+            if (s && s->settings_view) {
+                eval_js(s->settings_view, std::string("window.__spinelImeFeedback?.(") +
+                    (ok ? "true,\"词库状态已更新并热加载生效。\");" : ("false,\"" + json_escape(error) + "\");")));
+            }
+            push_ime_dict_state(s);
+        }},
+        {"ime:dict-pack-remove", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            std::string error;
+            const bool ok = remove_ime_dict_pack(r.param("id"), error);
+            if (s && s->settings_view) {
+                eval_js(s->settings_view, std::string("window.__spinelImeFeedback?.(") +
+                    (ok ? "true,\"已移除扩展词库并重载。\");" : ("false,\"" + json_escape(error) + "\");")));
+            }
+            push_ime_dict_state(s);
+        }},
+        {"ime:dict-phrase-add", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            std::uint32_t freq = 50000;
+            try {
+                const std::string f = r.param("freq");
+                if (!f.empty()) {
+                    unsigned long parsed = std::stoul(f);
+                    if (parsed > 0) freq = static_cast<std::uint32_t>(std::min<unsigned long>(parsed, 100000000UL));
+                }
+            } catch (...) { freq = 50000; }
+            std::string error;
+            const bool ok = upsert_ime_custom_phrase(r.param("word"), r.param("pinyin"), freq, error);
+            if (s && s->settings_view) {
+                eval_js(s->settings_view, std::string("window.__spinelImeFeedback?.(") +
+                    (ok ? "true,\"自定义短语已保存并热加载生效。\");" : ("false,\"" + json_escape(error) + "\");")));
+            }
+            push_ime_dict_state(s);
+        }},
+        {"ime:dict-phrase-remove", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            std::string error;
+            const bool ok = remove_ime_custom_phrase(r.param("word"), r.param("pinyin"), error);
+            if (s && s->settings_view) {
+                eval_js(s->settings_view, std::string("window.__spinelImeFeedback?.(") +
+                    (ok ? "true,\"已删除自定义短语并重载。\");" : ("false,\"" + json_escape(error) + "\");")));
+            }
+            push_ime_dict_state(s);
+        }},
+        {"ime:dict-personal-clear", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
+            std::string error;
+            const bool ok = clear_ime_personal_learning(error);
+            if (s && s->settings_view) {
+                eval_js(s->settings_view, std::string("window.__spinelImeFeedback?.(") +
+                    (ok ? "true,\"已清空个人学习词频记录。\");" : ("false,\"" + json_escape(error) + "\");")));
+            }
+            push_ime_dict_state(s);
         }},
         {"settings:background-get", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             push_background_settings(s);

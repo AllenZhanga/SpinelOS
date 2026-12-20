@@ -63,6 +63,10 @@ if [[ -f $source_prefix/share/spinel-ime/english.tsv ]]; then
   "$source_prefix/bin/spinel-ime-query" --binary "$source_prefix/share/spinel-ime/system.spindict" \
     --english-dictionary "$source_prefix/share/spinel-ime/english.tsv" --query srf >/dev/null
 fi
+if [[ -f $source_prefix/share/spinel-ime/bigrams.tsv ]]; then
+  [[ -s "$source_prefix/share/spinel-ime/sources/spinel-modern/modern.tsv" ]] || exit 1
+  [[ -s "$source_prefix/share/spinel-ime/sources/spinel-modern/LICENSE" ]] || exit 1
+fi
 [[ -s "$payload/etc/xdg/labwc/autostart" ]] || exit 1
 # Password storage & greeter are desktop session dependencies; upgrades preserve login mode.
 if [[ $root == / && -x $source_prefix/bin/spinel-login-setup ]]; then

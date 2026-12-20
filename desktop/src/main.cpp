@@ -20,6 +20,7 @@
 #include "app_store.hpp"
 #include "installer.hpp"
 #include "phone_drop.hpp"
+#include "sys/ime_dict_manager.hpp"
 #include <malloc.h>
 #include <thread>
 #include <webkit/webkit.h>
@@ -1615,6 +1616,72 @@ void handle_shell_command(AppState *state, const std::string &cmd) {
                     g_free(path);
                     g_object_unref(file);
                 }
+            }, s);
+        g_object_unref(dlg);
+    };
+    actions.pick_ime_dict = +[](AppState *s) {
+        GtkFileDialog *dlg = gtk_file_dialog_new();
+        gtk_file_dialog_set_title(dlg, "选择要导入的输入法词库 (.dict.yaml / .scel / .tsv)");
+        GtkFileFilter *flt = gtk_file_filter_new();
+        gtk_file_filter_set_name(flt, "词库文件 (*.dict.yaml, *.scel, *.tsv, *.txt)");
+        gtk_file_filter_add_pattern(flt, "*.yaml");
+        gtk_file_filter_add_pattern(flt, "*.yml");
+        gtk_file_filter_add_pattern(flt, "*.scel");
+        gtk_file_filter_add_pattern(flt, "*.tsv");
+        gtk_file_filter_add_pattern(flt, "*.txt");
+        GListStore *filters = g_list_store_new(GTK_TYPE_FILE_FILTER);
+        g_list_store_append(filters, flt);
+        gtk_file_dialog_set_filters(dlg, G_LIST_MODEL(filters));
+        gtk_file_dialog_set_default_filter(dlg, flt);
+        g_object_unref(flt);
+        g_object_unref(filters);
+
+        fs::path dl_dir = fs::path(home_dir()) / "Downloads";
+        std::error_code ec;
+        GFile *init_folder = g_file_new_for_path(
+            fs::is_directory(dl_dir, ec) ? dl_dir.c_str() : home_dir().c_str());
+        gtk_file_dialog_set_initial_folder(dlg, init_folder);
+        g_object_unref(init_folder);
+
+        gtk_file_dialog_open(dlg, s->settings_win, nullptr,
+            +[](GObject *src, GAsyncResult *res, gpointer data) {
+                auto *st = static_cast<AppState *>(data);
+                GFile *file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(src), res, nullptr);
+                if (!file) return;
+                char *raw_path = g_file_get_path(file);
+                g_object_unref(file);
+                if (!raw_path || !*raw_path || !st || st->shutting_down.load()) {
+                    g_free(raw_path);
+                    return;
+                }
+                std::string path(raw_path);
+                g_free(raw_path);
+                if (st->settings_view) {
+                    eval_js(st->settings_view, "window.__spinelImeFeedback?.(true,\"正在解析并编译词库，请稍候…\");");
+                }
+                std::thread([st, path]() {
+                    struct ImportUiPayload {
+                        AppState *state;
+                        bool ok;
+                        std::string message;
+                    };
+                    std::string summary, error;
+                    const bool ok = import_ime_dict_pack(path, summary, error);
+                    auto *payload = new ImportUiPayload{st, ok, ok ? summary : error};
+                    g_idle_add(+[](gpointer d) -> gboolean {
+                        auto *p = static_cast<ImportUiPayload *>(d);
+                        if (p->state && !p->state->shutting_down.load()) {
+                            if (p->state->settings_view) {
+                                eval_js(p->state->settings_view,
+                                        std::string("window.__spinelImeFeedback?.(") +
+                                        (p->ok ? "true" : "false") + ",\"" + json_escape(p->message) + "\");");
+                            }
+                            push_ime_dict_state(p->state);
+                        }
+                        delete p;
+                        return G_SOURCE_REMOVE;
+                    }, payload);
+                }).detach();
             }, s);
         g_object_unref(dlg);
     };

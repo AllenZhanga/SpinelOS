@@ -9,6 +9,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -63,6 +64,8 @@ class Dictionary {
 public:
     DictionaryLoadResult load(std::istream &input);
     DictionaryLoadResult load(std::span<std::istream *const> inputs);
+    DictionaryLoadResult load_with_base(const std::filesystem::path &base_binary,
+                                        std::span<std::istream *const> extra_inputs);
     DictionaryLoadResult load_binary(const std::filesystem::path &path);
     bool save_binary(const std::filesystem::path &path, std::string &error) const;
     bool mapped() const { return static_cast<bool>(mapping_); }
@@ -71,6 +74,7 @@ public:
     WordView word(std::size_t index) const;
     std::vector<DictionaryMatch> matches(const PinyinInput &input, std::size_t start) const;
     std::vector<std::size_t> exact_words(std::string_view letters, std::size_t limit = 8) const;
+    std::vector<std::size_t> prefix_completions(const PinyinInput &input, std::size_t limit = 8) const;
 
 private:
     struct Node {
@@ -85,6 +89,10 @@ private:
                             std::size_t start, std::size_t end) const;
     std::vector<DictionaryMatch> mapped_matches(const PinyinInput &input, std::size_t start) const;
     std::vector<std::size_t> mapped_exact_words(std::string_view letters, std::size_t limit) const;
+    std::vector<std::size_t> mapped_prefix_completions(const PinyinInput &input, std::size_t limit) const;
+    bool append_streams(std::span<std::istream *const> inputs,
+                        std::unordered_map<std::string, std::size_t> &duplicates,
+                        DictionaryLoadResult &result);
     void append_initial_matches(const PinyinInput &input, std::size_t start,
                                 std::vector<DictionaryMatch> &result) const;
 

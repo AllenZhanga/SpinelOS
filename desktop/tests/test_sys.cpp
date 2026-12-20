@@ -6,6 +6,7 @@
 #include "net_traffic.hpp"
 #include "phone_drop.hpp"
 #include "shell/dock_geometry.hpp"
+#include "sys/ime_dict_manager.hpp"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -1130,6 +1131,33 @@ void test_dock_input_region_geometry() {
     EXPECT((compute_dock_input_rect(400, 0, 10.0, 200.0, false) == DockInputRect{0, 0, 0, 0}));
 }
 
+void test_ime_dict_manager_and_ipc() {
+    IpcHostActions acts;
+    static bool picked = false;
+    picked = false;
+    acts.pick_ime_dict = +[](AppState *) { picked = true; };
+    AppState dummy;
+    EXPECT(dispatch_ipc_command(&dummy, "ime:dict-status", acts));
+    EXPECT(dispatch_ipc_command(&dummy, "ime:dict-pick-import", acts));
+    EXPECT(picked);
+
+    std::string err;
+    EXPECT(!toggle_ime_dict_pack("../escape", true, err));
+    EXPECT(!remove_ime_dict_pack("../escape", err));
+    EXPECT(!upsert_ime_custom_phrase("", "ce shi", 1000, err));
+    EXPECT(!upsert_ime_custom_phrase("测试", "bad123!!!", 1000, err));
+
+    // When a compiled base dictionary + query tool exist via env, verify end-to-end phrase CRUD.
+    if (const char *base = std::getenv("SPINEL_IME_BASE_DICT"); base && *base) {
+        EXPECT(upsert_ime_custom_phrase("自研短语", "zi yan duan yu", 500000, err));
+        auto st = load_ime_dict_state();
+        EXPECT(st.using_merged && st.custom_phrases.size() == 1);
+        EXPECT(remove_ime_custom_phrase("自研短语", "zi yan duan yu", err));
+        st = load_ime_dict_state();
+        EXPECT(!st.using_merged && st.custom_phrases.empty());
+    }
+}
+
 }  // namespace
 
 void run_sys_tests() {
@@ -1144,6 +1172,7 @@ void run_sys_tests() {
     test_net_traffic_sampler();
     test_phone_drop_engine();
     test_dock_input_region_geometry();
+    test_ime_dict_manager_and_ipc();
 }
 
 void run_native_ime_controls() {

@@ -20,9 +20,13 @@ grep -Fq 'libxkbcommon-x11' <<< "$ime_deps" || {
 }
 [[ -s "$stage/usr/local/share/spinel-ime/system.spindict" ]]
 [[ -s "$stage/usr/local/share/spinel-ime/english.tsv" ]]
+[[ -s "$stage/usr/local/share/spinel-ime/bigrams.tsv" ]]
 [[ -s "$stage/usr/local/share/spinel-ime/sources/english/LICENSE" ]]
 for name in LICENSE AUTHORS PROVENANCE.md pinyin_simp.dict.yaml; do
   [[ -s "$stage/usr/local/share/spinel-ime/sources/pinyin-simp/$name" ]]
+done
+for name in LICENSE PROVENANCE.md modern.tsv bigrams.tsv; do
+  [[ -s "$stage/usr/local/share/spinel-ime/sources/spinel-modern/$name" ]]
 done
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 for name in spinel-ime-session spinel-ime-install spinel-login-setup start-spinel-desktop spinel-greeter-session spinel-install; do

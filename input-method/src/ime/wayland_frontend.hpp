@@ -7,8 +7,12 @@
 
 namespace spinel::ime {
 
+class BigramModel;
+
 struct WaylandOptions {
     const EnglishLexicon *english_lexicon = nullptr;
+    BigramModel *bigrams = nullptr;
+    std::filesystem::path system_dictionary_path;
     int ready_fd = -1;
     std::filesystem::path preferences_path;
     bool control_bus = true;
@@ -24,6 +28,6 @@ struct WaylandOptions {
     unsigned exit_after_ms = 0;
 };
 
-int run_wayland(const Dictionary &dictionary, UserDictionary *personal, const WaylandOptions &options);
+int run_wayland(Dictionary &dictionary, UserDictionary *personal, const WaylandOptions &options);
 
 }  // namespace spinel::ime

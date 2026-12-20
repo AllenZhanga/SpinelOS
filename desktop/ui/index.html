@@ -1268,6 +1268,10 @@
           </div>
           <div class="perf-row">
             <div class="perf-row-info"><strong>简体拼音词库</strong><span class="muted-hint" id="ime-dict-status">检测中</span></div>
+            <div class="ime-dict-actions">
+              <button type="button" class="btn small" id="ime-dict-import-btn">导入词库</button>
+              <button type="button" class="btn small ghost" id="ime-dict-clear-personal-btn">清空学习</button>
+            </div>
           </div>
           <div class="perf-row">
             <div class="perf-row-info"><label for="ime-page-size"><strong>每页候选词</strong></label></div>
@@ -1292,6 +1296,33 @@
           <div class="perf-row">
             <div class="perf-row-info"><label for="ime-test-input"><strong>输入试写</strong></label></div>
             <input id="ime-test-input" type="text" class="search-input" placeholder="试试输入 shurufa" autocomplete="off" spellcheck="false" />
+          </div>
+        </div>
+        <div class="set-head"><h3>扩展词库与自定义短语</h3></div>
+        <div class="perf-row-list" id="ime-dict-manager">
+          <div class="ime-dict-subhead">
+            <strong>已导入词库</strong>
+            <span class="muted-hint">支持 Rime (.dict.yaml)、搜狗细胞词库 (.scel) 与 TSV 词表</span>
+          </div>
+          <div id="ime-dict-pack-list" class="ime-dict-list">
+            <div class="muted-hint ime-dict-empty">暂未导入扩展词库</div>
+          </div>
+          <div class="ime-dict-subhead">
+            <strong>自定义短语与词频</strong>
+            <span class="muted-hint">拼音用空格分隔（例如：zi ding yi）</span>
+          </div>
+          <div id="ime-phrase-form" class="ime-phrase-form">
+            <input id="ime-phrase-word" type="text" class="search-input" placeholder="词条（如：SpinelOS）" maxlength="64" autocomplete="off" />
+            <input id="ime-phrase-pinyin" type="text" class="search-input" placeholder="空格分隔拼音（如：shi pi nuo）" maxlength="128" autocomplete="off" spellcheck="false" />
+            <select id="ime-phrase-freq" class="spinel-select set-select-sm" aria-label="词条权重">
+              <option value="500000">置顶 (500000)</option>
+              <option value="50000" selected>高频 (50000)</option>
+              <option value="5000">常规 (5000)</option>
+            </select>
+            <button type="button" class="btn small primary" id="ime-phrase-add-btn">添加</button>
+          </div>
+          <div id="ime-phrase-list" class="ime-dict-list">
+            <div class="muted-hint ime-dict-empty">暂无自定义短语</div>
           </div>
         </div>
         <div class="set-head"><h3>云端语音输入</h3></div>

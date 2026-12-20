@@ -1,4 +1,5 @@
 #include "decoder.hpp"
+#include "bigram_model.hpp"
 #include "user_dictionary.hpp"
 #include "english_lexicon.hpp"
 
@@ -17,6 +18,7 @@ struct Path {
     Candidate candidate;
     std::uint16_t segments = 0;
     bool corrected = false;
+    std::string_view last_word{};
     bool exact_single() const {
         return segments == 1 && !candidate.abbreviated && !candidate.completion && !corrected;
     }
@@ -186,7 +188,8 @@ std::vector<FuzzyVariant> fuzzy_syllable_variants(std::string_view syllable) {
     return result;
 }
 
-void run_dp(const Dictionary &dictionary, const PinyinInput &input, double log_mass,
+void run_dp(const Dictionary &dictionary, const BigramModel *bigrams, std::string_view context,
+            const PinyinInput &input, double log_mass,
             double score_offset, bool force_corrected, bool fuzzy_pinyin,
             std::vector<std::vector<Path>> &paths, std::vector<Path> &completion_paths) {
     const auto n = input.letters.size();
@@ -217,11 +220,14 @@ void run_dp(const Dictionary &dictionary, const PinyinInput &input, double log_m
             }
             for (const auto &prefix : paths[start]) {
                 if (prefix.candidate.text.size() + word.text.size() > max_text_bytes) continue;
+                const std::string_view prev = (start == 0) ? context : prefix.last_word;
+                const double bg_bonus = (bigrams && !prev.empty()) ? bigrams->bonus(prev, word.text) : 0.0;
                 Path next{
-                    {prefix.candidate.text + std::string(word.text), prefix.candidate.score + score, match.completion, 0,
+                    {prefix.candidate.text + std::string(word.text), prefix.candidate.score + score + bg_bonus, match.completion, 0,
                      prefix.candidate.abbreviated || match.abbreviated},
                     static_cast<std::uint16_t>(prefix.segments + 1),
-                    prefix.corrected || force_corrected};
+                    prefix.corrected || force_corrected,
+                    word.text};
                 if (match.completion && match.end == n) {
                     offer_path(completion_paths, std::move(next), completion_beam_width);
                 } else {
@@ -249,11 +255,13 @@ void run_dp(const Dictionary &dictionary, const PinyinInput &input, double log_m
                                     score_offset - 2.5 * static_cast<double>(edits);
                                 for (const auto &prefix : paths[start]) {
                                     if (prefix.candidate.text.size() + word.text.size() > max_text_bytes) continue;
+                                    const std::string_view prev = (start == 0) ? context : prefix.last_word;
+                                    const double bg_bonus = (bigrams && !prev.empty()) ? bigrams->bonus(prev, word.text) : 0.0;
                                     offer_path(paths[next_pos], Path{
-                                        {prefix.candidate.text + std::string(word.text), prefix.candidate.score + score, false, 0,
+                                        {prefix.candidate.text + std::string(word.text), prefix.candidate.score + score + bg_bonus, false, 0,
                                          prefix.candidate.abbreviated},
                                         static_cast<std::uint16_t>(prefix.segments + 1),
-                                        true}, beam_width);
+                                        true, word.text}, beam_width);
                                 }
                             }
                         }
@@ -279,11 +287,13 @@ void run_dp(const Dictionary &dictionary, const PinyinInput &input, double log_m
                                     score_offset - 2.5 * static_cast<double>(next_edits);
                                 for (const auto &prefix : paths[start]) {
                                     if (prefix.candidate.text.size() + word.text.size() > max_text_bytes) continue;
+                                    const std::string_view prev = (start == 0) ? context : prefix.last_word;
+                                    const double bg_bonus = (bigrams && !prev.empty()) ? bigrams->bonus(prev, word.text) : 0.0;
                                     offer_path(paths[next_pos], Path{
-                                        {prefix.candidate.text + std::string(word.text), prefix.candidate.score + score, false, 0,
+                                        {prefix.candidate.text + std::string(word.text), prefix.candidate.score + score + bg_bonus, false, 0,
                                          prefix.candidate.abbreviated},
                                         static_cast<std::uint16_t>(prefix.segments + 1),
-                                        true}, beam_width);
+                                        true, word.text}, beam_width);
                                 }
                             }
                         }
@@ -300,7 +310,8 @@ void run_dp(const Dictionary &dictionary, const PinyinInput &input, double log_m
 }  // namespace
 
 std::vector<Candidate> Decoder::decode_internal(std::string_view raw, std::size_t limit,
-                                                bool promote_single_completion) const {
+                                                bool promote_single_completion,
+                                                std::string_view context) const {
     const auto input = parse_pinyin_input(raw);
     if (!input || dictionary_.size() == 0 || limit == 0) return {};
     limit = std::min(limit, max_candidates);
@@ -310,7 +321,7 @@ std::vector<Candidate> Decoder::decode_internal(std::string_view raw, std::size_
     std::vector<std::vector<Path>> paths(input->letters.size() + 1);
     paths[0].push_back({});
     std::vector<Path> completion_paths;
-    run_dp(dictionary_, *input, log_mass, 0.0, false, fuzzy_pinyin_, paths, completion_paths);
+    run_dp(dictionary_, bigrams_, context, *input, log_mass, 0.0, false, fuzzy_pinyin_, paths, completion_paths);
 
     int typo_edits = 0;
     const auto normalized = normalize_pinyin_typos(*input, typo_edits);
@@ -318,10 +329,25 @@ std::vector<Candidate> Decoder::decode_internal(std::string_view raw, std::size_
         std::vector<std::vector<Path>> norm_paths(normalized.letters.size() + 1);
         norm_paths[0].push_back({});
         std::vector<Path> norm_completions;
-        run_dp(dictionary_, normalized, log_mass, -1.5 * static_cast<double>(typo_edits), true, fuzzy_pinyin_,
+        run_dp(dictionary_, bigrams_, context, normalized, log_mass, -1.5 * static_cast<double>(typo_edits), true, fuzzy_pinyin_,
                norm_paths, norm_completions);
         for (auto &path : norm_paths.back()) offer_path(paths.back(), std::move(path), beam_width);
         for (auto &path : norm_completions) offer_path(completion_paths, std::move(path), completion_beam_width);
+    }
+
+    if (promote_single_completion && input->letters.size() >= 4) {
+        const auto associated = dictionary_.prefix_completions(*input, 8);
+        for (const auto idx : associated) {
+            const auto word = dictionary_.word(idx);
+            const auto extra_letters = word.letters.size() > input->letters.size()
+                ? (word.letters.size() - input->letters.size())
+                : std::size_t{0};
+            const double bg_bonus = (bigrams_ && !context.empty()) ? bigrams_->bonus(context, word.text) : 0.0;
+            const double score = std::log(static_cast<double>(word.frequency) + 1.0) - log_mass -
+                2.5 - 0.15 * static_cast<double>(extra_letters) + bg_bonus;
+            offer_path(completion_paths, Path{{std::string(word.text), score, true}, 1, false, word.text},
+                       completion_beam_width);
+        }
     }
 
     auto result = std::move(paths.back());
@@ -384,11 +410,11 @@ std::vector<Candidate> Decoder::decode_internal(std::string_view raw, std::size_
     return output;
 }
 
-std::vector<Candidate> Decoder::decode(std::string_view raw, std::size_t limit) const {
-    return decode_internal(raw, limit, false);
+std::vector<Candidate> Decoder::decode(std::string_view raw, std::size_t limit, std::string_view context) const {
+    return decode_internal(raw, limit, false, context);
 }
 
-std::vector<Candidate> Decoder::candidates(std::string_view raw, std::size_t limit) const {
+std::vector<Candidate> Decoder::candidates(std::string_view raw, std::size_t limit, std::string_view context) const {
     limit = std::min(limit, max_candidates);
     const auto input = parse_pinyin_input(raw);
     if (!input || limit == 0) return {};
@@ -427,8 +453,8 @@ std::vector<Candidate> Decoder::candidates(std::string_view raw, std::size_t lim
         return better_candidate(a.candidate, b.candidate);
     });
     const auto reserve = prefixes.empty() ? std::size_t{0} : std::min({prefixes.size(), std::size_t{8}, limit / 3});
-    auto result = decode_internal(raw, limit - reserve, true);
-    if (result.empty()) result = decode_internal(raw, limit, true);
+    auto result = decode_internal(raw, limit - reserve, true, context);
+    if (result.empty()) result = decode_internal(raw, limit, true, context);
     const auto available = std::min(prefixes.size(), limit - result.size());
     for (std::size_t i = 0; i < available; ++i) result.push_back(std::move(prefixes[i].candidate));
     if (english_) blend_english(raw, result, limit);
