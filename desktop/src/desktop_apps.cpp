@@ -962,8 +962,7 @@ std::vector<pid_t> find_user_pids_matching(const std::vector<std::string> &targe
         std::string cmd0_base;
         std::string cmdline_joined;
         {
-            std::ifstream cfs(pdir + "/cmdline", std::ios::binary);
-            std::string raw((std::istreambuf_iterator<char>(cfs)), std::istreambuf_iterator<char>());
+            std::string raw = read_file_noexcept(pdir + "/cmdline", 64 * 1024);
             if (!raw.empty()) {
                 auto nul0 = raw.find('\0');
                 std::string arg0 = (nul0 == std::string::npos) ? raw : raw.substr(0, nul0);
@@ -979,8 +978,7 @@ std::vector<pid_t> find_user_pids_matching(const std::vector<std::string> &targe
         if (!steam_appid_match.empty()) {
             bool hit = cmdline_joined.find("AppId=" + steam_appid_match) != std::string::npos;
             if (!hit) {
-                std::ifstream efs(pdir + "/environ", std::ios::binary);
-                std::string env_raw((std::istreambuf_iterator<char>(efs)), std::istreambuf_iterator<char>());
+                std::string env_raw = read_file_noexcept(pdir + "/environ", 256 * 1024);
                 for (char &ch : env_raw) {
                     if (ch == '\0') ch = '\n';
                 }

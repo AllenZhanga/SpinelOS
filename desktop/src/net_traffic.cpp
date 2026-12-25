@@ -298,11 +298,10 @@ NetTrafficSnapshot NetTrafficSampler::update_from_raw(const std::vector<NetInter
 }
 
 NetTrafficSnapshot NetTrafficSampler::sample_host(int64_t now_ms) {
-    std::ifstream ifs("/proc/net/dev");
-    if (!ifs.is_open()) {
+    std::string content;
+    if (!read_file_noexcept("/proc/net/dev", content, 256 * 1024)) {
         return update_from_raw({}, now_ms);
     }
-    std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
     return update_from_raw(parse_proc_net_dev(content), now_ms);
 }
 

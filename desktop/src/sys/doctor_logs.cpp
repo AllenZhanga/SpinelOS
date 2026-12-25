@@ -970,8 +970,7 @@ void restart_polkit_agent(AppState *state) {
             for (const auto &pid_str : split_lines(p_out)) {
                 std::string tpid = trim_copy(pid_str);
                 if (tpid.empty()) continue;
-                std::ifstream cg("/proc/" + tpid + "/cgroup");
-                std::string cg_txt((std::istreambuf_iterator<char>(cg)), std::istreambuf_iterator<char>());
+                std::string cg_txt = read_file_noexcept("/proc/" + tpid + "/cgroup", 64 * 1024);
                 if (cg_txt.find("session-") != std::string::npos) {
                     healthy_in_session = true;
                     break;
@@ -1251,9 +1250,8 @@ void push_process_list(AppState *state) {
         bool own = (::stat(entry.path().c_str(), &st_buf) == 0 && st_buf.st_uid == my_uid);
 
         std::string cmdline;
-        std::ifstream cmd_ifs(entry.path() / "cmdline", std::ios::binary);
-        if (cmd_ifs.is_open()) {
-            std::string raw((std::istreambuf_iterator<char>(cmd_ifs)), std::istreambuf_iterator<char>());
+        std::string raw;
+        if (read_file_noexcept(entry.path() / "cmdline", raw, 64 * 1024) && !raw.empty()) {
             for (char &c : raw) if (c == '\0') c = ' ';
             cmdline = trim_copy(raw);
             if (cmdline.size() > 96) cmdline = cmdline.substr(0, 93) + "...";

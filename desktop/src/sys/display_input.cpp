@@ -791,11 +791,8 @@ bool write_labwc_rc(bool is_light, const ShortcutConfig &sc) {
     fs::path user_rc = fs::path(home_dir()) / ".config/labwc/rc.xml";
     std::error_code ec;
     if (fs::exists(user_rc, ec)) {
-        std::ifstream cur_ifs(user_rc);
-        if (cur_ifs.is_open()) {
-            std::string existing((std::istreambuf_iterator<char>(cur_ifs)), std::istreambuf_iterator<char>());
-            if (existing == desired) return true;
-        }
+        std::string existing;
+        if (read_file_noexcept(user_rc, existing, 1024 * 1024) && existing == desired) return true;
     }
     if (write_text_file(user_rc.string(), desired)) {
         if (!is_test_isolated()) {

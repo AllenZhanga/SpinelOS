@@ -34,6 +34,22 @@ void test_common_utils() {
     EXPECT(read_first_line(p.string(), "fallback") == "first line");
     EXPECT(read_first_line((fs::path(home_dir()) / "missing.conf").string(), "fallback") == "fallback");
 
+    // read_file_noexcept must preserve NUL bytes, honor max_bytes, and never throw on missing/EISDIR paths
+    fs::path bin_p = fs::path(home_dir()) / "nested/dir/cmdline.bin";
+    const std::string nul_sample = std::string("arg0", 4) + '\0' + std::string("arg1", 4) + '\0';
+    EXPECT(write_text_file(bin_p.string(), nul_sample));
+    std::string read_buf;
+    EXPECT(read_file_noexcept(bin_p, read_buf));
+    EXPECT(read_buf.size() == nul_sample.size() && read_buf == nul_sample);
+    EXPECT(read_file_noexcept(bin_p, read_buf, 5));
+    EXPECT(read_buf.size() == 5 && read_buf == std::string("arg0\0", 5));
+    EXPECT(!read_file_noexcept(fs::path(home_dir()) / "missing.conf", read_buf));
+    EXPECT(read_buf.empty());
+    read_buf = "stale";
+    EXPECT(!read_file_noexcept(home_dir(), read_buf));
+    EXPECT(read_buf.empty());
+    EXPECT(read_file_noexcept(home_dir()).empty());
+
     // Verify ensure_display_env() recovers DBUS_SESSION_BUS_ADDRESS from $XDG_RUNTIME_DIR/bus even when DISPLAY is set
     const char *old_rt = std::getenv("XDG_RUNTIME_DIR");
     const std::string saved_rt = old_rt ? old_rt : "";

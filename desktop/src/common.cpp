@@ -148,6 +148,49 @@ std::string read_first_line(const std::string &path, const std::string &fallback
     return line;
 }
 
+bool read_file_noexcept(const std::filesystem::path &path,
+                        std::string &out,
+                        size_t max_bytes) noexcept {
+    try {
+        out.clear();
+        if (path.empty()) return false;
+        int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return false;
+        char buf[4096];
+        while (out.size() < max_bytes) {
+            size_t want = std::min(sizeof(buf), max_bytes - out.size());
+            ssize_t n = ::read(fd, buf, want);
+            if (n > 0) {
+                out.append(buf, static_cast<size_t>(n));
+                continue;
+            }
+            if (n == 0) {
+                ::close(fd);
+                return true;
+            }
+            if (errno == EINTR) continue;
+            ::close(fd);
+            out.clear();
+            return false;
+        }
+        ::close(fd);
+        return true;
+    } catch (...) {
+        out.clear();
+        return false;
+    }
+}
+
+std::string read_file_noexcept(const std::filesystem::path &path, size_t max_bytes) noexcept {
+    try {
+        std::string out;
+        if (!read_file_noexcept(path, out, max_bytes)) return {};
+        return out;
+    } catch (...) {
+        return {};
+    }
+}
+
 bool write_text_file(const std::string &path, const std::string &content) {
     std::error_code ec;
     fs::path p(path);

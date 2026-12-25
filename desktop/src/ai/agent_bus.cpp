@@ -101,9 +101,8 @@ bool peer_socket_may_admin(int cfd) {
     if (!ec && exe.filename() == "spinel-os-mcp") {
         return false;
     }
-    std::ifstream efs(pdir / "environ", std::ios::binary);
-    if (efs.is_open()) {
-        std::string env((std::istreambuf_iterator<char>(efs)), std::istreambuf_iterator<char>());
+    std::string env;
+    if (read_file_noexcept(pdir / "environ", env, 256 * 1024)) {
         if (env.find("SPINEL_IN_SANDBOX=1") != std::string::npos ||
             env.find("SPINEL_SANDBOX_SHELL=1") != std::string::npos) {
             return false;

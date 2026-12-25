@@ -46,9 +46,8 @@ bool pid_is_alive(pid_t pid) {
 }
 
 std::string read_proc_cmdline(const fs::path &pid_dir) {
-    std::ifstream ifs(pid_dir / "cmdline", std::ios::binary);
-    if (!ifs.is_open()) return "";
-    std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    std::string raw;
+    if (!read_file_noexcept(pid_dir / "cmdline", raw, 64 * 1024) || raw.empty()) return "";
     for (char &ch : raw) {
         if (ch == '\0') ch = ' ';
     }
@@ -56,9 +55,8 @@ std::string read_proc_cmdline(const fs::path &pid_dir) {
 }
 
 bool proc_has_sandbox_env(const fs::path &pid_dir) {
-    std::ifstream ifs(pid_dir / "environ", std::ios::binary);
-    if (!ifs.is_open()) return false;
-    std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    std::string raw;
+    if (!read_file_noexcept(pid_dir / "environ", raw, 256 * 1024)) return false;
     return raw.find("SPINEL_SANDBOX_SHELL=1") != std::string::npos ||
            raw.find("SPINEL_IN_SANDBOX=1") != std::string::npos;
 }
@@ -110,10 +108,8 @@ std::vector<AgentSessionInfo> scan_proc_agents_unlocked(long long now_sec,
     std::map<pid_t, size_t> pid_to_idx;
 
     auto read_proc_ppid = [](const fs::path &pid_dir) -> pid_t {
-        std::ifstream ifs(pid_dir / "stat");
-        if (!ifs.is_open()) return 0;
         std::string line;
-        std::getline(ifs, line);
+        if (!read_file_noexcept(pid_dir / "stat", line, 4096) || line.empty()) return 0;
         auto rparen = line.rfind(')');
         if (rparen == std::string::npos || rparen + 2 >= line.size()) return 0;
         std::istringstream iss(line.substr(rparen + 2));
@@ -377,9 +373,8 @@ std::vector<AgentSessionInfo> scan_antigravity_hub_sessions(long long now_sec, b
         std::string fname = de.path().filename().string();
         if (fname.rfind("hub_", 0) != 0 || de.path().extension() != ".json") continue;
 
-        std::ifstream ifs(de.path());
-        if (!ifs.is_open()) continue;
-        std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        std::string raw;
+        if (!read_file_noexcept(de.path(), raw, 256 * 1024)) continue;
 
         pid_t hub_pid = 0;
         int http_port = 0;
@@ -1008,9 +1003,8 @@ std::vector<AgentSessionInfo> reconcile_agent_sessions(long long now_sec,
         if (fs::is_directory(dir, ec)) {
             for (const auto &de : fs::directory_iterator(dir, ec)) {
                 if (!de.is_regular_file(ec) || de.path().extension() != ".json") continue;
-                std::ifstream ifs(de.path());
-                if (!ifs.is_open()) continue;
-                std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+                std::string raw;
+                if (!read_file_noexcept(de.path(), raw, 256 * 1024)) continue;
                 AgentSessionInfo file_info;
                 if (!parse_session_json(raw, file_info)) continue;
 

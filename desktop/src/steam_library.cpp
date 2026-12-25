@@ -278,9 +278,8 @@ bool steam_running_without_proxy() {
     std::istringstream iss(pid_out);
     std::string pid_s;
     while (iss >> pid_s) {
-        std::ifstream ifs("/proc/" + pid_s + "/environ", std::ios::binary);
-        if (!ifs.is_open()) continue;
-        std::string env((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        std::string env;
+        if (!read_file_noexcept("/proc/" + pid_s + "/environ", env, 256 * 1024)) continue;
         if (env.find("http_proxy=") == std::string::npos && env.find("HTTP_PROXY=") == std::string::npos &&
             env.find("ALL_PROXY=") == std::string::npos) {
             return true;
@@ -306,9 +305,8 @@ bool is_steam_bootstrapping(std::string &progress_line) {
     }
     fs::path boot_log = fs::path(home_dir()) / ".local/share/Steam/logs/bootstrap_log.txt";
     std::string raw;
-    std::ifstream bfs(boot_log, std::ios::binary);
-    if (bfs.is_open()) {
-        std::string content((std::istreambuf_iterator<char>(bfs)), std::istreambuf_iterator<char>());
+    std::string content;
+    if (read_file_noexcept(boot_log, content)) {
         if (content.size() > 4096) content = content.substr(content.size() - 4096);
         for (char &c : content) {
             if (c == '\r') c = '\n';

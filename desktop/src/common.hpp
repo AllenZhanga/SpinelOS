@@ -11,6 +11,11 @@ std::string home_dir();
 void ensure_display_env();
 std::string spinel_state_dir();
 std::string read_first_line(const std::string &path, const std::string &fallback = "");
+bool read_file_noexcept(const std::filesystem::path &path,
+                        std::string &out,
+                        size_t max_bytes = 16 * 1024 * 1024) noexcept;
+std::string read_file_noexcept(const std::filesystem::path &path,
+                               size_t max_bytes = 16 * 1024 * 1024) noexcept;
 bool write_text_file(const std::string &path, const std::string &content);
 bool restore_trashed_path(const std::filesystem::path &source,
                           std::filesystem::path &target,

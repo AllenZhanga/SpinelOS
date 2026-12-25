@@ -587,9 +587,8 @@ bool is_mcp_client_installed(const std::string &target) {
     const McpTargetSpec *spec = find_mcp_target(target);
     if (!spec) return false;
     std::string path = (fs::path(home_dir()) / spec->rel_path).string();
-    std::ifstream ifs(path);
-    if (!ifs.is_open()) return false;
-    std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    std::string raw;
+    if (!read_file_noexcept(path, raw, 1024 * 1024)) return false;
     if (spec->is_toml) {
         return raw.find("[mcp_servers.spinel_os]") != std::string::npos &&
                raw.find("spinel-os-mcp") != std::string::npos;
@@ -618,12 +617,7 @@ bool install_mcp_client_config(const std::string &target, std::string &out_path,
     out_path = p.string();
 
     std::string existing;
-    {
-        std::ifstream ifs(p);
-        if (ifs.is_open()) {
-            existing.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-        }
-    }
+    read_file_noexcept(p, existing, 1024 * 1024);
 
     std::string next_content;
     if (spec->is_toml) {

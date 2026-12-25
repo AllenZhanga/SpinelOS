@@ -1096,18 +1096,15 @@ bool is_relay_hostd_running() {
         if (pid <= 1) return false;
         if (::kill(pid, 0) != 0 && errno != EPERM) return false;
 
-        std::ifstream st_in("/proc/" + std::to_string(pid) + "/stat");
-        if (st_in.is_open()) {
-            std::string stat_line;
-            std::getline(st_in, stat_line);
+        std::string stat_line;
+        if (read_file_noexcept("/proc/" + std::to_string(pid) + "/stat", stat_line, 4096)) {
             size_t rparen = stat_line.rfind(')');
             if (rparen != std::string::npos && rparen + 2 < stat_line.size() && stat_line[rparen + 2] == 'Z') {
                 return false;
             }
         }
-        std::ifstream cmd_in("/proc/" + std::to_string(pid) + "/cmdline", std::ios::binary);
-        if (cmd_in.is_open()) {
-            std::string cmd((std::istreambuf_iterator<char>(cmd_in)), std::istreambuf_iterator<char>());
+        std::string cmd;
+        if (read_file_noexcept("/proc/" + std::to_string(pid) + "/cmdline", cmd, 64 * 1024)) {
             if (!cmd.empty() && cmd.find("spinel-sandbox") == std::string::npos) {
                 return false;
             }

@@ -41,8 +41,63 @@ fi
 # Start the first-party input service independently of shell restarts.
 /usr/local/bin/spinel-ime-session &
 
-# Start our custom C++20 + GTK4/WebKitGTK6 Wayland Desktop Shell (with persistent startup log)
-/usr/local/bin/spinel-shell >/tmp/spinel-shell.log 2>&1 &
+# Start our custom C++20 + GTK4/WebKitGTK6 Wayland Desktop Shell (with crash-recovery supervisor)
+if [ "${SPINEL_SANDBOX_SHELL:-0}" = 1 ]; then
+  /usr/local/bin/spinel-shell >/tmp/spinel-shell.log 2>&1 &
+else
+  (
+    if [ -n "${XDG_RUNTIME_DIR:-}" ] && command -v flock >/dev/null 2>&1; then
+      exec 9>"${XDG_RUNTIME_DIR}/spinel-shell-supervise.lock"
+      flock -n 9 || exit 0
+    fi
+    shell_alive() {
+      for _spid in $(pgrep -u "$(id -u)" -x spinel-shell 2>/dev/null || true); do
+        if ! tr '\0' ' ' < "/proc/${_spid}/cmdline" 2>/dev/null | grep -q -- '--sandbox'; then
+          return 0
+        fi
+      done
+      return 1
+    }
+    compositor_alive() {
+      if [ -n "${LABWC_PID:-}" ]; then
+        kill -0 "${LABWC_PID}" 2>/dev/null || return 1
+      fi
+      [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -n "${WAYLAND_DISPLAY:-}" ] && [ -S "${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY}" ]
+    }
+    fast_crashes=0
+    first_launch=1
+    while compositor_alive; do
+      if shell_alive; then
+        sleep 1
+        continue
+      fi
+      start_ts=$(date +%s)
+      if [ "${first_launch}" = 1 ]; then
+        first_launch=0
+        /usr/local/bin/spinel-shell >/tmp/spinel-shell.log 2>&1
+      else
+        printf '\n[SpinelOS] spinel-shell exited unexpectedly; restarting at %s...\n' "$(date '+%F %T')" >>/tmp/spinel-shell.log
+        /usr/local/bin/spinel-shell >>/tmp/spinel-shell.log 2>&1
+      fi
+      compositor_alive || break
+      sleep 0.5
+      compositor_alive || break
+      if shell_alive; then
+        fast_crashes=0
+        continue
+      fi
+      now_ts=$(date +%s)
+      if [ $((now_ts - start_ts)) -lt 5 ]; then
+        fast_crashes=$((fast_crashes + 1))
+      else
+        fast_crashes=0
+      fi
+      if [ "${fast_crashes}" -ge 5 ]; then
+        sleep 3
+      fi
+    done
+  ) &
+fi
 
 # Import the actual display first, then let systemd generate and supervise XDG
 # login items. A sandbox must not start the host account's desktop session.

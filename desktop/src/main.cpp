@@ -1431,6 +1431,9 @@ void register_shell_actions(GtkApplication *app, AppState *state) {
 }
 
 void on_activate(GtkApplication *app, gpointer user_data) {
+    static bool activated_once = false;
+    if (activated_once) return;
+    activated_once = true;
     auto *state = static_cast<AppState *>(user_data);
     g_app = app;
     ensure_steam_play_preconfig();

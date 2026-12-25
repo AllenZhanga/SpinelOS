@@ -255,8 +255,7 @@ std::vector<DoctorCheckItem> run_system_health_checks() {
                 for (const auto &pid_str : split_lines(p_out)) {
                     std::string tpid = trim_copy(pid_str);
                     if (tpid.empty()) continue;
-                    std::ifstream cg("/proc/" + tpid + "/cgroup");
-                    std::string cg_txt((std::istreambuf_iterator<char>(cg)), std::istreambuf_iterator<char>());
+                    std::string cg_txt = read_file_noexcept("/proc/" + tpid + "/cgroup", 64 * 1024);
                     if (cg_txt.find("session-") != std::string::npos) {
                         pk_in_session = true;
                         break;

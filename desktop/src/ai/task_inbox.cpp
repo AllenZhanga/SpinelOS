@@ -40,9 +40,8 @@ int task_status_order(TaskStatus s) {
 
 std::vector<AgentTaskItem> load_tasks_unlocked() {
     std::vector<AgentTaskItem> items;
-    std::ifstream ifs(task_inbox_path());
-    if (!ifs.is_open()) return items;
-    std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    std::string raw;
+    if (!read_file_noexcept(task_inbox_path(), raw, 4 * 1024 * 1024)) return items;
     raw = trim_copy(raw);
     if (raw.empty() || raw.front() != '[') return items;
 

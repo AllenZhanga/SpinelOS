@@ -1,4 +1,5 @@
 #include "ai/agent_bus.hpp"
+#include "common.hpp"
 
 #include <poll.h>
 #include <sys/socket.h>
@@ -38,9 +39,8 @@ std::string agent_bus_admin_token_path() {
 }
 
 std::string read_agent_bus_admin_token() {
-    std::ifstream ifs(agent_bus_admin_token_path(), std::ios::binary);
-    if (!ifs.is_open()) return "";
-    std::string tok((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    std::string tok;
+    if (!read_file_noexcept(agent_bus_admin_token_path(), tok, 4096)) return "";
     while (!tok.empty() && std::isspace(static_cast<unsigned char>(tok.back()))) tok.pop_back();
     size_t i = 0;
     while (i < tok.size() && std::isspace(static_cast<unsigned char>(tok[i]))) ++i;
