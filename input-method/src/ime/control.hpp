@@ -27,6 +27,7 @@ struct PreferencePatch {
     std::optional<std::size_t> page_size;
     std::optional<bool> shift_switch, light, fuzzy_pinyin;
     std::optional<bool> voice_enabled;
+    std::optional<bool> voice_polish;
     std::optional<std::string> voice_key, voice_provider, voice_endpoint, voice_model;
 };
 bool set_native_input_preferences(const PreferencePatch &preferences, std::string &error);

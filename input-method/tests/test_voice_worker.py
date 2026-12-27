@@ -111,5 +111,137 @@ class WorkerTests(unittest.TestCase):
             secret.symlink_to(config)
             with self.assertRaises(OSError): speech.load_config(config)
 
+    def test_smart_mic_selection(self):
+        self.assertTrue(speech.is_capture_card_or_monitor("alsa_input.usb-MACROSILICON_Hagibis-02.analog-stereo"))
+        self.assertTrue(speech.is_capture_card_or_monitor("alsa_output.pci-0000_01_00.1.hdmi-stereo.monitor"))
+        self.assertFalse(speech.is_capture_card_or_monitor("alsa_input.usb-0c76_ThundeRobot_H51-00.mono-fallback"))
+
+        objects = [
+            {"type": "PipeWire:Interface:Metadata", "metadata": [
+                {"key": "default.audio.source", "value": {"name": "alsa_input.usb-MACROSILICON_Hagibis_50555364-02.analog-stereo"}}
+            ]},
+            {"type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Audio/Source",
+                "node.name": "alsa_input.usb-MACROSILICON_Hagibis_50555364-02.analog-stereo",
+                "node.description": "Hagibis 模拟立体声",
+            }}},
+            {"type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Audio/Source",
+                "node.name": "alsa_input.usb-0c76_ThundeRobot_H51-00.mono-fallback",
+                "node.description": "ThundeRobot H51 单声道",
+            }}},
+            {"type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Audio/Source",
+                "node.name": "alsa_input.usb-BlueTrm_UGREEN_CM564_USB_Audio-00.mono-fallback",
+                "node.description": "UGREEN CM564 USB Audio 单声道",
+            }}},
+        ]
+        preferred, fallbacks = speech.select_mic_from_pw_dump(objects)
+        self.assertEqual(preferred, "alsa_input.usb-0c76_ThundeRobot_H51-00.mono-fallback")
+        self.assertEqual(fallbacks, ["alsa_input.usb-BlueTrm_UGREEN_CM564_USB_Audio-00.mono-fallback"])
+
+    def test_sustained_silence_reports_error_and_pause_chunks(self):
+        # >= 0.6s of pure silence must raise SpeechError with a clear mic hint.
+        audio_read, audio_write = os.pipe()
+        command_read, command_write = os.pipe()
+        class Recorder:
+            def __init__(inner, fd):
+                inner.stdout = os.fdopen(fd, "rb", buffering=0)
+            def terminate(inner): pass
+            def wait(inner, timeout=None): return 0
+        def produce_silence():
+            try:
+                os.write(audio_write, b"\x00\x00" * 10000)  # 20000 bytes (> 0.6s)
+                time.sleep(0.06)
+                os.write(command_write, b"stop\n")
+            finally:
+                os.close(command_write)
+        t = threading.Thread(target=produce_silence)
+        t.start()
+        try:
+            with patch.object(speech.subprocess, "Popen", return_value=Recorder(audio_read)):
+                with self.assertRaises(speech.SpeechError) as ctx:
+                    speech.capture(command_read, [False])
+                self.assertIn("未检测到麦克风声音", str(ctx.exception))
+        finally:
+            t.join(timeout=2)
+            os.close(audio_write)
+            os.close(command_read)
+
+        # Pause-aware chunking emits intermediate chunk on >= 1.2s speech + >= 0.3s pause.
+        chunks = []
+        audio_read, audio_write = os.pipe()
+        command_read, command_write = os.pipe()
+        def produce_speech_and_pause():
+            try:
+                loud = b"\x00\x08" * 1600  # 100ms frame above threshold
+                quiet = b"\x00\x00" * 1600 # 100ms silence frame
+                for _ in range(10):
+                    os.write(audio_write, loud)
+                for _ in range(4):
+                    os.write(audio_write, quiet)
+                for _ in range(4):
+                    os.write(audio_write, loud)
+                time.sleep(0.08)
+                os.write(command_write, b"stop\n")
+            finally:
+                os.close(command_write)
+        t = threading.Thread(target=produce_speech_and_pause)
+        t.start()
+        try:
+            with patch.object(speech.subprocess, "Popen", return_value=Recorder(audio_read)):
+                pcm = speech.capture(command_read, [False], on_chunk=lambda c, pos: chunks.append((len(c), pos)))
+            self.assertGreaterEqual(len(chunks), 1)
+            self.assertGreater(len(pcm), chunks[0][1])
+        finally:
+            t.join(timeout=2)
+            os.close(audio_write)
+            os.close(command_read)
+
+    def test_polish_transcript_and_fallback(self):
+        config = {
+            "endpoint": "https://api.deepseek.com/v1/tools/asr",
+            "provider": "deepseek",
+            "key": "test-key",
+            "model": "gpt-transcribe",
+            "polish": True,
+        }
+        raw = "嗯那个我们今天下午三点开一下那个评审会啊"
+        captured = {}
+        class GoodOpener:
+            def open(inner, request, timeout):
+                captured["url"] = request.full_url
+                captured["body"] = json.loads(request.data.decode("utf-8"))
+                return io.BytesIO(json.dumps({
+                    "choices": [{"message": {"content": "我们今天下午三点开一下评审会。"}}]
+                }).encode("utf-8"))
+        with patch.object(speech.urllib.request, "build_opener", return_value=GoodOpener()):
+            polished = speech.polish_transcript(config, raw, [False])
+        self.assertEqual(polished, "我们今天下午三点开一下评审会。")
+        self.assertEqual(captured["url"], "https://api.deepseek.com/v1/chat/completions")
+        self.assertEqual(captured["body"]["model"], "deepseek-chat")
+        self.assertIn("<transcript>", captured["body"]["messages"][1]["content"])
+
+        # Disabled polish returns raw immediately.
+        self.assertEqual(speech.polish_transcript({**config, "polish": False}, raw, [False]), raw)
+
+        # HTTP error gracefully falls back to raw transcript.
+        class FailingOpener:
+            def open(inner, request, timeout):
+                raise urllib.error.HTTPError(request.full_url, 500, "err", {}, None)
+        with patch.object(speech, "resolve_polish_targets", return_value=[("https://api.deepseek.com/v1/chat/completions", "deepseek-chat", "k")]):
+            with patch.object(speech.urllib.request, "build_opener", return_value=FailingOpener()):
+                self.assertEqual(speech.polish_transcript(config, raw, [False]), raw)
+
+        # Over-length hallucination falls back to raw transcript.
+        class VerboseOpener:
+            def open(inner, request, timeout):
+                return io.BytesIO(json.dumps({
+                    "choices": [{"message": {"content": "字" * 400}}]
+                }).encode("utf-8"))
+        with patch.object(speech, "resolve_polish_targets", return_value=[("https://api.deepseek.com/v1/chat/completions", "deepseek-chat", "k")]):
+            with patch.object(speech.urllib.request, "build_opener", return_value=VerboseOpener()):
+                self.assertEqual(speech.polish_transcript(config, raw, [False]), raw)
+
 
 unittest.main()

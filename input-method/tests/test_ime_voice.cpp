@@ -25,16 +25,23 @@ int main(int argc, char **argv) {
         fs::copy_file(argv[1], service_binary);
         const auto worker = bin / "spinel-ime-speech";
         // No microphone, network or real key is used by these keyboard tests.
-        std::ofstream(worker) << "#!/bin/sh\nprintf started >> \"$2.started\"\nIFS= read -r action || exit 0\n"
-                                  "[ \"$action\" = stop ] || exit 1\nsleep 0.25\nprintf 'TEXT:6K+t6Z+z6L6T5YWl\\n'\n";
+        std::ofstream(worker) << "#!/bin/sh\nprintf started >> \"$2.started\"\n"
+                                  "printf 'PARTIAL:6K+t6Z+z\\n'\n"
+                                  "IFS= read -r action || exit 0\n"
+                                  "[ \"$action\" = stop ] || exit 1\n"
+                                  "printf 'STATUS:正在大模型整理…\\n'\n"
+                                  "sleep 0.25\nprintf 'TEXT:6K+t6Z+z6L6T5YWl\\n'\n";
         chmod(worker.c_str(), 0700);
         const auto config = fs::path(std::getenv("XDG_CONFIG_HOME")) / "spinel-ime/config.conf";
         const auto marker = config.string() + ".started";
         Child service;
         service.start(service_binary.c_str(), argv[2], (root / "voice-personal").string());
         std::string error;
-        PreferencePatch patch; patch.voice_enabled = true;
+        PreferencePatch patch; patch.voice_enabled = true; patch.voice_polish = false;
         require(set_native_input_preferences(patch, error), "cannot enable voice");
+        require(!query_native_input().preferences.voice.polish, "voice polish disable failed");
+        patch = {}; patch.voice_polish = true;
+        require(set_native_input_preferences(patch, error) && query_native_input().preferences.voice.polish, "voice polish enable failed");
         require(set_native_voice_key("test-only-key", error), "cannot save test key");
         require(query_native_input().voice_ready, "saved key not ready");
         struct stat info{};

@@ -93,26 +93,28 @@ int CandidateLayout::hit(double x, double y, const CandidateView &view) const {
 CandidateLayout layout_candidates(const CandidateView &view, const CandidateStyle &style) {
     CandidateLayout layout;
     const double shadow = style.shadow, padding = style.padding;
-    const double arrows = 48, gap = 4, minimum_item = 44;
+    const double arrows = view.plain_rows ? 0 : 48, gap = 4, minimum_item = 44;
     std::vector<double> wanted;
     auto *measure = text_layout(style, style.font_size);
     double longest = 0;
+    const double max_item_w = view.plain_rows ? 520.0 : 360.0;
     for (const auto &word : view.words) {
         pango_layout_set_text(measure, word.c_str(), static_cast<int>(word.size()));
         int width = 0;
         pango_layout_get_pixel_size(measure, &width, nullptr);
         longest = std::max(longest, static_cast<double>(width));
-        wanted.push_back(std::clamp(width + 32.0, minimum_item, 360.0));
+        wanted.push_back(std::clamp(width + (view.plain_rows ? 16.0 : 32.0), minimum_item, max_item_w));
     }
     g_object_unref(measure);
     const double total = std::accumulate(wanted.begin(), wanted.end(), 0.0) + gap * std::max(0, static_cast<int>(wanted.size()) - 1);
     const double maximum = std::max(240, style.max_width);
-    layout.vertical = (longest > 240 && total > maximum * .8) ||
+    layout.vertical = (view.plain_rows && wanted.size() > 1) ||
+                      (longest > 240 && total > maximum * .8) ||
                       minimum_item * wanted.size() + padding * 2 + arrows + gap * std::max(0, static_cast<int>(wanted.size()) - 1) > maximum;
-    double width = layout.vertical ? std::clamp(longest + 32 + padding * 2, std::min(360.0, maximum), std::min(720.0, maximum))
+    double width = layout.vertical ? std::clamp(longest + (view.plain_rows ? 20 : 32) + padding * 2, std::min(360.0, maximum), std::min(720.0, maximum))
                                    : std::clamp(total + padding * 2 + arrows, std::min(288.0, maximum), maximum);
     if (view.words.empty()) width = std::min(360.0, maximum);
-    const double body = layout.vertical ? style.item_height * wanted.size() + 24 : style.item_height;
+    const double body = layout.vertical ? style.item_height * wanted.size() + (view.plain_rows ? 0 : 24) : style.item_height;
     const double height = padding * 2 + style.header_height + body;
     layout.panel = {shadow, shadow, width, height};
     layout.width = static_cast<int>(std::ceil(width + shadow * 2));
@@ -169,13 +171,19 @@ void render_candidates(cairo_t *cr, const CandidateView &view, const CandidateSt
     g_object_unref(preedit);
     for (std::size_t i = 0; i < layout.words.size(); ++i) {
         const auto rect = layout.words[i];
+        if (view.plain_rows) {
+            const bool muted_hint = (view.words.size() == 1 && view.selected == static_cast<std::size_t>(-1));
+            text(cr, style, view.words[i], {rect.x + 4, rect.y, rect.width - 8, rect.height},
+                 muted_hint ? colors.muted : colors.text, muted_hint ? style.font_size - 2 : style.font_size);
+            continue;
+        }
         const bool selected = i == view.selected;
         if (selected) { rounded(cr, rect, style.selection_radius); color(cr, colors.selection); cairo_fill(cr); }
         text(cr, style, std::to_string(i + 1), {rect.x + 8, rect.y, 16, rect.height}, selected ? colors.selected_text : colors.muted, style.font_size - 2);
         text(cr, style, view.words[i], {rect.x + 25, rect.y, rect.width - 31, rect.height}, selected ? colors.selected_text : colors.text, style.font_size);
     }
     if (view.words.empty()) text(cr, style, "无候选词，回车输入原文", {x + 2, header.y + header.height, layout.panel.width - style.padding * 2, static_cast<double>(style.item_height)}, colors.muted, style.font_size - 2);
-    if (!view.words.empty()) {
+    if (!view.words.empty() && !view.plain_rows) {
         arrow(cr, layout.previous, false, view.previous, colors.muted);
         arrow(cr, layout.next, true, view.next, colors.muted);
     }

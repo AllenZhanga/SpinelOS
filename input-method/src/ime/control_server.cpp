@@ -46,6 +46,7 @@ struct ControlServer::Impl {
         g_variant_builder_add(&builder, "{sv}", "dictionary_entries", g_variant_new_uint64(value.dictionary_entries));
         g_variant_builder_add(&builder, "{sv}", "personal_entries", g_variant_new_uint64(value.personal_entries));
         g_variant_builder_add(&builder, "{sv}", "voice_enabled", g_variant_new_boolean(value.preferences.voice.enabled));
+        g_variant_builder_add(&builder, "{sv}", "voice_polish", g_variant_new_boolean(value.preferences.voice.polish));
         g_variant_builder_add(&builder, "{sv}", "voice_ready", g_variant_new_boolean(value.voice_ready));
         for (auto [key, text] : {std::pair{"voice_key", &value.preferences.voice.key}, {"voice_provider", &value.preferences.voice.provider},
              {"voice_endpoint", &value.preferences.voice.endpoint}, {"voice_model", &value.preferences.voice.model}})
@@ -97,7 +98,7 @@ struct ControlServer::Impl {
             auto next = state().preferences;
             g_autoptr(GVariant) values = g_variant_get_child_value(parameters, 0);
             const auto count = g_variant_n_children(values);
-            if (!count || count > 9) throw std::invalid_argument("expected one to nine input preferences");
+            if (!count || count > 10) throw std::invalid_argument("expected one to ten input preferences");
             std::set<std::string> keys;
             GVariantIter iterator; g_variant_iter_init(&iterator, values);
             const char *key; GVariant *value;
@@ -110,6 +111,8 @@ struct ControlServer::Impl {
                     next.page_size = size;
                 } else if (g_str_equal(key, "voice_enabled") && g_variant_is_of_type(value, G_VARIANT_TYPE_BOOLEAN)) {
                     next.voice.enabled = g_variant_get_boolean(value);
+                } else if (g_str_equal(key, "voice_polish") && g_variant_is_of_type(value, G_VARIANT_TYPE_BOOLEAN)) {
+                    next.voice.polish = g_variant_get_boolean(value);
                 } else if (g_variant_is_of_type(value, G_VARIANT_TYPE_STRING) &&
                     (g_str_equal(key, "voice_key") || g_str_equal(key, "voice_provider") || g_str_equal(key, "voice_endpoint") || g_str_equal(key, "voice_model"))) {
                     const std::string text = g_variant_get_string(value, nullptr);

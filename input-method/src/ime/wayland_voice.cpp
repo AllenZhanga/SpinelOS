@@ -20,7 +20,7 @@ void Seat::cancel_voice() {
         down[voice_code] = false;
     }
     voice_deferred = voice_armed = voice_recording = false;
-    voice.cancel(); voice_hint.clear();
+    voice.cancel(); voice_hint.clear(); voice_preview.clear();
     update_popup();
 }
 bool Seat::handle_voice_key(std::uint32_t time, std::uint32_t code, std::uint32_t pressed) {
@@ -33,8 +33,8 @@ bool Seat::handle_voice_key(std::uint32_t time, std::uint32_t code, std::uint32_
         if (voice_recording) {
             voice_recording = false;
             voice_deferred = false; // A successful long function-key hold is consumed.
-            if (voice.finish()) show_voice_hint("正在识别…");
-            else show_voice_hint("录音未正常结束，请重试", true);
+            if (voice.finish()) show_voice_hint(owner.options.voice.polish ? "正在转写与智能整理…" : "正在识别…");
+            else { voice_preview.clear(); show_voice_hint("录音未正常结束，请重试", true); }
         } else if (voice_deferred) {
             forward_key(voice_time, code, WL_KEYBOARD_KEY_STATE_PRESSED);
             down[code] = false;
@@ -66,17 +66,33 @@ bool Seat::handle_voice_key(std::uint32_t time, std::uint32_t code, std::uint32_
         if (!self.voice_armed || !self.active || self.private_input() || self.bypass()) return G_SOURCE_REMOVE;
         if (!self.voice.start(self.owner.options.preferences_path, [&self](std::string text, std::string error) {
             self.voice_recording = false;
+            self.voice_preview.clear();
             if (!error.empty()) self.show_voice_hint(std::move(error), true);
             else {
                 self.show_voice_hint({});
                 if (self.active && !self.private_input() && !self.bypass() && !text.empty())
                     self.publish(KeyResult{true, std::move(text), false});
             }
+        }, [&self](std::string status, std::string preview) {
+            if (!self.active || self.private_input() || self.bypass()) return;
+            self.voice_preview = std::move(preview);
+            if (!status.empty()) {
+                self.show_voice_hint(std::move(status));
+            } else if (self.voice_recording) {
+                self.show_voice_hint(self.voice_preview.empty()
+                    ? (self.owner.options.voice.polish ? "正在聆听 · 松开后智能整理" : "正在录音 · 松开后识别")
+                    : "正在聆听 · 实时转写中（Esc 取消）");
+            } else {
+                self.update_popup();
+                self.owner.flush();
+            }
         })) {
+            self.voice_preview.clear();
             self.show_voice_hint("无法启动语音识别服务", true);
         } else {
             self.voice_recording = true;
-            self.show_voice_hint("正在录音 · 松开后识别");
+            self.voice_preview.clear();
+            self.show_voice_hint(self.owner.options.voice.polish ? "正在聆听 · 松开后智能整理" : "正在录音 · 松开后识别");
         }
         return G_SOURCE_REMOVE;
     }, this);

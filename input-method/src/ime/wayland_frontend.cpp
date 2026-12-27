@@ -53,7 +53,45 @@ void Seat::update_popup() {
     CandidateView view;
     if (active && !private_input() && !voice_hint.empty()) {
         view.preedit = voice_hint;
-        view.words = {"Esc 取消 · 其他组合键照常使用"};
+        view.cursor = view.preedit.size();
+        view.plain_rows = true;
+        if (!voice_preview.empty()) {
+            std::vector<std::string> lines;
+            std::string current;
+            std::size_t codepoints = 0;
+            for (std::size_t i = 0; i < voice_preview.size(); ) {
+                const unsigned char ch = static_cast<unsigned char>(voice_preview[i]);
+                if (ch == '\r') { ++i; continue; }
+                if (ch == '\n') {
+                    if (!current.empty()) { lines.push_back(std::move(current)); current.clear(); codepoints = 0; }
+                    ++i;
+                    continue;
+                }
+                std::size_t step = 1;
+                if ((ch & 0xE0) == 0xC0) step = 2;
+                else if ((ch & 0xF0) == 0xE0) step = 3;
+                else if ((ch & 0xF8) == 0xF0) step = 4;
+                if (i + step > voice_preview.size()) step = voice_preview.size() - i;
+                current.append(voice_preview, i, step);
+                i += step;
+                ++codepoints;
+                if (codepoints >= 26) {
+                    lines.push_back(std::move(current));
+                    current.clear();
+                    codepoints = 0;
+                }
+            }
+            if (!current.empty()) lines.push_back(std::move(current));
+            if (lines.size() > 3) {
+                lines.erase(lines.begin(), lines.end() - 3);
+                lines.front().insert(0, "…");
+            }
+            view.words = std::move(lines);
+            view.selected = 0;
+        } else {
+            view.words = {"Esc 取消 · 其他组合键照常使用"};
+            view.selected = static_cast<std::size_t>(-1);
+        }
         popup->update(std::move(view));
         return;
     }

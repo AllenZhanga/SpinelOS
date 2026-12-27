@@ -709,8 +709,11 @@ void test_preferences() {
     std::string error;
     EXPECT(parse_preferences("# input\nversion=1\npage_size=3\nshift_switch=false\nlight=false\n", preferences, error));
     EXPECT(preferences.page_size == 3 && !preferences.shift_switch && !preferences.light && !preferences.fuzzy_pinyin);
+    EXPECT(parse_preferences("version=1\npage_size=6\nshift_switch=true\nlight=true\nfuzzy_pinyin=true\nvoice_polish=false\n", preferences, error));
+    EXPECT(preferences.page_size == 6 && preferences.shift_switch && preferences.light && preferences.fuzzy_pinyin && !preferences.voice.polish);
+    preferences.voice.polish = true;
     EXPECT(parse_preferences("version=1\npage_size=6\nshift_switch=true\nlight=true\nfuzzy_pinyin=true\n", preferences, error));
-    EXPECT(preferences.page_size == 6 && preferences.shift_switch && preferences.light && preferences.fuzzy_pinyin);
+    EXPECT(preferences.page_size == 6 && preferences.shift_switch && preferences.light && preferences.fuzzy_pinyin && preferences.voice.polish);
     const auto original = preferences;
     for (const auto text : {"page_size=2", "page_size=12", "page_size=5\npage_size=7", "shift_switch=yes", "fuzzy_pinyin=1", "version=2", "unexpected=true"}) {
         EXPECT(!parse_preferences(text, preferences, error));

@@ -138,6 +138,7 @@ struct Seat {
     std::uint32_t voice_code = 0, voice_time = 0;
     bool voice_armed = false, voice_recording = false, voice_deferred = false;
     std::string voice_hint;
+    std::string voice_preview;
     bool handle_voice_key(std::uint32_t time, std::uint32_t code, std::uint32_t pressed);
     void cancel_voice();
     void show_voice_hint(std::string hint, bool transient = false);

@@ -15,7 +15,7 @@ function createSettings() {
     "ime-page-size", "ime-shift-switch", "ime-fuzzy-pinyin", "btn-ime-ice", "ime-script", "ime-maintenance",
     "ime-dict-import-btn", "ime-dict-clear-personal-btn", "ime-dict-pack-list", "ime-phrase-list",
     "ime-phrase-word", "ime-phrase-pinyin", "ime-phrase-freq", "ime-phrase-add-btn",
-    "ime-voice-enabled", "ime-voice-key", "ime-voice-provider", "ime-voice-endpoint", "ime-voice-model", "ime-voice-model-row",
+    "ime-voice-enabled", "ime-voice-polish", "ime-voice-key", "ime-voice-provider", "ime-voice-endpoint", "ime-voice-model", "ime-voice-model-row",
     "ime-voice-api-key", "ime-voice-key-save", "ime-voice-key-clear", "ime-voice-key-status"]) {
     const attributes = new Map();
     const classes = new Set();
@@ -82,9 +82,13 @@ test("IME settings show the self-developed dictionary and offline state", () => 
 
 test("voice preferences preserve credentials in the backend and clear the form immediately", () => {
   const { window, elements, commands } = createSettings();
-  window.__spinelImeState({ installed: true, running: true, voice_enabled: true,
+  window.__spinelImeState({ installed: true, running: true, voice_enabled: true, voice_polish: false,
     voice_ready: true, voice_key: "Control_R", voice_provider: "deepseek" });
   assert.equal(elements.get("ime-voice-enabled").getAttribute("aria-checked"), "true");
+  assert.equal(elements.get("ime-voice-polish").getAttribute("aria-checked"), "false");
+  const polishBtn = elements.get("ime-voice-polish");
+  polishBtn.events.get("click")({ currentTarget: polishBtn });
+  assert.equal(commands.pop(), "ime:preferences-set\nvoice_polish=true");
   assert.equal(elements.get("ime-voice-key-status").textContent, "已保存当前接口凭证");
   const input = elements.get("ime-voice-api-key");
   input.value = "test-secret";

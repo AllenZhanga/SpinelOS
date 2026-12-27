@@ -13,6 +13,7 @@ struct CandidateView {
     std::vector<std::string> words;
     bool previous = false, next = false;
     std::uint64_t revision = 0;
+    bool plain_rows = false;
 };
 
 struct CandidateStyle {

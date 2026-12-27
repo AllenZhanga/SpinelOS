@@ -27,6 +27,7 @@ int main(int argc, char **argv) {
                      "       spinel-ime-ctl set fuzzy-pinyin on|off\n"
                      "       spinel-ime-ctl set theme light|dark\n"
                      "       spinel-ime-ctl set voice-enabled on|off\n"
+                     "       spinel-ime-ctl set voice-polish on|off\n"
                      "       spinel-ime-ctl set voice-key Control_R|Control_L|F8|F9|F10|F12\n"
                      "       spinel-ime-ctl set voice-provider deepseek|openai\n"
                      "       spinel-ime-ctl set voice-endpoint HTTPS_URL\n"
@@ -44,7 +45,8 @@ int main(int argc, char **argv) {
             << "\ndictionary_entries=" << state.dictionary_entries << "\npersonal_entries=" << state.personal_entries
             << "\npage_size=" << state.preferences.page_size << "\nshift_switch=" << state.preferences.shift_switch
             << "\nfuzzy_pinyin=" << state.preferences.fuzzy_pinyin
-            << "\nvoice_enabled=" << state.preferences.voice.enabled << "\nvoice_key=" << state.preferences.voice.key
+            << "\nvoice_enabled=" << state.preferences.voice.enabled << "\nvoice_polish=" << state.preferences.voice.polish
+            << "\nvoice_key=" << state.preferences.voice.key
             << "\nvoice_provider=" << state.preferences.voice.provider << "\nvoice_endpoint=" << state.preferences.voice.endpoint
             << "\nvoice_model=" << state.preferences.voice.model << "\nvoice_ready=" << state.voice_ready
             << "\ntheme=" << (state.preferences.light ? "light" : "dark") << '\n';
@@ -71,12 +73,13 @@ int main(int argc, char **argv) {
         else if (name == "fuzzy-pinyin" && (value == "on" || value == "off")) patch.fuzzy_pinyin = value == "on";
         else if (name == "theme" && (value == "light" || value == "dark")) patch.light = value == "light";
         else if (name == "voice-enabled" && (value == "on" || value == "off")) patch.voice_enabled = value == "on";
+        else if (name == "voice-polish" && (value == "on" || value == "off")) patch.voice_polish = value == "on";
         else if (name == "voice-key") patch.voice_key = value;
         else if (name == "voice-provider") patch.voice_provider = value;
         else if (name == "voice-endpoint") patch.voice_endpoint = value;
         else if (name == "voice-model") patch.voice_model = value;
         if (!patch.page_size && !patch.shift_switch && !patch.light && !patch.fuzzy_pinyin && !patch.voice_enabled &&
-            !patch.voice_key && !patch.voice_provider && !patch.voice_endpoint && !patch.voice_model) { std::cerr << "Invalid preference; see --help\n"; return 2; }
+            !patch.voice_polish && !patch.voice_key && !patch.voice_provider && !patch.voice_endpoint && !patch.voice_model) { std::cerr << "Invalid preference; see --help\n"; return 2; }
         if (set_native_input_preferences(patch, error)) return 0;
     } else { std::cerr << "Invalid command; see --help\n"; return 2; }
     std::cerr << error << '\n'; return 1;

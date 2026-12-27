@@ -604,7 +604,9 @@ void push_ime_state(AppState *state) {
        << ",fuzzy_pinyin:" << (snap.fuzzy_pinyin ? "true" : "false")
        << ",dictionary_entries:" << snap.dictionary_entries
        << ",personal_entries:" << snap.personal_entries
-       << ",voice_enabled:" << (voice.enabled ? "true" : "false") << ",voice_ready:" << (native.voice_ready ? "true" : "false")
+       << ",voice_enabled:" << (voice.enabled ? "true" : "false")
+       << ",voice_polish:" << (voice.polish ? "true" : "false")
+       << ",voice_ready:" << (native.voice_ready ? "true" : "false")
        << ",voice_key:\"" << json_escape(voice.key) << "\",voice_provider:\"" << json_escape(voice.provider)
        << "\",voice_endpoint:\"" << json_escape(voice.endpoint) << "\",voice_model:\"" << json_escape(voice.model) << "\"});";
     eval_js(state->settings_view, js.str());
@@ -622,6 +624,7 @@ bool set_ime_preferences(AppState *state, const std::string &payload) {
         else if (key == "shift_switch" && !update.shift_switch && (value == "true" || value == "false")) update.shift_switch = value == "true";
         else if (key == "fuzzy_pinyin" && !update.fuzzy_pinyin && (value == "true" || value == "false")) update.fuzzy_pinyin = value == "true";
         else if (key == "voice_enabled" && !update.voice_enabled && (value == "true" || value == "false")) update.voice_enabled = value == "true";
+        else if (key == "voice_polish" && !update.voice_polish && (value == "true" || value == "false")) update.voice_polish = value == "true";
         else if (key == "voice_key" && !update.voice_key) update.voice_key = value;
         else if (key == "voice_provider" && !update.voice_provider) update.voice_provider = value;
         else if (key == "voice_endpoint" && !update.voice_endpoint) update.voice_endpoint = value;

@@ -32,6 +32,7 @@ bool parse_preferences(std::string_view text, Preferences &preferences, std::str
         if (!keys.insert(key).second) { error = "duplicate input preference"; return false; }
         if (key == "version" && value == "1") continue;
         if (key == "voice_enabled" && (value == "true" || value == "false")) next.voice.enabled = value == "true";
+        else if (key == "voice_polish" && (value == "true" || value == "false")) next.voice.polish = value == "true";
         else if (key == "voice_key") next.voice.key = value;
         else if (key == "voice_provider") next.voice.provider = value;
         else if (key == "voice_endpoint") next.voice.endpoint = value;
@@ -81,6 +82,7 @@ bool save_preferences(const std::filesystem::path &path, const Preferences &pref
         "\nlight=" + (preferences.light ? "true" : "false") +
         "\nfuzzy_pinyin=" + (preferences.fuzzy_pinyin ? "true\n" : "false\n") +
         "voice_enabled=" + (preferences.voice.enabled ? "true\n" : "false\n") +
+        "voice_polish=" + (preferences.voice.polish ? "true\n" : "false\n") +
         "voice_key=" + preferences.voice.key + "\nvoice_provider=" + preferences.voice.provider +
         "\nvoice_endpoint=" + preferences.voice.endpoint + "\nvoice_model=" + preferences.voice.model + "\n";
     return storage::atomic_write(path, {reinterpret_cast<const std::uint8_t *>(text.data()), text.size()}, error);

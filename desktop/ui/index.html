@@ -1347,8 +1347,12 @@
         <div class="set-head"><h3>云端语音输入</h3></div>
         <div class="perf-row-list">
           <div class="perf-row">
-            <div class="perf-row-info"><strong>按住说话，松开输入</strong><span class="muted-hint">启用后，录音会发送到所选云端服务识别。单独长按 350 毫秒开始，组合键照常使用。</span></div>
+            <div class="perf-row-info"><strong>按住说话，松开输入</strong><span class="muted-hint">启用后，录音会发送到所选云端服务实时转写。单独长按 350 毫秒开始，组合键照常使用。</span></div>
             <button type="button" class="sp-switch" role="switch" aria-checked="false" id="ime-voice-enabled" aria-label="云端语音输入"><span class="sp-switch-thumb"></span></button>
+          </div>
+          <div class="perf-row">
+            <div class="perf-row-info"><strong>大模型智能整理（保留原意）</strong><span class="muted-hint">转写完成后自动去除口语冗余、修正同音字与标点，严格不改变原意、不回答内容。整理失败时自动回退原文。</span></div>
+            <button type="button" class="sp-switch is-on" role="switch" aria-checked="true" id="ime-voice-polish" aria-label="大模型智能整理"><span class="sp-switch-thumb"></span></button>
           </div>
           <div class="perf-row">
             <div class="perf-row-info"><label for="ime-voice-key"><strong>长按按键</strong></label></div>

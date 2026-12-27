@@ -379,6 +379,13 @@
       voiceEnabled.setAttribute("aria-checked", String(Boolean(data.voice_enabled)));
       voiceEnabled.disabled = !data.running;
     }
+    const voicePolish = document.getElementById("ime-voice-polish");
+    if (voicePolish) {
+      const polishOn = data.voice_polish !== false;
+      voicePolish.classList.toggle("is-on", polishOn);
+      voicePolish.setAttribute("aria-checked", String(polishOn));
+      voicePolish.disabled = !data.running;
+    }
     for (const [id, value] of [["key", data.voice_key || "Control_R"], ["provider", data.voice_provider || "deepseek"],
       ["endpoint", data.voice_endpoint || "https://api.deepseek.com/v1/tools/asr"], ["model", data.voice_model || "gpt-transcribe"]]) {
       const element = document.getElementById(`ime-voice-${id}`);
@@ -410,6 +417,9 @@
 
   document.getElementById("ime-voice-enabled")?.addEventListener("click", (event) => {
     sendCommand(buildKvCommand("ime:preferences-set", { voice_enabled: String(event.currentTarget.getAttribute("aria-checked") !== "true") }));
+  });
+  document.getElementById("ime-voice-polish")?.addEventListener("click", (event) => {
+    sendCommand(buildKvCommand("ime:preferences-set", { voice_polish: String(event.currentTarget.getAttribute("aria-checked") !== "true") }));
   });
   for (const field of ["key", "endpoint", "model"]) {
     document.getElementById(`ime-voice-${field}`)?.addEventListener("change", (event) => {
