@@ -1157,7 +1157,8 @@ bool relay_login_or_register(bool is_register,
     RelayConfig cfg = load_relay_config();
     if (!server_addr.empty()) cfg.server_addr = trim_copy(server_addr);
     if (udp_port > 0) cfg.udp_port = udp_port;
-    cfg.server_fp = trim_copy(server_fp);
+    std::string fp_clean = trim_copy(server_fp);
+    if (!fp_clean.empty()) cfg.server_fp = fp_clean;
 
     std::string pub_hex;
     if (!ensure_device_ed25519_key(pub_hex, out_error)) return false;
@@ -1207,7 +1208,8 @@ bool relay_claim_pair_code(const std::string &server_addr,
     RelayConfig cfg = load_relay_config();
     if (!server_addr.empty()) cfg.server_addr = trim_copy(server_addr);
     if (udp_port > 0) cfg.udp_port = udp_port;
-    cfg.server_fp = trim_copy(server_fp);
+    std::string fp_clean = trim_copy(server_fp);
+    if (!fp_clean.empty()) cfg.server_fp = fp_clean;
 
     std::string pub_hex;
     if (!ensure_device_ed25519_key(pub_hex, out_error)) return false;
@@ -1405,7 +1407,30 @@ struct E2eeTunnel::Impl {
     std::vector<uint8_t> sid_16;
     std::vector<uint8_t> key_32;
     uint64_t send_seq = 1;
+    uint64_t recv_max_seq = 0;
+    uint64_t recv_replay_mask = 0;
     std::mutex send_mu;
+
+    bool check_and_mark_replay(uint64_t seq, bool ordered_stream) {
+        if (seq == 0) return false;
+        if (ordered_stream) {
+            if (seq <= recv_max_seq) return false;
+            recv_max_seq = seq;
+            return true;
+        }
+        if (seq > recv_max_seq) {
+            uint64_t shift = seq - recv_max_seq;
+            recv_replay_mask = (shift >= 64) ? 1ULL : ((recv_replay_mask << shift) | 1ULL);
+            recv_max_seq = seq;
+            return true;
+        }
+        uint64_t delta = recv_max_seq - seq;
+        if (delta >= 64) return false;
+        uint64_t bit = 1ULL << delta;
+        if ((recv_replay_mask & bit) != 0) return false;
+        recv_replay_mask |= bit;
+        return true;
+    }
 
     bool use_udp = false;
     std::atomic<int> udp_fd{-1};
@@ -1637,6 +1662,7 @@ bool E2eeTunnel::recv_msg(uint8_t &out_type, std::vector<uint8_t> &out_data, int
 
             std::vector<uint8_t> pt;
             if (!aead_decrypt(impl_->key_32, seq, expect_dir, ct_full, pt) || pt.empty()) continue;
+            if (!impl_->check_and_mark_replay(seq, false)) continue;
             out_type = pt[0];
             out_data.assign(pt.begin() + 1, pt.end());
             return true;
@@ -1655,6 +1681,7 @@ bool E2eeTunnel::recv_msg(uint8_t &out_type, std::vector<uint8_t> &out_data, int
         if (dir != expect_dir) return false;
         std::vector<uint8_t> ct(pl.begin() + 25, pl.end()), pt;
         if (!aead_decrypt(impl_->key_32, seq, expect_dir, ct, pt) || pt.empty()) return false;
+        if (!impl_->check_and_mark_replay(seq, true)) return false;
         out_type = pt[0];
         out_data.assign(pt.begin() + 1, pt.end());
         return true;
@@ -1777,9 +1804,9 @@ std::unique_ptr<E2eeTunnel> E2eeTunnel::dial_remote_host(const std::string &targ
 
     std::string peer_eph = ans.str("ephemeral_pub");
     std::string peer_sig = ans.str("signature");
-    if (!peer_pub_hex.empty() && !verify_ed25519_hex(peer_pub_hex, sid_hex + "|" + peer_eph, peer_sig)) {
+    if (peer_pub_hex.empty() || !verify_ed25519_hex(peer_pub_hex, sid_hex + "|" + peer_eph, peer_sig)) {
         if (ufd >= 0) ::close(ufd);
-        out_error = "远程设备身份签名校验失败（疑似密钥不匹配）";
+        out_error = "远程设备身份签名校验失败（缺少公钥或签名不匹配）";
         return nullptr;
     }
 
@@ -1831,12 +1858,10 @@ std::unique_ptr<E2eeTunnel> E2eeTunnel::accept_remote_client(const RelayConfig &
                                                              std::string &out_error) {
     RelayConfig cfg = cfg_in;
     auto *ctrl = static_cast<TlsRelayConn *>(ctrl_tls_conn);
-    if (!ctrl || !offer.from_pub_hex.empty()) {
-        if (!offer.from_pub_hex.empty() &&
-            !verify_ed25519_hex(offer.from_pub_hex, offer.session_id + "|" + offer.ephemeral_pub, offer.signature)) {
-            out_error = "主控设备 Ed25519 签名验证失败";
-            return nullptr;
-        }
+    if (offer.from_pub_hex.empty() ||
+        !verify_ed25519_hex(offer.from_pub_hex, offer.session_id + "|" + offer.ephemeral_pub, offer.signature)) {
+        out_error = "主控设备 Ed25519 签名验证失败";
+        return nullptr;
     }
     std::vector<uint8_t> sid_raw;
     if (!from_hex(offer.session_id, sid_raw) || sid_raw.size() != 16) {

@@ -950,7 +950,7 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
                     }
                     break;
                 case sandbox_stream::MSG_AI_ACTION:
-                    if (!data.empty()) {
+                    if (target_host && !data.empty()) {
                         std::string req_json(data.begin(), data.end());
                         std::string resp;
                         spinel::ai::call_agent_bus_socket(
@@ -980,7 +980,7 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
     std::string last_ai_state;
     while (!g_stop_hostd.load() && !sess_done.load() && g_session_epoch.load() == my_epoch && tun->is_open()) {
         auto frame_start = std::chrono::steady_clock::now();
-        if (!target_host && !query_sandbox_status().running) break;
+        if (!target_host && !query_sandbox_status(false).running) break;
 
         if (tun->is_udp() &&
             std::chrono::steady_clock::now() - last_keepalive_tx >= std::chrono::seconds(3)) {
@@ -988,7 +988,7 @@ void serve_remote_session(std::unique_ptr<E2eeTunnel> tun) {
             if (!tun->send_msg(sandbox_stream::MSG_KEEPALIVE, nullptr, 0)) break;
         }
 
-        if (std::chrono::steady_clock::now() - last_ai_push >= std::chrono::milliseconds(1500)) {
+        if (target_host && std::chrono::steady_clock::now() - last_ai_push >= std::chrono::milliseconds(1500)) {
             last_ai_push = std::chrono::steady_clock::now();
             std::string sess_r, apr_r;
             if (spinel::ai::call_agent_bus_socket(

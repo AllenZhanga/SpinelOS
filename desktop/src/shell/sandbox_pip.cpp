@@ -406,11 +406,13 @@ void release_shm_buffer(SandboxPipState *pip) {
 
 bool ensure_shm_buffer(SandboxPipState *pip, uint32_t w, uint32_t h, uint32_t stride, uint32_t fmt) {
     if (!pip->wl_shm || w == 0 || h == 0 || stride == 0) return false;
+    if (w > 8192 || h > 8192 || stride < w * 4 || stride > 8192u * 4u) return false;
     if (pip->shm_buf && pip->shm_w == w && pip->shm_h == h && pip->shm_stride == stride && pip->shm_format == fmt) {
         return true;
     }
     release_shm_buffer(pip);
     size_t sz = static_cast<size_t>(stride) * static_cast<size_t>(h);
+    if (sz == 0 || sz > 256ULL * 1024ULL * 1024ULL) return false;
     int fd = ::memfd_create("spinel-sandbox-frame", MFD_CLOEXEC);
     if (fd < 0) return false;
     if (::ftruncate(fd, static_cast<off_t>(sz)) != 0) { ::close(fd); return false; }
@@ -1471,7 +1473,7 @@ void build_size_popover(SandboxPipState *pip) {
 
 void sync_pip_state(SandboxPipState *pip) {
     if (!pip) return;
-    SandboxStatus st = query_sandbox_status();
+    SandboxStatus st = query_sandbox_status(false);
     bool changed = (st.running != pip->last_running);
     pip->last_running = st.running;
 
@@ -1922,7 +1924,7 @@ void sandbox_pip_sync_action(NativeShellState *ns, const std::string &action) {
         disconnect_remote_tunnel(pip);
     }
 
-    SandboxStatus st = query_sandbox_status();
+    SandboxStatus st = query_sandbox_status(false);
     pip->last_running = st.running;
 
     if (action == "show") {

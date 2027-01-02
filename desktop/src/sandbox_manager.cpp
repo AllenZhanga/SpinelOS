@@ -413,13 +413,19 @@ bool is_valid_sandbox_mount_dir(const std::string &raw_path, std::string &normal
     std::string host = home_dir();
     while (host.size() > 1 && host.back() == '/') host.pop_back();
 
-    // Forbid mounting root, system trees, host home directly, or the sandbox store itself
-    static const char *const kForbiddenExact[] = {
-        "/", "/home", "/root", "/etc", "/usr", "/bin", "/lib", "/lib64", "/var", "/dev", "/proc", "/sys", "/run", "/tmp"
+    // Forbid mounting root, system trees (and all their subtrees), X11 sockets, host home, or sensitive user dirs
+    if (norm == "/" || norm == "/home" || norm == "/tmp") {
+        error_out = "出于安全隔离策略，不能把系统根目录或整个 /home、/tmp 映射进沙箱";
+        return false;
+    }
+    static const char *const kForbiddenPrefixes[] = {
+        "/root", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/var",
+        "/dev", "/proc", "/sys", "/run", "/boot", "/tmp/.X11-unix", "/tmp/.ICE-unix"
     };
-    for (const char *bad : kForbiddenExact) {
-        if (norm == bad) {
-            error_out = "出于安全隔离策略，不能把系统根目录或整个 /home 映射进沙箱";
+    for (const char *bad : kForbiddenPrefixes) {
+        std::string b(bad);
+        if (norm == b || norm.rfind(b + "/", 0) == 0) {
+            error_out = "出于安全隔离策略，禁止将系统敏感目录或其子目录映射进沙箱";
             return false;
         }
     }
@@ -427,10 +433,15 @@ bool is_valid_sandbox_mount_dir(const std::string &raw_path, std::string &normal
         error_out = "不能直接映射整个宿主用户主目录，请选择具体的工作子目录（如 ~/Projects）";
         return false;
     }
-    if (norm == host + "/.ssh" || norm.rfind(host + "/.ssh/", 0) == 0 ||
-        norm == host + "/.gnupg" || norm.rfind(host + "/.gnupg/", 0) == 0) {
-        error_out = "出于安全考虑，禁止映射 ~/.ssh 或 ~/.gnupg 密钥目录";
-        return false;
+    static const char *const kForbiddenHomeSubdirs[] = {
+        "/.ssh", "/.gnupg", "/.pki", "/.config", "/.local"
+    };
+    for (const char *sub : kForbiddenHomeSubdirs) {
+        std::string bad_home = host + sub;
+        if (norm == bad_home || norm.rfind(bad_home + "/", 0) == 0) {
+            error_out = "出于安全考虑，禁止映射 ~/.ssh、~/.gnupg、~/.config 或 ~/.local 等宿主敏感配置目录";
+            return false;
+        }
     }
     std::string sb_root = sandbox_root_dir();
     if (norm == sb_root || norm.rfind(sb_root + "/", 0) == 0) {
@@ -900,13 +911,13 @@ std::vector<std::string> build_sandbox_dbus_bwrap_argv(const SandboxConfig &cfg,
         false);
 }
 
-SandboxStatus query_sandbox_status() {
+SandboxStatus query_sandbox_status(bool include_disk_size) {
     SandboxStatus st;
     st.bwrap_installed = has_executable("bwrap");
     st.labwc_installed = has_executable("labwc");
     st.runtime_dir = sandbox_runtime_dir();
     st.home_path = sandbox_home_dir();
-    st.home_size_mb = calc_dir_size_mb(st.home_path);
+    st.home_size_mb = include_disk_size ? calc_dir_size_mb(st.home_path) : 0;
 
     int pid = read_pid_file(sandbox_pid_file());
     std::error_code ec;
@@ -1062,7 +1073,7 @@ bool start_sandbox_session(std::string &error_out) {
         return false;
     }
 
-    SandboxStatus cur = query_sandbox_status();
+    SandboxStatus cur = query_sandbox_status(false);
     SandboxConfig cfg = load_sandbox_config();
     if (cur.running) {
         ensure_sandbox_clipboard_sync(cfg.sync_clipboard);
@@ -1550,6 +1561,21 @@ bool is_valid_sandbox_rel_path(const std::string &rel, std::string &norm_out) {
         if (i > 0) norm_out += '/';
         norm_out += parts[i];
     }
+    // Block host shell startup files, credential dirs, and autostart/systemd hooks from sandbox merge
+    static const char *const kBlockedMergeExact[] = {
+        ".bashrc", ".bash_profile", ".bash_login", ".profile",
+        ".zshrc", ".zprofile", ".zshenv", ".xinitrc", ".xprofile"
+    };
+    for (const char *b : kBlockedMergeExact) {
+        if (norm_out == b) return false;
+    }
+    static const char *const kBlockedMergePrefixes[] = {
+        ".ssh/", ".gnupg/", ".pki/", ".config/systemd/", ".config/autostart/",
+        ".config/spinelos/", ".local/share/applications/"
+    };
+    for (const char *bp : kBlockedMergePrefixes) {
+        if (norm_out.rfind(bp, 0) == 0) return false;
+    }
     return !is_sandbox_diff_noise(norm_out);
 }
 
@@ -1748,6 +1774,18 @@ SandboxMergeResult merge_sandbox_artifacts(const std::vector<std::string> &selec
         if (!is_path_within(src.parent_path(), sb_root)) {
             res.error = "源路径越界沙箱根目录: " + norm;
             return res;
+        }
+        if (fs::is_symlink(src_st)) {
+            fs::path sym_target = fs::read_symlink(src, ec);
+            if (ec || sym_target.empty() || sym_target.is_absolute()) {
+                res.error = "拒绝合入指向绝对路径的符号链接: " + norm;
+                return res;
+            }
+            fs::path resolved_sym = fs::weakly_canonical(src.parent_path() / sym_target, ec);
+            if (ec || !is_path_within(resolved_sym, sb_root)) {
+                res.error = "拒绝合入逃逸沙箱根目录的符号链接: " + norm;
+                return res;
+            }
         }
 
         fs::create_directories(dst.parent_path(), ec);

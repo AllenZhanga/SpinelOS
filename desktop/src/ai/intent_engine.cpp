@@ -92,8 +92,37 @@ std::string build_completions_url(const std::string &api_base) {
 
 bool is_valid_http_url(const std::string &url) {
     std::string u = trim_copy(url);
-    return u.rfind("https://", 0) == 0 || u.rfind("http://127.0.0.1", 0) == 0 ||
-           u.rfind("http://localhost", 0) == 0 || u.rfind("http://", 0) == 0;
+    for (unsigned char c : u) {
+        if (c <= 0x20 || c >= 0x7f) return false;
+    }
+    if (u.rfind("https://", 0) == 0) {
+        return u.size() > 8 && u[8] != '/';
+    }
+    if (u.rfind("http://", 0) == 0) {
+        std::string rest = u.substr(7);
+        std::size_t slash = rest.find('/');
+        std::string host = (slash == std::string::npos) ? rest : rest.substr(0, slash);
+        if (!host.empty() && host.front() == '[') {
+            std::size_t rb = host.find(']');
+            if (rb != std::string::npos) host = host.substr(0, rb + 1);
+        } else {
+            std::size_t col = host.find(':');
+            if (col != std::string::npos) host = host.substr(0, col);
+        }
+        if (host == "localhost" || host == "[::1]" || host == "::1") return true;
+        if (host.size() > 6 && host.substr(host.size() - 6) == ".local") return true;
+        if (host.rfind("127.", 0) == 0 || host.rfind("10.", 0) == 0 || host.rfind("192.168.", 0) == 0) {
+            return true;
+        }
+        if (host.rfind("172.", 0) == 0) {
+            std::size_t dot2 = host.find('.', 4);
+            if (dot2 != std::string::npos) {
+                int second = std::atoi(host.substr(4, dot2 - 4).c_str());
+                if (second >= 16 && second <= 31) return true;
+            }
+        }
+    }
+    return false;
 }
 
 std::vector<std::string> parse_string_array_json(const std::string &arr_raw) {
@@ -216,10 +245,13 @@ bool is_under_allowed_root(const std::string &abs_path) {
     if (abs_path.empty() || abs_path.front() != '/' || contains_dotdot_component(abs_path)) {
         return false;
     }
-    std::string norm = fs::path(abs_path).lexically_normal().string();
+    std::error_code ec;
+    fs::path canon = fs::weakly_canonical(fs::path(abs_path), ec);
+    std::string norm = (ec || canon.empty()) ? fs::path(abs_path).lexically_normal().string() : canon.string();
     std::string home = home_dir();
     if (!home.empty() && home != "/") {
-        std::string home_norm = fs::path(home).lexically_normal().string();
+        fs::path hcanon = fs::weakly_canonical(fs::path(home), ec);
+        std::string home_norm = (ec || hcanon.empty()) ? fs::path(home).lexically_normal().string() : hcanon.string();
         if (norm == home_norm || norm.rfind(home_norm + "/", 0) == 0) {
             return true;
         }
@@ -369,7 +401,7 @@ bool save_ai_engine_config(const AiEngineConfig &cfg, bool update_api_key, std::
          << "api_base=" << trim_copy(cfg.api_base) << "\n"
          << "model=" << model << "\n"
          << "timeout_ms=" << tms << "\n";
-    if (!write_secure_file(ai_engine_conf_path(), conf.str(), 0644)) {
+    if (!write_secure_file(ai_engine_conf_path(), conf.str(), 0600)) {
         err_out = "写入 AI 引擎配置文件失败";
         return false;
     }

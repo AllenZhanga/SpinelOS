@@ -93,12 +93,14 @@ void relay_auth_ipc(AppState *state, const std::string &payload, bool is_registe
         auto eq = line.find('=');
         if (eq == std::string::npos) continue;
         std::string k = trim_copy(line.substr(0, eq));
-        std::string v = trim_copy(line.substr(eq + 1));
+        std::string raw_v = line.substr(eq + 1);
+        if (!raw_v.empty() && raw_v.back() == '\r') raw_v.pop_back();
+        std::string v = trim_copy(raw_v);
         if (k == "server") server = v;
         else if (k == "udp_port") { try { udp = std::stoi(v); } catch (...) {} }
         else if (k == "fp") fp = v;
         else if (k == "account") acc = v;
-        else if (k == "password") pwd = v;
+        else if (k == "password") pwd = raw_v;
     }
     launch_async_task("relay:auth", [state, is_register, server, udp, fp, acc, pwd]() {
         std::string err;

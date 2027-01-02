@@ -223,30 +223,6 @@ std::string antigravity_daemon_dir() {
     return (fs::path(home_dir()) / ".gemini/antigravity/daemon").string();
 }
 
-std::string decode_chunked_http_body(const std::string &raw) {
-    std::string out;
-    size_t pos = 0;
-    while (pos < raw.size()) {
-        size_t eol = raw.find("\r\n", pos);
-        if (eol == std::string::npos) break;
-        std::string hex_len = trim_copy(raw.substr(pos, eol - pos));
-        auto semi = hex_len.find(';');
-        if (semi != std::string::npos) hex_len = hex_len.substr(0, semi);
-        if (hex_len.empty()) break;
-        size_t chunk_sz = static_cast<size_t>(std::strtoul(hex_len.c_str(), nullptr, 16));
-        pos = eol + 2;
-        if (chunk_sz == 0) break;
-        if (pos + chunk_sz > raw.size()) {
-            out.append(raw.substr(pos));
-            break;
-        }
-        out.append(raw, pos, chunk_sz);
-        pos += chunk_sz;
-        if (pos + 2 <= raw.size() && raw[pos] == '\r' && raw[pos + 1] == '\n') pos += 2;
-    }
-    return out;
-}
-
 bool http_post_loopback_json(int port,
                              const std::string &path,
                              const std::string &csrf_token,
@@ -699,6 +675,41 @@ std::vector<CodexRolloutEntry> scan_codex_rollout_sessions(long long now_sec,
 }
 
 }  // namespace
+
+std::string decode_chunked_http_body(const std::string &raw) {
+    std::string out;
+    size_t pos = 0;
+    while (pos < raw.size()) {
+        size_t eol = raw.find("\r\n", pos);
+        if (eol == std::string::npos) break;
+        std::string hex_len = trim_copy(raw.substr(pos, eol - pos));
+        auto semi = hex_len.find(';');
+        if (semi != std::string::npos) hex_len = hex_len.substr(0, semi);
+        if (hex_len.empty()) break;
+        char *endp = nullptr;
+        unsigned long long parsed_sz = std::strtoull(hex_len.c_str(), &endp, 16);
+        if (endp == hex_len.c_str()) break;
+        pos = eol + 2;
+        if (parsed_sz == 0) break;
+        constexpr unsigned long long kMaxChunkedBodyBytes = 1024ULL * 1024ULL;
+        if (parsed_sz > kMaxChunkedBodyBytes || out.size() >= kMaxChunkedBodyBytes) break;
+        if (parsed_sz > raw.size() - pos) {
+            size_t remain = std::min<size_t>(raw.size() - pos,
+                                             static_cast<size_t>(kMaxChunkedBodyBytes - out.size()));
+            out.append(raw, pos, remain);
+            break;
+        }
+        size_t chunk_sz = static_cast<size_t>(parsed_sz);
+        if (chunk_sz > kMaxChunkedBodyBytes - out.size()) {
+            out.append(raw, pos, static_cast<size_t>(kMaxChunkedBodyBytes - out.size()));
+            break;
+        }
+        out.append(raw, pos, chunk_sz);
+        pos += chunk_sz;
+        if (pos + 2 <= raw.size() && raw[pos] == '\r' && raw[pos + 1] == '\n') pos += 2;
+    }
+    return out;
+}
 
 const char *agent_status_str(AgentSessionStatus s) {
     switch (s) {

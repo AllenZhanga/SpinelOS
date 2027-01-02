@@ -37,8 +37,10 @@ const (
 	FrameRelay   byte = 0x02
 
 	MaxFrameBytes         = 8 * 1024 * 1024
+	MaxControlFrameBytes  = 64 * 1024
 	maxPendingRelayFrames = 16
 	maxPendingRelayBytes  = 256 * 1024
+	maxConcurrentConns    = 2048
 )
 
 type Account struct {
@@ -100,6 +102,7 @@ func (c *ClientConn) SendFrame(ftype byte, payload []byte) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	_ = c.conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
 	var hdr [5]byte
 	hdr[0] = ftype
 	binary.BigEndian.PutUint32(hdr[1:5], uint32(len(payload)))
@@ -123,6 +126,7 @@ type RelayPair struct {
 	account      string
 	a            *ClientConn
 	b            *ClientConn
+	createdAt    time.Time
 	pending      []pendingRelayFrame
 	pendingBytes int
 }
@@ -502,14 +506,22 @@ type ControlMsg struct {
 	Role           string   `json:"role,omitempty"`
 }
 
-func readFrame(r *bufio.Reader) (byte, []byte, error) {
+func readFrame(r *bufio.Reader, allowRelayMedia bool) (byte, []byte, error) {
 	var hdr [5]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return 0, nil, err
 	}
+	ftype := hdr[0]
 	sz := binary.BigEndian.Uint32(hdr[1:5])
-	if sz > MaxFrameBytes {
-		return 0, nil, fmt.Errorf("oversized frame: %d", sz)
+	limit := uint32(MaxControlFrameBytes)
+	if ftype == FrameRelay {
+		if !allowRelayMedia {
+			return 0, nil, fmt.Errorf("relay media frame before relay_join")
+		}
+		limit = MaxFrameBytes
+	}
+	if sz > limit {
+		return 0, nil, fmt.Errorf("oversized frame: %d (limit %d)", sz, limit)
 	}
 	buf := make([]byte, sz)
 	if sz > 0 {
@@ -517,7 +529,7 @@ func readFrame(r *bufio.Reader) (byte, []byte, error) {
 			return 0, nil, err
 		}
 	}
-	return hdr[0], buf, nil
+	return ftype, buf, nil
 }
 
 type peekedConn struct {
@@ -604,8 +616,12 @@ func (s *RelayServer) handleConn(conn net.Conn) {
 	}()
 
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
-		ftype, payload, err := readFrame(br)
+		if cc.account == "" && cc.relaySid == "" {
+			_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+		} else {
+			_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+		}
+		ftype, payload, err := readFrame(br, cc.relaySid != "")
 		if err != nil {
 			return
 		}
@@ -807,17 +823,26 @@ func (s *RelayServer) handleControl(cc *ClientConn, msg *ControlMsg) {
 			s.sendResp(cc, msg.ReqID, false, "账号、密码(至少6位)与设备ID不能为空", nil)
 			return
 		}
+		s.mu.RLock()
+		exists := s.accounts[msg.Account] != nil
+		s.mu.RUnlock()
+		if exists {
+			s.sendResp(cc, msg.ReqID, false, "该 Spinel ID 已存在，请直接登录", nil)
+			return
+		}
+		// Compute PBKDF2 outside the global server mutex so logins/heartbeats stay responsive.
+		salt := randomHex(16)
+		pwHash := hashPassword(msg.Password, salt)
 		s.mu.Lock()
 		if s.accounts[msg.Account] != nil {
 			s.mu.Unlock()
 			s.sendResp(cc, msg.ReqID, false, "该 Spinel ID 已存在，请直接登录", nil)
 			return
 		}
-		salt := randomHex(16)
 		s.accounts[msg.Account] = &Account{
 			Name:         msg.Account,
 			SaltHex:      salt,
-			PasswordHash: hashPassword(msg.Password, salt),
+			PasswordHash: pwHash,
 			CreatedAt:    time.Now().Unix(),
 		}
 		tok := s.bindDeviceLocked(cc, msg.Account, msg, true)
@@ -834,31 +859,50 @@ func (s *RelayServer) handleControl(cc *ClientConn, msg *ControlMsg) {
 			s.sendResp(cc, msg.ReqID, false, "登录失败次数过多，请 5 分钟后再试", nil)
 			return
 		}
-		s.mu.Lock()
+		s.mu.RLock()
 		acc := s.accounts[msg.Account]
+		var accSalt, accHash, devToken, devAccount string
+		if acc != nil {
+			accSalt = acc.SaltHex
+			accHash = acc.PasswordHash
+		}
+		if existing := s.devices[msg.DeviceID]; existing != nil {
+			devToken = existing.Token
+			devAccount = existing.Account
+		}
+		s.mu.RUnlock()
 		if acc == nil {
-			s.mu.Unlock()
 			s.limiter.record("auth_fail:"+clientIP, 5*time.Minute)
 			s.sendResp(cc, msg.ReqID, false, "账号不存在，请先注册", nil)
 			return
 		}
 		authOK := false
+		var upgradedHash string
 		if msg.Token != "" {
-			if existing := s.devices[msg.DeviceID]; existing != nil && existing.Account == msg.Account {
-				authOK = subtle.ConstantTimeCompare([]byte(existing.Token), []byte(msg.Token)) == 1
+			if devToken != "" && devAccount == msg.Account {
+				authOK = subtle.ConstantTimeCompare([]byte(devToken), []byte(msg.Token)) == 1
 			}
 		} else if msg.Password != "" {
 			var upgrade bool
-			authOK, upgrade = verifyPassword(msg.Password, acc.SaltHex, acc.PasswordHash)
+			authOK, upgrade = verifyPassword(msg.Password, accSalt, accHash)
 			if authOK && upgrade {
-				acc.PasswordHash = hashPassword(msg.Password, acc.SaltHex)
+				upgradedHash = hashPassword(msg.Password, accSalt)
 			}
 		}
 		if !authOK {
-			s.mu.Unlock()
 			s.limiter.record("auth_fail:"+clientIP, 5*time.Minute)
 			s.sendResp(cc, msg.ReqID, false, "账号或密码/凭证无效", nil)
 			return
+		}
+		s.mu.Lock()
+		accNow := s.accounts[msg.Account]
+		if accNow == nil {
+			s.mu.Unlock()
+			s.sendResp(cc, msg.ReqID, false, "账号不存在，请先注册", nil)
+			return
+		}
+		if upgradedHash != "" && accNow.SaltHex == accSalt {
+			accNow.PasswordHash = upgradedHash
 		}
 		if existing := s.devices[msg.DeviceID]; existing != nil && existing.Account != msg.Account {
 			s.mu.Unlock()
@@ -896,7 +940,7 @@ func (s *RelayServer) handleControl(cc *ClientConn, msg *ControlMsg) {
 		s.sendResp(cc, msg.ReqID, true, "", map[string]any{"pair_code": code, "expires_at": exp})
 
 	case "pair_claim":
-		if !s.limiter.allow("pair:"+clientIP, 6, 5*time.Minute) {
+		if !s.limiter.allow("pair:"+clientIP, 6, 5*time.Minute) || !s.limiter.allow("pair:global", 30, 5*time.Minute) {
 			s.sendResp(cc, msg.ReqID, false, "配对尝试过于频繁，请 5 分钟后再试", nil)
 			return
 		}
@@ -1004,7 +1048,7 @@ func (s *RelayServer) handleControl(cc *ClientConn, msg *ControlMsg) {
 		target := s.devices[msg.TargetDeviceID]
 		var peerConn *ClientConn
 		if msg.Type == "punch_answer" && msg.SessionID != "" {
-			if w := s.punchWaiters[msg.SessionID]; w != nil {
+			if w := s.punchWaiters[msg.SessionID]; w != nil && w.account == cc.account {
 				peerConn = w
 				delete(s.punchWaiters, msg.SessionID)
 			}
@@ -1057,9 +1101,24 @@ func (s *RelayServer) handleControl(cc *ClientConn, msg *ControlMsg) {
 				return
 			}
 		}
+		if cc.relaySid != "" && cc.relaySid != msg.SessionID {
+			// Detach from prior tunnel before joining a new one to prevent leaking s.tunnels entries.
+			if old, ok := s.tunnels[cc.relaySid]; ok {
+				if old.a == cc {
+					old.a = nil
+				}
+				if old.b == cc {
+					old.b = nil
+				}
+				if old.a == nil && old.b == nil {
+					delete(s.tunnels, cc.relaySid)
+				}
+			}
+			cc.relaySid = ""
+		}
 		pair := s.tunnels[msg.SessionID]
 		if pair == nil {
-			pair = &RelayPair{account: d.Account, a: cc}
+			pair = &RelayPair{account: d.Account, a: cc, createdAt: time.Now()}
 			s.tunnels[msg.SessionID] = pair
 		} else {
 			if pair.account != "" && pair.account != d.Account {
@@ -1227,6 +1286,22 @@ func main() {
 	}
 	go runUDPStunLoop(udpPC)
 
+	// Periodically reap orphaned unpaired relay tunnels older than 90s.
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			cutoff := time.Now().Add(-90 * time.Second)
+			srv.mu.Lock()
+			for sid, p := range srv.tunnels {
+				if p == nil || (p.a == nil && p.b == nil) || ((p.a == nil || p.b == nil) && !p.createdAt.IsZero() && p.createdAt.Before(cutoff)) {
+					delete(srv.tunnels, sid)
+				}
+			}
+			srv.mu.Unlock()
+		}
+	}()
+
 	tlsCfg := &tls.Config{
 		Certificates: []tls.Certificate{cert},
 		MinVersion:   tls.VersionTLS13,
@@ -1240,6 +1315,7 @@ func main() {
 	log.Printf("Server TLS Fingerprint: %s", fp)
 	_ = os.WriteFile(filepath.Join(*dataDir, "fingerprint.txt"), []byte(fp+"\n"), 0644)
 
+	connSem := make(chan struct{}, maxConcurrentConns)
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -1248,6 +1324,14 @@ func main() {
 			}
 			continue
 		}
-		go srv.handleConn(conn)
+		select {
+		case connSem <- struct{}{}:
+			go func(c net.Conn) {
+				defer func() { <-connSem }()
+				srv.handleConn(c)
+			}(conn)
+		default:
+			_ = conn.Close()
+		}
 	}
 }

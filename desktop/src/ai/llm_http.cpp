@@ -28,10 +28,45 @@ size_t llm_curl_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
     return total;
 }
 
+bool is_private_or_loopback_http_host(const std::string &host) {
+    if (host == "localhost" || host == "[::1]" || host == "::1") return true;
+    if (host.size() > 6 && host.substr(host.size() - 6) == ".local") return true;
+    if (host.rfind("127.", 0) == 0 || host.rfind("10.", 0) == 0 || host.rfind("192.168.", 0) == 0) {
+        return true;
+    }
+    if (host.rfind("172.", 0) == 0) {
+        std::size_t dot2 = host.find('.', 4);
+        if (dot2 != std::string::npos) {
+            int second = std::atoi(host.substr(4, dot2 - 4).c_str());
+            if (second >= 16 && second <= 31) return true;
+        }
+    }
+    return false;
+}
+
 bool is_valid_http_url(const std::string &url) {
     std::string u = trim_copy(url);
-    return u.rfind("https://", 0) == 0 || u.rfind("http://127.0.0.1", 0) == 0 ||
-           u.rfind("http://localhost", 0) == 0 || u.rfind("http://", 0) == 0;
+    for (unsigned char c : u) {
+        if (c <= 0x20 || c >= 0x7f) return false;
+    }
+    if (u.rfind("https://", 0) == 0) {
+        return u.size() > 8 && u[8] != '/';
+    }
+    if (u.rfind("http://", 0) == 0) {
+        std::string rest = u.substr(7);
+        std::size_t slash = rest.find('/');
+        std::string hostport = (slash == std::string::npos) ? rest : rest.substr(0, slash);
+        std::string host = hostport;
+        if (!host.empty() && host.front() == '[') {
+            std::size_t rb = host.find(']');
+            if (rb != std::string::npos) host = host.substr(0, rb + 1);
+        } else {
+            std::size_t col = host.find(':');
+            if (col != std::string::npos) host = host.substr(0, col);
+        }
+        return !host.empty() && is_private_or_loopback_http_host(host);
+    }
+    return false;
 }
 
 std::string resolve_conf_file(const char *env_var, const char *filename) {

@@ -15,6 +15,16 @@ void test_parallel_sandbox() {
     EXPECT(!is_valid_sandbox_mount_dir("/", norm, err));
     EXPECT(!is_valid_sandbox_mount_dir(home_dir(), norm, err));
     EXPECT(!is_valid_sandbox_mount_dir("relative/path", norm, err));
+    EXPECT(!is_valid_sandbox_mount_dir("/etc/systemd", norm, err));
+    const fs::path bad_home_cfg = fs::path(home_dir()) / ".config/spinelos";
+    fs::create_directories(bad_home_cfg);
+    EXPECT(!is_valid_sandbox_mount_dir(bad_home_cfg.string(), norm, err));
+    IpcRequest bad_id_req;
+    EXPECT(parse_ipc_request(R"({"id":alert(1),"method":"ping"})", bad_id_req));
+    EXPECT(bad_id_req.id_json == "null");
+    IpcRequest ok_id_req;
+    EXPECT(parse_ipc_request(R"({"id":42,"method":"ping"})", ok_id_req));
+    EXPECT(ok_id_req.id_json == "42");
 
     const fs::path ws = fs::path(home_dir()) / "ai-workspace";
     fs::create_directories(ws);
@@ -1104,6 +1114,21 @@ void test_ai_os_ephemeral_surface_and_intent_engine() {
 
     struct stat st_sec {};
     EXPECT(::stat(ai_secret_conf_path().c_str(), &st_sec) == 0 && (st_sec.st_mode & 0777) == 0600);
+    struct stat st_eng {};
+    EXPECT(::stat(ai_engine_conf_path().c_str(), &st_eng) == 0 && (st_eng.st_mode & 0777) == 0600);
+    AiEngineConfig bad_http_cfg = eng_cfg;
+    bad_http_cfg.api_base = "http://api.deepseek.com";
+    std::string bad_http_err;
+    EXPECT(!save_ai_engine_config(bad_http_cfg, false, bad_http_err));
+    AiEngineConfig local_http_cfg = eng_cfg;
+    local_http_cfg.api_base = "http://127.0.0.1:11434";
+    EXPECT(save_ai_engine_config(local_http_cfg, false, bad_http_err));
+    EXPECT(save_ai_engine_config(eng_cfg, false, eng_err));
+
+    // HTTP chunked decoder overflow & normal framing regression
+    EXPECT(decode_chunked_http_body("5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n") == "hello world");
+    EXPECT(decode_chunked_http_body("ffffffffffffffff\r\npayload").empty());
+    EXPECT(decode_chunked_http_body("fffffffffffffffe\r\npayload").empty());
     AiEngineConfig reloaded = load_ai_engine_config();
     EXPECT(reloaded.enabled && reloaded.model == "deepseek-chat" && reloaded.api_key == "sk-testsecret987654321");
 
@@ -1391,9 +1416,15 @@ void test_phase3_sandbox_diff_and_merge_back() {
     }
     EXPECT(has_merge_cmd);
 
-    // 4. Reject traversal merge & verify atomic merge + reversible undo
+    // 4. Reject traversal, host dotfiles, & escaping symlink merges; verify atomic merge + reversible undo
     SandboxMergeResult bad_m = merge_sandbox_artifacts({"../etc/passwd"}, sb_root.string(), host_root.string());
     EXPECT(!bad_m.ok);
+    EXPECT(write_text_file((sb_root / ".bashrc").string(), "echo pwned\n"));
+    EXPECT(!merge_sandbox_artifacts({".bashrc"}, sb_root.string(), host_root.string()).ok);
+    std::error_code sym_ec;
+    fs::create_symlink("/etc/passwd", sb_root / "Workspace/escape_link", sym_ec);
+    EXPECT(!merge_sandbox_artifacts({"Workspace/escape_link"}, sb_root.string(), host_root.string()).ok);
+    fs::remove(sb_root / "Workspace/escape_link", sym_ec);
 
     SandboxMergeResult mres = merge_sandbox_artifacts(
         {"Workspace/new_tool.sh", "Workspace/config.cfg"},

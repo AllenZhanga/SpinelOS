@@ -80,7 +80,7 @@ std::vector<std::string> build_sandbox_dbus_bwrap_argv(const SandboxConfig &cfg,
 bool is_sandbox_dbus_service_allowed(const std::string &filename);
 std::string build_sandbox_dbus_session_conf(unsigned int uid);
 
-SandboxStatus query_sandbox_status();
+SandboxStatus query_sandbox_status(bool include_disk_size = true);
 std::string sandbox_state_json();
 
 bool start_sandbox_session(std::string &error_out);

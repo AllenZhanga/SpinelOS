@@ -87,6 +87,9 @@ void reset_agent_tracker_for_tests();
 std::string serialize_agent_session_json(const AgentSessionInfo &s);
 std::string serialize_agent_sessions_json(const std::vector<AgentSessionInfo> &sessions);
 
+/// Decode HTTP/1.1 Transfer-Encoding: chunked body safely with overflow and size bounds.
+std::string decode_chunked_http_body(const std::string &raw);
+
 /// Pure mood classifier for the Cyber-Copilot companion inside Dynamic Island.
 /// Returns one of: "alert" | "celebrate" | "working" | "gaming" | "coding" | "idle".
 std::string determine_island_companion_mood(const std::string &state_cls,

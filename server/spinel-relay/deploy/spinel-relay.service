@@ -5,6 +5,9 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+User=spinel-relay
+Group=spinel-relay
+StateDirectory=spinel-relay
 ExecStart=/usr/local/bin/spinel-relay -listen :7443 -udp :7444 -data /var/lib/spinel-relay -ota /var/lib/spinel-relay/ota
 Restart=always
 RestartSec=3

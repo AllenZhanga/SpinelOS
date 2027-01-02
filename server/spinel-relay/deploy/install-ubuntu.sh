@@ -10,9 +10,15 @@ if [[ ! -f "${BIN_SRC}" ]]; then
   exit 1
 fi
 
+if ! id -u spinel-relay >/dev/null 2>&1; then
+  sudo useradd --system --no-create-home --shell /usr/sbin/nologin spinel-relay
+fi
+
 sudo install -Dm755 "${BIN_SRC}" /usr/local/bin/spinel-relay
-sudo mkdir -p /var/lib/spinel-relay
+sudo mkdir -p /var/lib/spinel-relay /var/lib/spinel-relay/ota
+sudo chown -R spinel-relay:spinel-relay /var/lib/spinel-relay
 sudo chmod 700 /var/lib/spinel-relay
+sudo chmod 755 /var/lib/spinel-relay/ota
 sudo install -Dm644 "${SCRIPT_DIR}/spinel-relay.service" /etc/systemd/system/spinel-relay.service
 
 sudo systemctl daemon-reload

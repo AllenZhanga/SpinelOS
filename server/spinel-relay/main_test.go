@@ -38,7 +38,7 @@ func sendCtrl(t *testing.T, bw *bufio.Writer, v any) {
 
 func readResp(t *testing.T, br *bufio.Reader) map[string]any {
 	t.Helper()
-	ft, pl, err := readFrame(br)
+	ft, pl, err := readFrame(br, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func TestRelayAccountPairAndForward(t *testing.T) {
 	}
 	_ = tbw2.Flush()
 
-	ft, got, err := readFrame(tbr1)
+	ft, got, err := readFrame(tbr1, true)
 	if err != nil || ft != FrameRelay || string(got[16:]) != "hello-e2ee" {
 		t.Fatalf("relay forward mismatch: err=%v ft=%d got=%q", err, ft, string(got))
 	}
@@ -268,7 +268,7 @@ func TestEphemeralRpcPreservesHostOnline(t *testing.T) {
 	sendCtrl(t, mbw, ControlMsg{
 		Type: "punch_offer", ReqID: "o1", TargetDeviceID: "spinelos", SessionID: sid, EphemeralPub: "aa",
 	})
-	_, offerRaw, err := readFrame(hbr)
+	_, offerRaw, err := readFrame(hbr, false)
 	if err != nil || !strings.Contains(string(offerRaw), `"type":"punch_offer"`) {
 		t.Fatalf("host did not receive punch_offer: err=%v raw=%q", err, string(offerRaw))
 	}
@@ -278,7 +278,7 @@ func TestEphemeralRpcPreservesHostOnline(t *testing.T) {
 	sendCtrl(t, hbw, ControlMsg{
 		Type: "punch_answer", ReqID: "a1", TargetDeviceID: "mac-1", SessionID: sid, EphemeralPub: "bb",
 	})
-	_, ansRaw, err := readFrame(mbr)
+	_, ansRaw, err := readFrame(mbr, false)
 	if err != nil || !strings.Contains(string(ansRaw), `"type":"punch_answer"`) {
 		t.Fatalf("ephemeral initiator did not receive punch_answer: err=%v raw=%q", err, string(ansRaw))
 	}
@@ -478,7 +478,7 @@ func TestRelayJoinRejectsCrossAccountAndFullTunnel(t *testing.T) {
 	if err := bw1.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	ft, pl, err := readFrame(br2)
+	ft, pl, err := readFrame(br2, true)
 	if err != nil || ft != FrameRelay || string(pl[16:]) != "hello-alice" {
 		t.Fatalf("relay delivery broken after rejected joins: err=%v ft=%d pl=%q", err, ft, string(pl))
 	}
@@ -653,7 +653,7 @@ func TestRelayEarlyFrameBufferedUntilPeerJoins(t *testing.T) {
 	if jr2["ok"] != true || jr2["paired"] != true {
 		t.Fatalf("expected paired=true for second join, got %+v", jr2)
 	}
-	ft, got, err := readFrame(tbr2)
+	ft, got, err := readFrame(tbr2, true)
 	if err != nil || ft != FrameRelay || string(got[16:]) != "session-config-early" {
 		t.Fatalf("expected flushed early FrameRelay after join resp, err=%v ft=%d got=%q", err, ft, string(got))
 	}
@@ -710,11 +710,74 @@ func TestRelayDisconnectClosesPairedPeer(t *testing.T) {
 	// Closing t1 must promptly close t2 so the paired peer detects disconnect without waiting for 90s idle timeout.
 	_ = t1.Close()
 	_ = t2.SetReadDeadline(time.Now().Add(2 * time.Second))
-	_, _, err = readFrame(tbr2)
+	_, _, err = readFrame(tbr2, true)
 	if err == nil {
 		t.Fatalf("expected t2 read to fail after paired peer t1 disconnected")
 	}
 	if ne, ok := err.(net.Error); ok && ne.Timeout() {
 		t.Fatalf("t2 timed out instead of receiving prompt close after peer disconnect")
+	}
+}
+
+func TestRelayPreAuthFrameLimitAndRejoinNoLeak(t *testing.T) {
+	// 1. Pre-auth / control frame > 64 KiB must be rejected immediately without allocating 8 MiB.
+	var hdr [5]byte
+	hdr[0] = FrameControl
+	binary.BigEndian.PutUint32(hdr[1:5], MaxControlFrameBytes+1)
+	if _, _, err := readFrame(bufio.NewReader(strings.NewReader(string(hdr[:]))), false); err == nil {
+		t.Fatalf("expected oversized control frame to be rejected")
+	}
+	hdr[0] = FrameRelay
+	binary.BigEndian.PutUint32(hdr[1:5], 128)
+	if _, _, err := readFrame(bufio.NewReader(strings.NewReader(string(hdr[:]))), false); err == nil {
+		t.Fatalf("expected pre-join FrameRelay to be rejected")
+	}
+
+	// 2. Repeated relay_join with different SessionIDs on one connection must not leak prior s.tunnels entries.
+	dir := t.TempDir()
+	srv, err := NewRelayServer(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, _, err := ensureTLSCert(dir+"/cert.pem", dir+"/key.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go srv.handleConn(c)
+		}
+	}()
+	c, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	br, bw := bufio.NewReader(c), bufio.NewWriter(c)
+	sendCtrl(t, bw, ControlMsg{Type: "register", ReqID: "r1", Account: "leaktest", Password: "password123", DeviceID: "d1"})
+	r := readResp(t, br)
+	tok, _ := r["token"].(string)
+
+	for i := 0; i < 4; i++ {
+		sid := strings.Repeat(string(rune('a'+i)), 32)
+		sendCtrl(t, bw, ControlMsg{Type: "relay_join", ReqID: "j", SessionID: sid, DeviceID: "d1", Token: tok})
+		if jr := readResp(t, br); jr["ok"] != true {
+			t.Fatalf("relay_join %d failed: %+v", i, jr)
+		}
+	}
+	srv.mu.RLock()
+	tunnelCount := len(srv.tunnels)
+	srv.mu.RUnlock()
+	if tunnelCount != 1 {
+		t.Fatalf("expected 1 active tunnel after rejoins, got %d (leaked)", tunnelCount)
 	}
 }
