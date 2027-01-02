@@ -268,6 +268,12 @@ cairo_surface_t *get_cached_surface(NativeShellState *ns, const std::string &pat
             }
         }
     }
+    if (ns->surface_cache.size() >= 256) {
+        for (auto &kv : ns->surface_cache) {
+            if (kv.second) cairo_surface_destroy(kv.second);
+        }
+        ns->surface_cache.clear();
+    }
     ns->surface_cache[key] = surf;
     return surf;
 }
@@ -1507,7 +1513,18 @@ void shutdown_native_shell(AppState *state) {
         g_source_remove(ns->net_speed_timer_id);
         ns->net_speed_timer_id = 0;
     }
-    if (ns->dock_anim_timer) g_source_remove(ns->dock_anim_timer);
+    if (ns->dock_anim_timer) {
+        g_source_remove(ns->dock_anim_timer);
+        ns->dock_anim_timer = 0;
+    }
+    if (ns->dock_autohide_timer) {
+        g_source_remove(ns->dock_autohide_timer);
+        ns->dock_autohide_timer = 0;
+    }
+    if (ns->dock_hide_grace_timer) {
+        g_source_remove(ns->dock_hide_grace_timer);
+        ns->dock_hide_grace_timer = 0;
+    }
     if (ns->launch_cleanup_timer) {
         g_source_remove(ns->launch_cleanup_timer);
         ns->launch_cleanup_timer = 0;

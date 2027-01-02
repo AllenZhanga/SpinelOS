@@ -438,6 +438,9 @@ void push_theme_state(AppState *state) {
     sync_view(state->welcome_view);
     sync_view(state->doctor_view);
     sync_view(state->monitor_view);
+    sync_view(state->drop_view);
+    sync_view(state->surface_view);
+    sync_view(state->guide_view);
 #else
     (void)script;
 #endif

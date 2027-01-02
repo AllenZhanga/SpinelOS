@@ -94,17 +94,37 @@ void show_island_toast(NativeShellState *ns, const std::string &msg, guint durat
     agent_island_refresh(ns);
 }
 
-void schedule_island_refresh_from_any_thread(const std::string &toast_msg = "") {
+enum class IslandTransitionPatch {
+    None,
+    CelebrateDone,
+    MarkError,
+    ClearError,
+};
+
+void schedule_island_refresh_from_any_thread(const std::string &toast_msg = "",
+                                             IslandTransitionPatch patch = IslandTransitionPatch::None,
+                                             const std::string &error_summary = "") {
     NativeShellState *ns = g_island_ns.load();
     if (!ns) return;
     struct WakeMsg {
         NativeShellState *ns;
         std::string toast;
+        IslandTransitionPatch patch;
+        std::string error_summary;
     };
-    auto *pkt = new WakeMsg{ns, toast_msg};
+    auto *pkt = new WakeMsg{ns, toast_msg, patch, error_summary};
     g_idle_add(+[](gpointer data) -> gboolean {
         auto *p = static_cast<WakeMsg *>(data);
         if (p->ns && g_island_ns.load() == p->ns) {
+            if (p->patch == IslandTransitionPatch::CelebrateDone) {
+                p->ns->ai_celebrate_until_ms = monotonic_ms() + 4500;
+                p->ns->ai_has_recent_error = false;
+            } else if (p->patch == IslandTransitionPatch::MarkError) {
+                p->ns->ai_has_recent_error = true;
+                p->ns->ai_recent_error_summary = p->error_summary;
+            } else if (p->patch == IslandTransitionPatch::ClearError) {
+                p->ns->ai_has_recent_error = false;
+            }
             if (!p->toast.empty()) {
                 show_island_toast(p->ns, p->toast);
             } else {
@@ -776,28 +796,24 @@ void init_agent_island(NativeShellState *ns) {
 
     spinel::ai::set_agent_transition_callback([](const spinel::ai::AgentTransitionEvent &ev) {
         spinel::ai::sync_task_with_agent_transition(ev);
-        NativeShellState *cur_ns = g_island_ns.load();
         std::string toast;
+        IslandTransitionPatch patch = IslandTransitionPatch::None;
+        std::string err_summary;
         if (ev.new_status == spinel::ai::AgentSessionStatus::Done) {
-            if (cur_ns) {
-                cur_ns->ai_celebrate_until_ms = monotonic_ms() + 4500;
-                cur_ns->ai_has_recent_error = false;
-            }
+            patch = IslandTransitionPatch::CelebrateDone;
             toast = "✓ " + ev.session.agent + " · " +
                     (ev.session.summary.empty() ? "任务已完成" : ev.session.summary);
         } else if (ev.new_status == spinel::ai::AgentSessionStatus::Error) {
             std::string sum = ev.session.summary.empty() ? "执行异常" : ev.session.summary;
-            if (cur_ns) {
-                cur_ns->ai_has_recent_error = true;
-                cur_ns->ai_recent_error_summary = ev.session.agent + " · " + sum;
-            }
+            patch = IslandTransitionPatch::MarkError;
+            err_summary = ev.session.agent + " · " + sum;
             toast = "✕ " + ev.session.agent + " · " + sum;
         } else if (ev.new_status == spinel::ai::AgentSessionStatus::WaitingUser) {
             toast = "⚠ " + ev.session.agent + " 等待确认";
         } else if (ev.new_status == spinel::ai::AgentSessionStatus::Running) {
-            if (cur_ns) cur_ns->ai_has_recent_error = false;
+            patch = IslandTransitionPatch::ClearError;
         }
-        schedule_island_refresh_from_any_thread(toast);
+        schedule_island_refresh_from_any_thread(toast, patch, err_summary);
     });
 
     spinel::ai::set_approval_changed_callback([]() {

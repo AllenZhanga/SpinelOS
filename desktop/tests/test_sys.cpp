@@ -494,6 +494,18 @@ void test_dock_quit_and_store_helpers() {
     EXPECT(is_protected_system_process("labwc"));
     EXPECT(is_protected_system_process("Xwayland"));
     EXPECT(is_protected_system_process("pipewire"));
+    EXPECT(is_protected_system_process("python3"));
+    EXPECT(is_protected_system_process("python3.13"));
+    EXPECT(is_protected_system_process("electron"));
+    EXPECT(is_protected_system_process("electron33"));
+    EXPECT(is_protected_system_process("node"));
+    EXPECT(is_protected_system_process("java"));
+    EXPECT(is_protected_system_process("distrobox-enter"));
+    EXPECT(is_protected_system_process("flatpak"));
+    EXPECT(is_protected_system_process("bwrap"));
+    EXPECT(is_protected_system_process("umu-run"));
+    EXPECT(is_protected_system_process("spinel-app-launch"));
+    EXPECT(is_protected_system_process("spinel-webui"));
     EXPECT(!is_protected_system_process("steam"));
     EXPECT(!is_protected_system_process("steamwebhelper"));
 
@@ -525,6 +537,10 @@ void test_dock_quit_and_store_helpers() {
     EXPECT(has_name(vscode_names, "code") && has_name(vscode_names, "code-oss"));
     const auto vscode_rdns = derive_app_quit_process_names("com.visualstudio.code", "project", "");
     EXPECT(has_name(vscode_rdns, "code") && has_name(vscode_rdns, "code-oss"));
+    const auto py_tool = derive_app_quit_process_names("org.example.PyTool", "PyTool", "python3 /opt/pytool/app.py");
+    EXPECT(!has_name(py_tool, "python3") && !has_name(py_tool, "python"));
+    const auto obsidian_names = derive_app_quit_process_names("md.obsidian.Obsidian", "Obsidian", "");
+    EXPECT(has_name(obsidian_names, "obsidian") && !has_name(obsidian_names, "obs"));
 
     EXPECT(select_ollama_pacman_pkg(true, false) == "ollama-cuda");
     EXPECT(select_ollama_pacman_pkg(false, true) == "ollama-rocm");

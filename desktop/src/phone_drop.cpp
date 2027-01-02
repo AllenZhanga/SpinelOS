@@ -1050,7 +1050,7 @@ void PhoneDropServer::stop() {
     if (accept_thread_.joinable()) {
         accept_thread_.join();
     }
-    for (int i = 0; i < 60 && active_workers_.load() > 0; ++i) {
+    for (int i = 0; i < 240 && active_workers_.load() > 0; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(25));
     }
 }
@@ -1259,20 +1259,38 @@ void PhoneDropServer::accept_loop() {
             continue;
         }
 
+        constexpr int kMaxConcurrentWorkers = 16;
+        if (active_workers_.load() >= kMaxConcurrentWorkers) {
+            std::string busy_resp = build_http_response(
+                503, "Service Unavailable", "application/json", "{\"ok\":false,\"error\":\"busy\"}");
+            send_all_fd(cfd, busy_resp.data(), busy_resp.size());
+            ::close(cfd);
+            continue;
+        }
+
         active_workers_.fetch_add(1);
         {
             std::lock_guard<std::mutex> clk(clients_mu_);
             active_client_fds_.insert(cfd);
         }
-        std::thread([this, cfd]() {
-            handle_client(cfd);
+        try {
+            std::thread([this, cfd]() {
+                handle_client(cfd);
+                {
+                    std::lock_guard<std::mutex> clk(clients_mu_);
+                    active_client_fds_.erase(cfd);
+                }
+                ::close(cfd);
+                active_workers_.fetch_sub(1);
+            }).detach();
+        } catch (const std::system_error &) {
             {
                 std::lock_guard<std::mutex> clk(clients_mu_);
                 active_client_fds_.erase(cfd);
             }
             ::close(cfd);
             active_workers_.fetch_sub(1);
-        }).detach();
+        }
     }
 }
 
@@ -1442,18 +1460,38 @@ void PhoneDropServer::handle_client(int client_fd) {
             send_all_fd(client_fd, r.data(), r.size());
             return;
         }
+        constexpr uint64_t kMaxUploadBytes = 16ULL * 1024ULL * 1024ULL * 1024ULL;
+        constexpr uint64_t kMinFreeDiskReserveBytes = 512ULL * 1024ULL * 1024ULL;
+        if (content_length > kMaxUploadBytes) {
+            std::string r = build_http_response(413, "Payload Too Large", "application/json", "{\"ok\":false}");
+            send_all_fd(client_fd, r.data(), r.size());
+            return;
+        }
         std::string clean_name = sanitize_drop_filename(extract_query_param(query, "name"));
         fs::path dir;
-        std::string xfer_id;
         {
             std::lock_guard<std::mutex> lock(mu_);
             dir = save_dir_;
-            xfer_id = "u" + std::to_string(next_seq_++);
-            active_uploads_.push_back({xfer_id, clean_name, 0, content_length});
         }
 
         std::error_code ec;
         fs::create_directories(dir, ec);
+        const auto sp = fs::space(dir, ec);
+        if (!ec && sp.available > 0 &&
+            (sp.available <= kMinFreeDiskReserveBytes ||
+             content_length > sp.available - kMinFreeDiskReserveBytes)) {
+            std::string r = build_http_response(
+                507, "Insufficient Storage", "application/json", "{\"ok\":false,\"error\":\"disk_full\"}");
+            send_all_fd(client_fd, r.data(), r.size());
+            return;
+        }
+
+        std::string xfer_id;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            xfer_id = "u" + std::to_string(next_seq_++);
+            active_uploads_.push_back({xfer_id, clean_name, 0, content_length});
+        }
         fs::path tmp_part = dir / (".spineldrop-" + xfer_id + "-" + random_token(4) + ".part");
         std::ofstream ofs(tmp_part, std::ios::binary | std::ios::trunc);
         if (!ofs.is_open()) {
@@ -1627,10 +1665,15 @@ void PhoneDropServer::handle_client(int client_fd) {
         }
 
         const uint64_t send_len = (total_size == 0) ? 0 : (end - start + 1);
-        const bool preview = (extract_query_param(query, "preview") == "1");
+        const bool is_active_doc =
+            (sf.mime == "image/svg+xml" || sf.mime == "text/html" ||
+             sf.mime == "application/xhtml+xml" || sf.mime == "text/xml" || sf.mime == "application/xml");
+        const bool preview = (extract_query_param(query, "preview") == "1") && !is_active_doc;
         std::ostringstream hdr;
         hdr << "HTTP/1.1 " << (partial ? "206 Partial Content" : "200 OK") << "\r\n"
             << "Content-Type: " << sf.mime << "\r\n"
+            << "X-Content-Type-Options: nosniff\r\n"
+            << "Content-Security-Policy: sandbox\r\n"
             << "Accept-Ranges: bytes\r\n"
             << "Content-Length: " << send_len << "\r\n";
         if (partial) {

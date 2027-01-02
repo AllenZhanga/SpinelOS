@@ -89,6 +89,10 @@ void proton_window_identity() {
     EXPECT(!matches_term("org.spinelos.terminal", "/home/allen/Code/onetext", "onetext"));
     EXPECT(matches_term("dev.onetext.OneText", "untitled.md — Code — OneText", "dev.onetext.onetext"));
     EXPECT(matches_term("org.spinelos.webui", "Spinel OS 系统设置", "spinel os 系统设置"));
+    EXPECT(!matches_term("md.obsidian.Obsidian", "Obsidian", "obs"));
+    EXPECT(matches_term("com.obsproject.Studio", "OBS", "com.obsproject.studio"));
+    EXPECT(!matches_term("", "Football Manager 2027", "foot"));
+    EXPECT(matches_term("foot", "foot", "foot"));
     EXPECT(app_match_text("dev.onetext.OneText", "untitled-2.md — Code — OneText") == "dev.onetext.OneText");
     EXPECT(app_match_text("org.spinelos.webui", "Spinel OS 系统设置") == "org.spinelos.webui Spinel OS 系统设置");
 

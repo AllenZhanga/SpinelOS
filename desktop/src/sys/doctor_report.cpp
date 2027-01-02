@@ -452,10 +452,14 @@ std::string collect_redacted_logs_tail(const std::string &source, size_t max_lin
 }
 
 void push_doctor_report(AppState *state) {
-    if (!state || (!state->doctor_view && !state->settings_view)) return;
-    std::string script = "window.__spinelDoctorData && window.__spinelDoctorData(" + collect_doctor_summary_json() + ");";
-    if (state->doctor_view) eval_js(state->doctor_view, script);
-    if (state->settings_view) eval_js(state->settings_view, script);
+    if (!state || state->shutting_down.load() || (!state->doctor_view && !state->settings_view)) return;
+    launch_async_task("doctor:run", [state]() {
+        std::string json = collect_doctor_summary_json();
+        if (state->shutting_down.load()) return;
+        std::string script = "window.__spinelDoctorData && window.__spinelDoctorData(" + json + ");";
+        if (state->doctor_view) eval_js(state->doctor_view, script);
+        if (state->settings_view) eval_js(state->settings_view, script);
+    });
 }
 
 void export_diagnostic_report(AppState *state) {

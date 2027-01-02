@@ -702,12 +702,12 @@ bool execute_launchpad_app_action(const std::string &id, bool remove_shortcut, s
         feedback = "找不到应用所在目录。";
         return false;
     }
-    ensure_display_env();
     g_autofree char *in_path = g_find_program_in_path("spinel-files");
     const char *files_bin = (in_path && *in_path) ? in_path : "/usr/local/bin/spinel-files";
     g_autoptr(GError) error = nullptr;
-    g_autoptr(GSubprocess) process = g_subprocess_new(G_SUBPROCESS_FLAGS_NONE, &error,
-                                                     files_bin, path.c_str(), nullptr);
+    g_autoptr(GSubprocess) process = (!path.empty() && path.front() == '-')
+        ? g_subprocess_new(G_SUBPROCESS_FLAGS_NONE, &error, files_bin, "--", path.c_str(), nullptr)
+        : g_subprocess_new(G_SUBPROCESS_FLAGS_NONE, &error, files_bin, path.c_str(), nullptr);
     if (process) {
         std::error_code ec;
         fs::path p(path);
@@ -1020,16 +1020,26 @@ bool is_protected_system_process(const std::string &proc_name) {
     std::string l = to_lower_str(basename_only(trim_copy(proc_name)));
     if (l.empty()) return true;
     static const char *kProtected[] = {
-        "spinel-shell", "labwc", "xwayland", "systemd", "dbus-daemon", "dbus-broker",
-        "pipewire", "pipewire-pulse", "wireplumber", "spinel-ime", "mako", "wl-clip-persist",
-        "swayidle", "swaylock", "sshd", "sshd-session", "networkmanager", "bluetoothd",
-        "bash", "zsh", "sh", "login", "agetty", "polkitd",
-        "polkit-gnome-authentication-agent-1"
+        "spinel-shell", "spinel-webui", "spinel-app-launch", "labwc", "xwayland", "systemd",
+        "dbus-daemon", "dbus-broker", "pipewire", "pipewire-pulse", "wireplumber", "spinel-ime",
+        "mako", "wl-clip-persist", "swayidle", "swaylock", "sshd", "sshd-session",
+        "networkmanager", "bluetoothd", "bash", "zsh", "sh", "dash", "fish", "env",
+        "login", "agetty", "polkitd", "polkit-gnome-authentication-agent-1",
+        // Shared runtimes / container wrappers: killing by basename would kill unrelated user apps
+        "python", "python3", "node", "nodejs", "deno", "bun", "java", "javaw",
+        "perl", "ruby", "lua", "electron", "flatpak", "bwrap", "distrobox", "distrobox-enter",
+        "podman", "docker", "wine", "wine64", "wine-preloader", "wine64-preloader",
+        "wineserver", "umu-run"
     };
     for (const char *p : kProtected) {
         if (l == p) return true;
     }
     if (l.rfind("xdg-desktop-portal", 0) == 0) return true;
+    if (l.rfind("python3.", 0) == 0) return true;
+    if (l.rfind("electron", 0) == 0 && l.size() > 8 &&
+        std::all_of(l.begin() + 8, l.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) {
+        return true;
+    }
     return false;
 }
 
@@ -1088,21 +1098,8 @@ std::vector<std::string> derive_app_quit_process_names(const std::string &app_id
         {"spinel-terminal", {"spinel-terminal", nullptr, nullptr, nullptr}},
     };
     auto matches_family = [](const std::string &hay_str, std::string_view needle) {
-        if (needle == "code") {
-            auto is_boundary = [](char c) {
-                return c == '.' || c == '-' || c == '_' || c == ' ' || c == '\t';
-            };
-            std::size_t pos = 0;
-            while ((pos = hay_str.find(needle, pos)) != std::string::npos) {
-                const bool left_ok = (pos == 0) || is_boundary(hay_str[pos - 1]);
-                const std::size_t end = pos + needle.size();
-                const bool right_ok = (end == hay_str.size()) || is_boundary(hay_str[end]);
-                if (left_ok && right_ok) return true;
-                ++pos;
-            }
-            return false;
-        }
-        return hay_str.find(needle) != std::string::npos;
+        if (needle == "steam" && hay_str == "steamwebhelper") return true;
+        return spinel::window_identity::has_token_boundary_match(hay_str, needle);
     };
     for (const auto &fam : kFamilies) {
         if (matches_family(hay, fam.needle)) {
@@ -1145,8 +1142,9 @@ bool quit_app_processes(const std::string &app_id, const std::string &title) {
         }
     }
 
-    std::string hay = laid + " " + to_lower_str(title);
-    if (laid == "steam" || (hay.find("steam") != std::string::npos && hay.find("steam_app_") == std::string::npos)) {
+    const bool is_steam_client =
+        (laid == "steam" || laid == "steamwebhelper" || laid == "com.valvesoftware.steam");
+    if (is_steam_client) {
         launch_async_task("", []() {
             if (has_executable("steam")) {
                 spawn_argv_detached({"steam", "-shutdown"});
@@ -1161,11 +1159,21 @@ bool quit_app_processes(const std::string &app_id, const std::string &title) {
     }
 
     std::string exec_hint;
-    for (const auto &a : scan_all_apps()) {
-        std::string aid_l = to_lower_str(a.id);
-        if (!laid.empty() && (aid_l == laid || aid_l.find(laid) != std::string::npos)) {
-            exec_hint = a.exec;
-            break;
+    if (!laid.empty()) {
+        const auto all_apps = scan_all_apps();
+        for (const auto &a : all_apps) {
+            if (to_lower_str(a.id) == laid) {
+                exec_hint = a.exec;
+                break;
+            }
+        }
+        if (exec_hint.empty()) {
+            for (const auto &a : all_apps) {
+                if (spinel::window_identity::has_token_boundary_match(to_lower_str(a.id), laid)) {
+                    exec_hint = a.exec;
+                    break;
+                }
+            }
         }
     }
 

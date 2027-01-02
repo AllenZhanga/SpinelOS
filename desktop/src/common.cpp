@@ -71,18 +71,26 @@ std::string home_dir() {
 }
 
 void ensure_display_env() {
+    auto unset_if_present = [](const char *name) {
+        if (std::getenv(name) != nullptr) unsetenv(name);
+    };
+    auto set_if_diff = [](const char *name, const char *val) {
+        const char *cur = std::getenv(name);
+        if (!cur || std::strcmp(cur, val) != 0) setenv(name, val, 1);
+    };
+
     // GTK selects native Wayland text input when its display is Wayland. Do not
     // force that module into XWayland children (Steam's GTK3 helper crashes).
     // Keep XMODIFIERS pointing at Spinel's XIM bridge so XWayland clients
     // (such as Steam chat) can connect, while discarding removed IM modules.
-    unsetenv("GTK_IM_MODULE");
-    unsetenv("GTK_IM_MODULE_FILE");
-    unsetenv("QT_IM_MODULE");
-    setenv("XMODIFIERS", "@im=spinel", 1);
-    unsetenv("SDL_IM_MODULE");
+    unset_if_present("GTK_IM_MODULE");
+    unset_if_present("GTK_IM_MODULE_FILE");
+    unset_if_present("QT_IM_MODULE");
+    set_if_diff("XMODIFIERS", "@im=spinel");
+    unset_if_present("SDL_IM_MODULE");
     const char *xdg_cur = std::getenv("XDG_CURRENT_DESKTOP");
     if (!xdg_cur || !*xdg_cur || std::string(xdg_cur).find("GNOME") == std::string::npos) {
-        setenv("XDG_CURRENT_DESKTOP", "SpinelOS:GNOME", 1);
+        set_if_diff("XDG_CURRENT_DESKTOP", "SpinelOS:GNOME");
     }
 
     const char *xdg_runtime = std::getenv("XDG_RUNTIME_DIR");
@@ -92,7 +100,7 @@ void ensure_display_env() {
     if (!xdg_runtime || !*xdg_runtime) {
         struct stat rt_st{};
         if (::stat(runtime_dir.c_str(), &rt_st) == 0 && S_ISDIR(rt_st.st_mode)) {
-            setenv("XDG_RUNTIME_DIR", runtime_dir.c_str(), 1);
+            set_if_diff("XDG_RUNTIME_DIR", runtime_dir.c_str());
         }
     }
 
@@ -102,7 +110,7 @@ void ensure_display_env() {
         struct stat bus_st{};
         if (::stat(bus_path.c_str(), &bus_st) == 0 && S_ISSOCK(bus_st.st_mode)) {
             std::string addr = "unix:path=" + bus_path;
-            setenv("DBUS_SESSION_BUS_ADDRESS", addr.c_str(), 1);
+            set_if_diff("DBUS_SESSION_BUS_ADDRESS", addr.c_str());
         }
     }
 
@@ -129,7 +137,7 @@ void ensure_display_env() {
     }
     if (best >= 0) {
         std::string val = ":" + std::to_string(best);
-        setenv("DISPLAY", val.c_str(), 1);
+        set_if_diff("DISPLAY", val.c_str());
     }
 }
 
@@ -213,6 +221,39 @@ bool write_text_file(const std::string &path, const std::string &content) {
         ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
         ofs.flush();
         return ofs.good();
+    }
+    return true;
+}
+
+bool write_private_text_file(const std::string &path, const std::string &content) {
+    std::error_code ec;
+    fs::path p(path);
+    if (p.has_parent_path()) {
+        fs::create_directories(p.parent_path(), ec);
+    }
+    std::string tmpl = p.string() + ".tmp.XXXXXX";
+    std::vector<char> buf(tmpl.begin(), tmpl.end());
+    buf.push_back('\0');
+    int fd = ::mkostemp(buf.data(), O_CLOEXEC);
+    if (fd < 0) return false;
+    (void)::fchmod(fd, 0600);
+    std::size_t off = 0;
+    bool ok = true;
+    while (off < content.size()) {
+        ssize_t n = ::write(fd, content.data() + off, content.size() - off);
+        if (n > 0) {
+            off += static_cast<std::size_t>(n);
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else {
+            ok = false;
+            break;
+        }
+    }
+    ::close(fd);
+    if (!ok || ::rename(buf.data(), p.c_str()) != 0) {
+        ::unlink(buf.data());
+        return false;
     }
     return true;
 }
@@ -433,7 +474,6 @@ void wait_all_async_tasks(int timeout_ms) {
 void spawn_argv_detached(const std::vector<std::string> &args,
                          const std::vector<std::pair<std::string, std::string>> &env_overrides) {
     if (args.empty()) return;
-    ensure_display_env();
     pid_t pid = fork();
     if (pid != 0) {
         if (pid > 0) {
@@ -458,6 +498,8 @@ void spawn_argv_detached(const std::vector<std::string> &args,
         dup2(devnull, STDERR_FILENO);
         if (devnull > 2) close(devnull);
     }
+
+    ensure_display_env();
 
     if (const char *child_gsk = std::getenv("SPINEL_CHILD_GSK_RENDERER")) {
         if (*child_gsk) {
@@ -522,7 +564,6 @@ void spawn_argv_logged(const std::vector<std::string> &args,
                        const std::vector<std::pair<std::string, std::string>> &env_overrides,
                        const std::string &working_dir) {
     if (args.empty()) return;
-    ensure_display_env();
 
     std::ostringstream cmdline;
     for (size_t i = 0; i < args.size(); ++i) {
@@ -608,6 +649,8 @@ void spawn_argv_logged(const std::vector<std::string> &args,
         dup2(logfd, STDERR_FILENO);
         if (logfd > 2) close(logfd);
     }
+
+    ensure_display_env();
 
     if (const char *child_gsk = std::getenv("SPINEL_CHILD_GSK_RENDERER")) {
         if (*child_gsk) {

@@ -17,6 +17,7 @@ bool read_file_noexcept(const std::filesystem::path &path,
 std::string read_file_noexcept(const std::filesystem::path &path,
                                size_t max_bytes = 16 * 1024 * 1024) noexcept;
 bool write_text_file(const std::string &path, const std::string &content);
+bool write_private_text_file(const std::string &path, const std::string &content);
 bool restore_trashed_path(const std::filesystem::path &source,
                           std::filesystem::path &target,
                           std::string &error);

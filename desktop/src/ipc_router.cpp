@@ -176,6 +176,7 @@ void post_ipc_reply_to_views(AppState *state, const std::string &reply_json) {
     eval_js(state->welcome_view, js);
     eval_js(state->doctor_view, js);
     eval_js(state->monitor_view, js);
+    eval_js(state->drop_view, js);
     eval_js(state->surface_view, js);
     eval_js(state->guide_view, js);
 }
@@ -220,6 +221,18 @@ struct PrefixRoute {
 
 }  // namespace
 
+bool is_safe_json_rpc_id(const std::string &raw_val) {
+    if (raw_val == "null") return true;
+    if (raw_val.size() >= 2 && raw_val.front() == '"' && raw_val.back() == '"') return true;
+    if (raw_val.empty() || raw_val.size() > 24) return false;
+    size_t idx = (raw_val[0] == '-') ? 1 : 0;
+    if (idx >= raw_val.size()) return false;
+    for (; idx < raw_val.size(); ++idx) {
+        if (!std::isdigit(static_cast<unsigned char>(raw_val[idx]))) return false;
+    }
+    return true;
+}
+
 bool parse_ipc_request(const std::string &raw, IpcRequest &out) {
     out = IpcRequest{};
     std::string trimmed = trim_copy(raw);
@@ -231,7 +244,7 @@ bool parse_ipc_request(const std::string &raw, IpcRequest &out) {
         bool parsed_ok = parse_json_object(trimmed, pos, [&](const std::string &key, const std::string &val, const std::string &raw_val, size_t) {
             if (key == "id") {
                 out.has_id = true;
-                out.id_json = raw_val;
+                out.id_json = is_safe_json_rpc_id(raw_val) ? raw_val : "null";
             } else if (key == "method") {
                 raw_method = val;
             } else if (key == "params" && !raw_val.empty() && raw_val.front() == '{') {

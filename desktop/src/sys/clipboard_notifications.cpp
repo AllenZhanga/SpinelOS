@@ -88,7 +88,7 @@ void write_clip_items_unlocked(const std::vector<ClipboardItem> &items) {
     for (size_t i = 0; i < count; ++i) {
         oss << items[i].ts << "\t" << escape_clip_field(items[i].text) << "\n";
     }
-    write_text_file(clip_history_path(), oss.str());
+    write_private_text_file(clip_history_path(), oss.str());
 }
 
 void push_clip_item_locked(const std::string &text) {

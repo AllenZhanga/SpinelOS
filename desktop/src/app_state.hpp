@@ -16,8 +16,9 @@ using WebKitWebView = struct _WebKitWebView;
 
 #include <atomic>
 #include <cstdio>
-#include <string>
 #include <memory>
+#include <string>
+#include <thread>
 
 struct NativeShellState;
 struct StoreSession;
@@ -79,6 +80,11 @@ struct AppState {
     bool sandbox_shell_mode = false;
 };
 
+inline std::thread::id &spinel_ui_main_thread_id() {
+    static std::thread::id id = std::this_thread::get_id();
+    return id;
+}
+
 #if SPINEL_HAS_WEBKIT
 inline void on_eval_js_done(GObject *source, GAsyncResult *res, gpointer) {
     GError *err = nullptr;
@@ -94,8 +100,35 @@ inline void on_eval_js_done(GObject *source, GAsyncResult *res, gpointer) {
     }
 }
 
+struct DeferredEvalJs {
+    GWeakRef view_ref{};
+    std::string script;
+
+    DeferredEvalJs(WebKitWebView *v, std::string s) : script(std::move(s)) {
+        g_weak_ref_init(&view_ref, v);
+    }
+    ~DeferredEvalJs() {
+        g_weak_ref_clear(&view_ref);
+    }
+};
+
 inline void eval_js(WebKitWebView *view, const std::string &script) {
     if (!view) return;
+    if (std::this_thread::get_id() != spinel_ui_main_thread_id()) {
+        auto *ctx = new DeferredEvalJs(view, script);
+        g_idle_add(+[](gpointer d) -> gboolean {
+            std::unique_ptr<DeferredEvalJs> c(static_cast<DeferredEvalJs *>(d));
+            g_autoptr(WebKitWebView) v = WEBKIT_WEB_VIEW(g_weak_ref_get(&c->view_ref));
+            if (v && WEBKIT_IS_WEB_VIEW(v)) {
+                webkit_web_view_evaluate_javascript(
+                    v, c->script.c_str(), -1, nullptr, nullptr, nullptr, on_eval_js_done, nullptr
+                );
+            }
+            return G_SOURCE_REMOVE;
+        }, ctx);
+        return;
+    }
+    if (!WEBKIT_IS_WEB_VIEW(view)) return;
     webkit_web_view_evaluate_javascript(
         view, script.c_str(), -1, nullptr, nullptr, nullptr, on_eval_js_done, nullptr
     );

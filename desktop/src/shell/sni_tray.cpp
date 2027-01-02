@@ -869,8 +869,35 @@ struct TrayActionCtx {
     std::string object_path;
     std::string menu_path;
     bool item_is_menu = false;
-    GtkWidget *anchor_btn = nullptr;
-    GtkWidget *popover = nullptr;
+    GWeakRef anchor_ref{};
+
+    TrayActionCtx(std::string bus,
+                  std::string obj,
+                  std::string menu,
+                  bool is_menu,
+                  GtkWidget *anchor)
+        : bus_name(std::move(bus)),
+          object_path(std::move(obj)),
+          menu_path(std::move(menu)),
+          item_is_menu(is_menu) {
+        g_weak_ref_init(&anchor_ref, anchor);
+    }
+
+    TrayActionCtx(const TrayActionCtx &other)
+        : bus_name(other.bus_name),
+          object_path(other.object_path),
+          menu_path(other.menu_path),
+          item_is_menu(other.item_is_menu) {
+        gpointer cur = g_weak_ref_get(const_cast<GWeakRef *>(&other.anchor_ref));
+        g_weak_ref_init(&anchor_ref, cur);
+        if (cur) g_object_unref(cur);
+    }
+
+    TrayActionCtx &operator=(const TrayActionCtx &) = delete;
+
+    ~TrayActionCtx() {
+        g_weak_ref_clear(&anchor_ref);
+    }
 };
 
 void open_sni_menu_popover(TrayActionCtx *ctx);
@@ -927,8 +954,9 @@ void fetch_dbusmenu_and_show(TrayActionCtx *ctx) {
             std::unique_ptr<TrayActionCtx> mc(static_cast<TrayActionCtx *>(d));
             GError *err = nullptr;
             GVariant *ret = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, &err);
-            if (!g_sni.initialized || !mc->anchor_btn || !GTK_IS_WIDGET(mc->anchor_btn) ||
-                !gtk_widget_get_realized(mc->anchor_btn)) {
+            g_autoptr(GtkWidget) anchor_btn = GTK_WIDGET(g_weak_ref_get(&mc->anchor_ref));
+            if (!g_sni.initialized || !anchor_btn || !GTK_IS_WIDGET(anchor_btn) ||
+                !gtk_widget_get_realized(anchor_btn)) {
                 if (ret) g_variant_unref(ret);
                 if (err) g_error_free(err);
                 return;
@@ -955,17 +983,17 @@ void fetch_dbusmenu_and_show(TrayActionCtx *ctx) {
                 return;
             }
 
-            GtkWidget *old_pop = GTK_WIDGET(g_object_get_data(G_OBJECT(mc->anchor_btn), "active-tray-pop"));
+            GtkWidget *old_pop = GTK_WIDGET(g_object_get_data(G_OBJECT(anchor_btn), "active-tray-pop"));
             if (old_pop && GTK_IS_POPOVER(old_pop)) {
                 gtk_popover_popdown(GTK_POPOVER(old_pop));
                 gtk_widget_unparent(old_pop);
-                g_object_set_data(G_OBJECT(mc->anchor_btn), "active-tray-pop", nullptr);
+                g_object_set_data(G_OBJECT(anchor_btn), "active-tray-pop", nullptr);
             }
             GtkWidget *pop = gtk_popover_new();
             gtk_widget_add_css_class(pop, "spinel-ctx-popover");
             gtk_popover_set_has_arrow(GTK_POPOVER(pop), FALSE);
-            gtk_widget_set_parent(pop, mc->anchor_btn);
-            g_object_set_data(G_OBJECT(mc->anchor_btn), "active-tray-pop", pop);
+            gtk_widget_set_parent(pop, anchor_btn);
+            g_object_set_data(G_OBJECT(anchor_btn), "active-tray-pop", pop);
 
             GtkWidget *stack = gtk_stack_new();
             gtk_stack_set_transition_type(GTK_STACK(stack), GTK_STACK_TRANSITION_TYPE_SLIDE_LEFT_RIGHT);
@@ -1334,9 +1362,9 @@ void rebuild_sni_tray_box(GtkWidget *box, int icon_px) {
 
         gtk_button_set_child(GTK_BUTTON(btn), build_tray_icon_widget(item, icon_px));
 
-        auto *ctx = new TrayActionCtx{
-            item.bus_name, item.object_path, item.menu_path, item.item_is_menu, btn, nullptr
-        };
+        auto *ctx = new TrayActionCtx(
+            item.bus_name, item.object_path, item.menu_path, item.item_is_menu, btn
+        );
         g_object_set_data_full(G_OBJECT(btn), "sni-ctx", ctx, +[](gpointer d) {
             delete static_cast<TrayActionCtx *>(d);
         });

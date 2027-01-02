@@ -541,19 +541,6 @@ void on_tab_close_clicked(GtkButton *btn, gpointer) {
     if (ref) close_tab(ref->win, ref->tab_id);
 }
 
-void on_vte_spawned(VteTerminal *, GPid pid, GError *err, gpointer user_data) {
-    std::unique_ptr<TabRef> ref(static_cast<TabRef *>(user_data));
-    TermTab *tab = find_tab(ref->win, ref->tab_id);
-    if (!tab || tab->closing) return;
-    if (err) {
-        std::string msg = std::string("\r\n[Spinel 终端] 启动命令失败: ") + err->message + "\r\n";
-        vte_terminal_feed(tab->vte, msg.c_str(), static_cast<gssize>(msg.size()));
-        return;
-    }
-    tab->child_pid = pid;
-    schedule_terminal_context_publish(ref->win, 250);
-}
-
 struct IdleCloseTab {
     GWeakRef win_ref;
     uint64_t tab_id = 0;
@@ -565,6 +552,23 @@ struct IdleCloseTab {
         g_weak_ref_clear(&win_ref);
     }
 };
+
+void on_vte_spawned(VteTerminal *, GPid pid, GError *err, gpointer user_data) {
+    std::unique_ptr<IdleCloseTab> ref(static_cast<IdleCloseTab *>(user_data));
+    g_autoptr(GtkWindow) win = GTK_WINDOW(g_weak_ref_get(&ref->win_ref));
+    if (!win) return;
+    auto *tw = static_cast<TermWin *>(g_object_get_data(G_OBJECT(win), "spinel-term-win"));
+    if (!tw) return;
+    TermTab *tab = find_tab(tw, ref->tab_id);
+    if (!tab || tab->closing) return;
+    if (err) {
+        std::string msg = std::string("\r\n[Spinel 终端] 启动命令失败: ") + err->message + "\r\n";
+        vte_terminal_feed(tab->vte, msg.c_str(), static_cast<gssize>(msg.size()));
+        return;
+    }
+    tab->child_pid = pid;
+    schedule_terminal_context_publish(tw, 250);
+}
 
 void on_vte_child_exited(VteTerminal *, gint, gpointer user_data) {
     auto *ref = static_cast<TabRef *>(user_data);
@@ -804,7 +808,7 @@ void add_tab(TermWin *w, const std::string &cwd, const std::vector<std::string> 
         -1,
         nullptr,
         on_vte_spawned,
-        new TabRef{w, tid}
+        new IdleCloseTab(w->window, tid)
     );
     g_strfreev(envp);
 }

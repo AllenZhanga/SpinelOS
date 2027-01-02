@@ -344,7 +344,7 @@ void open_settings_window(AppState *state, const std::string &tab) {
     ensure_app_window(state, &state->settings_win, &state->settings_view,
                       "Spinel OS 系统设置", "?mode=settings&tab=" + tab, 960, 660);
     if (existed) {
-        eval_js(state->settings_view, "window.__spinelOpenSettings && window.__spinelOpenSettings('" + tab + "');");
+        eval_js(state->settings_view, "window.__spinelOpenSettings && window.__spinelOpenSettings(\"" + json_escape(tab) + "\");");
     }
     push_theme_state(state);
     push_wallpaper_pref(state);
@@ -367,7 +367,7 @@ void open_store_window(AppState *state, const std::string &focus_id = "") {
                       "Spinel 应用中心", query, 1020, 680);
     if (existed) {
         if (!focus_id.empty()) {
-            eval_js(state->store_view, "window.__spinelFocusStoreApp && window.__spinelFocusStoreApp('" + focus_id + "');");
+            eval_js(state->store_view, "window.__spinelFocusStoreApp && window.__spinelFocusStoreApp(\"" + json_escape(focus_id) + "\");");
         }
         push_theme_state(state);
         push_desktop_apps(state);
@@ -978,7 +978,7 @@ void handle_surface_submit(AppState *state, const std::string &payload) {
         std::vector<std::string> selected_paths;
         for (size_t i = 0; i < candidate_paths.size(); ++i) {
             std::string key = "pick_" + std::to_string(i);
-            bool picked = spinel::ai::json_scalar_bool(vmap.count(key) ? vmap[key] : "true", true);
+            bool picked = vmap.count(key) ? spinel::ai::json_scalar_bool(vmap[key], false) : false;
             if (picked) selected_paths.push_back(candidate_paths[i]);
         }
         if (selected_paths.empty()) {
@@ -1797,7 +1797,11 @@ int main(int argc, char **argv) {
 #endif
 
 #if SPINEL_HAS_WEBKIT
-    AppState state;
+    spinel_ui_main_thread_id() = std::this_thread::get_id();
+    // Heap-allocated so long-running detached worker threads (>2s shutdown wait)
+    // never write into popped stack memory during final process exit.
+    auto *state_holder = new AppState();
+    AppState &state = *state_holder;
     g_active_app_state = &state;
     set_spawn_early_exit_handler(on_spawn_early_exit);
     GtkApplication *app = gtk_application_new("org.spinelos.webui", G_APPLICATION_HANDLES_COMMAND_LINE);
@@ -1814,6 +1818,7 @@ int main(int argc, char **argv) {
     g_object_unref(app);
     return status;
 #else
+    spinel_ui_main_thread_id() = std::this_thread::get_id();
     ThemeSpec startup_theme = get_active_theme();
     if (!sandbox_mode) {
         sync_labwc_window_theme(startup_theme.is_light);
@@ -1822,7 +1827,8 @@ int main(int argc, char **argv) {
     ensure_terminal_defaults(startup_theme.is_light);
     sync_notification_theme(startup_theme.is_light);
 
-    AppState state;
+    auto *state_holder = new AppState();
+    AppState &state = *state_holder;
     state.sandbox_shell_mode = sandbox_mode;
     g_active_app_state = &state;
     set_spawn_early_exit_handler(on_spawn_early_exit);

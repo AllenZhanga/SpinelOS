@@ -774,7 +774,7 @@ void do_compress_zip(FilesWin *fw, const std::vector<fs::path> &targets) {
     while (fs::exists(out_zip, ec) && idx < 100) {
         out_zip = parent / (base + " (" + std::to_string(idx++) + ").zip");
     }
-    std::vector<std::string> argv = {"bsdtar", "-a", "-cf", out_zip.string(), "-C", parent.string()};
+    std::vector<std::string> argv = {"bsdtar", "-a", "-cf", out_zip.string(), "-C", parent.string(), "--"};
     for (const auto &t : targets) {
         argv.push_back(t.filename().string());
     }
@@ -2673,8 +2673,12 @@ struct StartLaunchTarget {
 
 StartLaunchTarget resolve_start_target(int argc, char **argv) {
     StartLaunchTarget res{computer_home_path(), {}};
-    if (argc >= 2 && argv[1] && *argv[1]) {
-        std::string arg = argv[1];
+    int arg_idx = 1;
+    if (argc >= 3 && argv[1] && std::string_view(argv[1]) == "--") {
+        arg_idx = 2;
+    }
+    if (argc > arg_idx && argv[arg_idx] && *argv[arg_idx]) {
+        std::string arg = argv[arg_idx];
         if (arg.rfind("file://", 0) == 0) {
             g_autofree char *decoded = g_filename_from_uri(arg.c_str(), nullptr, nullptr);
             if (decoded && *decoded) arg = decoded;
@@ -2758,7 +2762,11 @@ int run_file_manager1_service() {
                 while (g_variant_iter_next(iter, "s", &uri)) {
                     if (uri && *uri) {
                         g_autofree gchar *path = g_filename_from_uri(uri, nullptr, nullptr);
-                        targets.emplace_back(path ? path : uri);
+                        if (path && *path) {
+                            targets.emplace_back(path);
+                        } else if (uri[0] == '/') {
+                            targets.emplace_back(uri);
+                        }
                     }
                     g_free(uri);
                 }
@@ -2774,10 +2782,10 @@ int run_file_manager1_service() {
                     std::error_code ec;
                     fs::path p(first);
                     fs::path open_dir = fs::is_directory(p, ec) ? p : (p.has_parent_path() ? p.parent_path() : fs::path(home_dir()));
-                    spawn_argv_detached({bin, open_dir.string()});
+                    spawn_argv_detached({bin, "--", open_dir.string()});
                 } else {
-                    // ShowItems / ShowItemProperties: spinels-files opens parent dir and highlights exact file
-                    spawn_argv_detached({bin, first});
+                    // ShowItems / ShowItemProperties: spinel-files opens parent dir and highlights exact file
+                    spawn_argv_detached({bin, "--", first});
                 }
             }
             g_dbus_method_invocation_return_value(invocation, nullptr);

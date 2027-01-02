@@ -156,12 +156,15 @@ bool run_argv_capture_timeout(const std::vector<std::string> &argv,
     ::close(pipefd[0]);
 
     int st = 0;
-    if (::waitpid(pid, &st, timed_out ? WNOHANG : 0) == 0 && timed_out) {
+    const bool wait_nonblock = timed_out || (out.size() >= kMaxOut);
+    if (::waitpid(pid, &st, wait_nonblock ? WNOHANG : 0) == 0 && wait_nonblock) {
         ::kill(pid, SIGKILL);
         ::waitpid(pid, &st, 0);
-        rc_out = 124;
-        if (out.empty()) out = "(命令执行超时)";
-        return false;
+        if (timed_out) {
+            rc_out = 124;
+            if (out.empty()) out = "(命令执行超时)";
+            return false;
+        }
     }
     rc_out = WIFEXITED(st) ? WEXITSTATUS(st) : 1;
     return true;
@@ -831,7 +834,7 @@ void reload_desktop_widgets(NativeShellState *ns) {
                             if (!fs::is_regular_file(p, ec)) continue;
                             std::string out;
                             int rc = 1;
-                            if (run_argv_capture({"sha256sum", p}, out, rc) && rc == 0) {
+                            if (run_argv_capture({"sha256sum", "--", p}, out, rc) && rc == 0) {
                                 std::istringstream iss(out);
                                 std::string digest;
                                 if (iss >> digest && digest.size() >= 16) {
@@ -856,14 +859,14 @@ void reload_desktop_widgets(NativeShellState *ns) {
                         }
                         std::vector<std::string> argv;
                         if (has_executable("bsdtar")) {
-                            argv = {"bsdtar", "-a", "-cf", dst.string(), "-C", parent.string()};
+                            argv = {"bsdtar", "-a", "-cf", dst.string(), "-C", parent.string(), "--"};
                             for (const auto &p : paths) {
                                 fs::path pp(p);
                                 if (pp.parent_path() == parent) argv.push_back(pp.filename().string());
                                 else argv.push_back(p);
                             }
                         } else if (has_executable("zip")) {
-                            argv = {"zip", "-rq", dst.string()};
+                            argv = {"zip", "-rq", dst.string(), "--"};
                             for (const auto &p : paths) argv.push_back(p);
                         }
                         std::string out;
@@ -891,6 +894,16 @@ void reload_desktop_widgets(NativeShellState *ns) {
                             if (!valid_src) continue;
                             fs::path dst = src;
                             dst.replace_extension("." + mode);
+                            if (fs::exists(dst, ec)) {
+                                std::string stem = src.stem().string();
+                                for (int idx = 2; idx < 100; ++idx) {
+                                    fs::path cand = src.parent_path() / (stem + " (" + std::to_string(idx) + ")." + mode);
+                                    if (!fs::exists(cand, ec)) {
+                                        dst = cand;
+                                        break;
+                                    }
+                                }
+                            }
                             std::string out;
                             int rc = 1;
                             if (mode == "webp" && has_executable("cwebp")) {

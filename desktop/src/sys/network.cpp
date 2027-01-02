@@ -34,7 +34,7 @@ struct JsIdleCall {
 
 gboolean run_js_idle(gpointer data) {
     std::unique_ptr<JsIdleCall> call(static_cast<JsIdleCall *>(data));
-    if (call->state->shutting_down.load()) return G_SOURCE_REMOVE;
+    if (!call->state || call->state->shutting_down.load()) return G_SOURCE_REMOVE;
     eval_js(call->state->settings_view, call->script);
     eval_js(call->state->monitor_view, call->script);
     if (call->also_bar) {
@@ -532,49 +532,79 @@ bool open_url_in_browser(const std::string &url, const std::string &tag) {
 void sync_process_proxy_env() {
     ProxyConfig cfg = resolve_effective_proxy();
     std::string sig = (cfg.enabled ? "1|" : "0|") + cfg.http_proxy + "|" + cfg.socks_proxy + "|" + cfg.no_proxy;
+    static std::mutex s_proxy_env_mu;
     static std::string last_synced_sig;
 
     const char *vars[] = {
         "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",
         "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"
     };
-    if (!cfg.enabled || (cfg.http_proxy.empty() && cfg.socks_proxy.empty())) {
-        for (const char *v : vars) unsetenv(v);
-        if (sig != last_synced_sig) {
-            last_synced_sig = sig;
-            sync_wine_proxy_settings();
-            if (has_executable("systemctl")) {
-                spawn_argv_detached({"systemctl", "--user", "unset-environment",
-                                     "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",
-                                     "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"});
+
+    bool changed = false;
+    std::vector<std::pair<std::string, std::string>> envs;
+    {
+        std::lock_guard<std::mutex> lk(s_proxy_env_mu);
+        changed = (sig != last_synced_sig);
+        if (!cfg.enabled || (cfg.http_proxy.empty() && cfg.socks_proxy.empty())) {
+            bool any_present = false;
+            for (const char *v : vars) {
+                if (std::getenv(v) != nullptr) {
+                    any_present = true;
+                    break;
+                }
             }
+            if (!changed && !any_present) return;
+            for (const char *v : vars) {
+                if (std::getenv(v) != nullptr) unsetenv(v);
+            }
+            last_synced_sig = sig;
+        } else {
+            envs = build_effective_proxy_envs();
+            bool any_diff = false;
+            for (const auto &kv : envs) {
+                const char *cur = std::getenv(kv.first.c_str());
+                if (!cur || kv.second != cur) {
+                    any_diff = true;
+                    break;
+                }
+            }
+            if (!changed && !any_diff) return;
+            for (const auto &kv : envs) {
+                const char *cur = std::getenv(kv.first.c_str());
+                if (!cur || kv.second != cur) {
+                    setenv(kv.first.c_str(), kv.second.c_str(), 1);
+                }
+            }
+            last_synced_sig = sig;
+        }
+    }
+
+    if (!changed) return;
+    sync_wine_proxy_settings();
+    if (!cfg.enabled || (cfg.http_proxy.empty() && cfg.socks_proxy.empty())) {
+        if (has_executable("systemctl")) {
+            spawn_argv_detached({"systemctl", "--user", "unset-environment",
+                                 "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",
+                                 "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"});
         }
         return;
     }
-    auto envs = build_effective_proxy_envs();
-    for (const auto &kv : envs) {
-        setenv(kv.first.c_str(), kv.second.c_str(), 1);
+    if (has_executable("systemctl")) {
+        spawn_argv_detached({"systemctl", "--user", "import-environment",
+                             "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",
+                             "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"},
+                            envs);
     }
-    if (sig != last_synced_sig) {
-        last_synced_sig = sig;
-        sync_wine_proxy_settings();
-        if (has_executable("systemctl")) {
-            spawn_argv_detached({"systemctl", "--user", "import-environment",
-                                 "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",
-                                 "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"},
-                                envs);
-        }
-        if (has_executable("dbus-update-activation-environment")) {
-            spawn_argv_detached({"dbus-update-activation-environment", "--systemd",
-                                 "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",
-                                 "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"},
-                                envs);
-        }
+    if (has_executable("dbus-update-activation-environment")) {
+        spawn_argv_detached({"dbus-update-activation-environment", "--systemd",
+                             "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",
+                             "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"},
+                            envs);
     }
 }
 
 void push_proxy_config(AppState *state) {
-    if (!state || !state->settings_view) return;
+    if (!state || state->shutting_down.load()) return;
     ProxyConfig cfg = load_proxy_config();
     ProxyConfig eff = resolve_effective_proxy();
     std::string ext_addr = (!cfg.enabled && eff.enabled) ? (!eff.http_proxy.empty() ? eff.http_proxy : eff.socks_proxy) : "";
@@ -607,7 +637,7 @@ void push_proxy_config(AppState *state) {
        << "\"no_proxy\":\"" << json_escape(cfg.no_proxy) << "\","
        << "\"gateway\":\"" << json_escape(gw) << "\""
        << "});";
-    eval_js(state->settings_view, js.str());
+    sys_internal::post_js_to_main(state, js.str(), false);
 }
 
 void update_proxy_config(AppState *state, const std::string &payload) {
@@ -646,7 +676,7 @@ void update_proxy_config(AppState *state, const std::string &payload) {
         << "http_proxy=" << cfg.http_proxy << "\n"
         << "socks_proxy=" << cfg.socks_proxy << "\n"
         << "no_proxy=" << cfg.no_proxy << "\n";
-    write_text_file((sys_internal::config_dir() / "proxy.conf").string(), out.str());
+    write_private_text_file((sys_internal::config_dir() / "proxy.conf").string(), out.str());
     sync_gsettings_proxy(cfg);
     sync_process_proxy_env();
     append_app_log(cfg.enabled
@@ -1027,7 +1057,7 @@ void connect_wifi(AppState *state, const std::string &payload) {
     }
 
     launch_async_task("", [state, ssid, password]() {
-        std::vector<std::string> args = {"nmcli", "dev", "wifi", "connect", ssid};
+        std::vector<std::string> args = {"nmcli", "dev", "wifi", "connect", "--", ssid};
         if (!password.empty()) {
             args.push_back("password");
             args.push_back(password);

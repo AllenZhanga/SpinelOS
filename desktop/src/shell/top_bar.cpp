@@ -1381,5 +1381,21 @@ void sync_clock_state(NativeShellState *ns) {
 
 void native_shell_sync_clock(AppState *state) {
     if (!state || !state->native) return;
-    shell_internal::sync_clock_state(state->native);
+    NativeShellState *ns = state->native;
+    if (g_main_context_is_owner(g_main_context_default())) {
+        shell_internal::sync_clock_state(ns);
+        return;
+    }
+    struct ClockSyncIdle {
+        std::shared_ptr<std::atomic<bool>> alive;
+        NativeShellState *ns = nullptr;
+    };
+    auto *ctx = new ClockSyncIdle{ns->alive, ns};
+    g_idle_add(+[](gpointer d) -> gboolean {
+        std::unique_ptr<ClockSyncIdle> c(static_cast<ClockSyncIdle *>(d));
+        if (c->alive && c->alive->load() && c->ns) {
+            shell_internal::sync_clock_state(c->ns);
+        }
+        return G_SOURCE_REMOVE;
+    }, ctx);
 }

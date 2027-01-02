@@ -93,13 +93,35 @@ inline std::string app_match_text(const std::string &app_id, const std::string &
     return app_id;
 }
 
+inline bool has_token_boundary_match(std::string_view hay_low, std::string_view needle_low) {
+    if (needle_low.empty()) return false;
+    const bool ascii_word = std::all_of(needle_low.begin(), needle_low.end(), [](unsigned char c) {
+        return c < 0x80 && (std::isalnum(c) || c == '-' || c == '.' || c == '_');
+    });
+    if (!ascii_word) {
+        return hay_low.find(needle_low) != std::string_view::npos;
+    }
+    auto is_alnum_ascii = [](unsigned char c) { return c < 0x80 && std::isalnum(c) != 0; };
+    std::size_t pos = 0;
+    while ((pos = hay_low.find(needle_low, pos)) != std::string_view::npos) {
+        const bool left_ok = (pos == 0) || !is_alnum_ascii(static_cast<unsigned char>(hay_low[pos - 1]));
+        const std::size_t end = pos + needle_low.size();
+        const bool right_ok = (end == hay_low.size()) || !is_alnum_ascii(static_cast<unsigned char>(hay_low[end]));
+        if (left_ok && right_ok) return true;
+        ++pos;
+    }
+    return false;
+}
+
 inline bool matches_term(const std::string &app_id, const std::string &title, std::string_view term) {
     const auto needle = lowercase(trim(term));
     if (needle.empty() || (is_proton_app_id(app_id) && needle == "steam")) return false;
+    const auto low_app_id = lowercase(trim(app_id));
+    if (needle == "steam" && low_app_id == "steamwebhelper") return true;
     const auto text = is_generic_proton_app_id(app_id)
         ? title
         : (uses_title_for_identity(app_id) ? (app_id.empty() ? title : (app_id + " " + title)) : app_id);
-    return lowercase(text).find(needle) != std::string::npos;
+    return has_token_boundary_match(lowercase(text), needle);
 }
 
 struct DockWindowMatchInput {
