@@ -49,8 +49,43 @@ else:
     record = root / 'record.json'
     env = dict(os.environ, PATH=str(docker.parent) + os.pathsep + os.environ['PATH'],
                SPINEL_BUILD_VERSION='0.1.42-deadbee', RECORD=str(record))
+    # Default invocation keeps empty stdin context and standard test/compression flags.
     subprocess.run(['bash', str(checkout / 'scripts/build-iso.sh')], cwd=root, env=env, check=True)
     result = json.loads(record.read_text())
     assert 'run' in result, result
+    assert 'SPINEL_ISO_SKIP_TESTS=0' in result['run']
+    assert 'SPINEL_ISO_FAST=0' in result['run']
+    assert 'SPINEL_ISO_CLEAN_BUILD=0' in result['run']
+    assert 'SPINEL_ISO_CTEST_JOBS=4' in result['run']
+    assert not any(a.startswith('SPINEL_ISO_ZSTD_LEVEL=') for a in result['run'])
     assert (checkout / '.cache/pacman').is_dir()
+
+    # --fast enables fast zstd level default and skips CTest unless --with-tests is supplied.
+    subprocess.run(['bash', str(checkout / 'scripts/build-iso.sh'), '--fast'], cwd=root, env=env, check=True)
+    fast_res = json.loads(record.read_text())['run']
+    assert 'SPINEL_ISO_FAST=1' in fast_res and 'SPINEL_ISO_SKIP_TESTS=1' in fast_res, fast_res
+
+    subprocess.run(['bash', str(checkout / 'scripts/build-iso.sh'), '--fast', '--with-tests'], cwd=root, env=env, check=True)
+    fast_test_res = json.loads(record.read_text())['run']
+    assert 'SPINEL_ISO_FAST=1' in fast_test_res and 'SPINEL_ISO_SKIP_TESTS=0' in fast_test_res, fast_test_res
+
+    subprocess.run(['bash', str(checkout / 'scripts/build-iso.sh'), '--clean', '--skip-tests', '--zstd-level', '6', '-j', '8'],
+                   cwd=root, env=env, check=True)
+    custom_res = json.loads(record.read_text())['run']
+    assert 'SPINEL_ISO_CLEAN_BUILD=1' in custom_res
+    assert 'SPINEL_ISO_SKIP_TESTS=1' in custom_res
+    assert 'SPINEL_ISO_ZSTD_LEVEL=6' in custom_res
+    assert 'SPINEL_ISO_CTEST_JOBS=8' in custom_res
+
+    # Invalid compression level must fail fast before invoking Docker.
+    record.unlink()
+    bad = subprocess.run(['bash', str(checkout / 'scripts/build-iso.sh'), '--zstd-level', '99'],
+                         cwd=root, env=env, capture_output=True, text=True)
+    assert bad.returncode != 0 and not record.exists(), bad
+
+    # --help prints usage and exits 0 without invoking Docker.
+    help_res = subprocess.run(['bash', str(checkout / 'scripts/build-iso.sh'), '--help'],
+                              cwd=root, env=env, capture_output=True, text=True)
+    assert help_res.returncode == 0 and '--fast' in help_res.stdout and not record.exists(), help_res
+
     print('PASS empty stdin context with 48 GiB sparse artifacts; Dockerfile bytes:', result['dockerfile_bytes'])

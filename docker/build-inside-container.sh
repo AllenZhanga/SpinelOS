@@ -6,16 +6,38 @@ WORKSPACE="${WORKSPACE:-/workspace}"
 source "${WORKSPACE}/scripts/manifest.env"
 PROFILE_DIR="/tmp/spinel-archiso-profile"
 WORK_DIR="/tmp/spinel-archiso-work"
-BUILD_DIR="/tmp/spinel-shell-build"
+BUILD_DIR="${SPINEL_ISO_BUILD_DIR:-${WORKSPACE}/build/iso-linux-amd64}"
 OUT_DIR="${WORKSPACE}/out"
 
-rm -rf "${PROFILE_DIR}" "${WORK_DIR}" "${BUILD_DIR}"
+if [ -n "${SPINEL_ISO_ZSTD_LEVEL:-}" ]; then
+  SFS_ZSTD_LEVEL="${SPINEL_ISO_ZSTD_LEVEL}"
+elif [ "${SPINEL_ISO_FAST:-0}" = "1" ]; then
+  SFS_ZSTD_LEVEL=3
+else
+  SFS_ZSTD_LEVEL=10
+fi
+if ! [[ "${SFS_ZSTD_LEVEL}" =~ ^([1-9]|1[0-9]|2[0-2])$ ]]; then
+  echo "[ERROR] Invalid SquashFS zstd compression level: ${SFS_ZSTD_LEVEL}" >&2
+  exit 2
+fi
+
+rm -rf "${PROFILE_DIR}" "${WORK_DIR}"
+if [ "${SPINEL_ISO_CLEAN_BUILD:-0}" = "1" ]; then
+  rm -rf "${BUILD_DIR}"
+elif [ -f "${BUILD_DIR}/CMakeCache.txt" ] && ! grep -Fq "CMAKE_HOME_DIRECTORY:INTERNAL=${WORKSPACE}/desktop" "${BUILD_DIR}/CMakeCache.txt"; then
+  rm -rf "${BUILD_DIR}"
+fi
 mkdir -p "${OUT_DIR}"
 
 echo "[1/5] Building custom C++20 Wayland Desktop Shell (spinel-shell)..."
 cmake -S "${WORKSPACE}/desktop" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release
 cmake --build "${BUILD_DIR}" -j"$(nproc)"
-ctest --test-dir "${BUILD_DIR}" --output-on-failure --repeat until-pass:2
+if [ "${SPINEL_ISO_SKIP_TESTS:-0}" = "1" ]; then
+  echo "    -> Skipping CTest suite (SPINEL_ISO_SKIP_TESTS=1)"
+else
+  CTEST_JOBS="${SPINEL_ISO_CTEST_JOBS:-4}"
+  ctest --test-dir "${BUILD_DIR}" -j"${CTEST_JOBS}" --output-on-failure --repeat until-pass:2
+fi
 
 echo "[2/5] Preparing ArchISO profile from releng..."
 cp -r /usr/share/archiso/configs/releng "${PROFILE_DIR}"
@@ -239,7 +261,6 @@ iso_label="SPINELOS_$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y%m)"
 iso_publisher="Spinel OS <https://github.com/AllenZhanga/SpinelOS>"
 iso_application="Spinel OS Live ISO"
 airootfs_image_type="squashfs"
-airootfs_image_tool_options=('-comp' 'zstd' '-Xcompression-level' '10' '-b' '256K')
 file_permissions["/etc/sudoers.d/gamer"]="0:0:0440"
 file_permissions["/usr/local/bin/start-spinel-desktop"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-greeter-session"]="0:0:0755"
@@ -272,8 +293,9 @@ file_permissions["/usr/local/bin/spinel-screenshot"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-screenshot-editor"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-lock"]="0:0:0755"
 EOF
+printf "airootfs_image_tool_options=('-comp' 'zstd' '-Xcompression-level' '%s' '-b' '256K')\n" "${SFS_ZSTD_LEVEL}" >> "${PROFILE_DIR}/profiledef.sh"
 
-echo "[5/5] Building ISO via mkarchiso..."
+echo "[5/5] Building ISO via mkarchiso (zstd level ${SFS_ZSTD_LEVEL})..."
 mkarchiso -v -w "${WORK_DIR}" -o "${OUT_DIR}" "${PROFILE_DIR}"
 
 echo "[6/6] Exporting package & GPL/open-source license manifest..."
