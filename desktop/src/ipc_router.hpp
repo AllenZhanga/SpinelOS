@@ -27,14 +27,12 @@ struct IpcHostActions {
     void (*open_settings)(AppState *, const std::string &tab) = nullptr;
     void (*open_welcome)(AppState *) = nullptr;
     void (*close_welcome)(AppState *) = nullptr;
-    void (*open_guide)(AppState *) = nullptr;
-    void (*close_guide)(AppState *, bool persist_dismiss) = nullptr;
+    void (*open_quick_ai)(AppState *) = nullptr;
     void (*open_doctor)(AppState *) = nullptr;
     void (*open_monitor)(AppState *, const std::string &tab) = nullptr;
     void (*open_drop)(AppState *, const std::string &payload) = nullptr;
     void (*drop_action)(AppState *, const std::string &action, const std::string &payload) = nullptr;
     void (*open_surface)(AppState *, const std::string &surface_id) = nullptr;
-    void (*run_intent)(AppState *, const std::string &query, const std::string &mode) = nullptr;
     void (*surface_get)(AppState *, const std::string &surface_id) = nullptr;
     void (*surface_submit)(AppState *, const std::string &payload) = nullptr;
     void (*batch_undo)(AppState *, const std::string &undo_id) = nullptr;

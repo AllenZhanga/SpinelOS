@@ -1,6 +1,6 @@
 #include "shell_internal.hpp"
 #include "shell/agent_island.hpp"
-#include "shell/desktop_widgets.hpp"
+#include "shell/quick_ai.hpp"
 #include "shell/sni_tray.hpp"
 #include "shell/xembed_tray.hpp"
 #include "shell/sandbox_pip.hpp"
@@ -1496,7 +1496,6 @@ void shutdown_native_shell(AppState *state) {
         g_object_unref(ns->system_bus);
         ns->system_bus = nullptr;
     }
-    shell_internal::shutdown_desktop_widgets(ns);
     shutdown_sandbox_pip(ns);
     shell_internal::shutdown_agent_island(ns);
     spinel::ai::stop_agent_bus_server();
@@ -1818,6 +1817,11 @@ void native_shell_sync_theme(AppState *state) {
 void native_shell_sync_sandbox(AppState *state, const std::string &action) {
     if (!state || !state->native) return;
     sandbox_pip_sync_action(state->native, action);
+}
+
+void native_shell_open_quick_ai(AppState *state) {
+    if (!state || !state->native) return;
+    shell_internal::open_quick_ai_window(state->native);
 }
 
 void native_shell_sync_wallpaper(AppState *state) {

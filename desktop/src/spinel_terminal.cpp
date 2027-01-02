@@ -1,10 +1,13 @@
 #include "common.hpp"
+#include "ai/llm_http.hpp"
+#include "spinel_dialog.hpp"
 
 #include <gtk/gtk.h>
 #include <vte/vte.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -12,7 +15,9 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -608,6 +613,8 @@ void on_vte_termprop_changed(VteTerminal *vte, const char *prop_name, gpointer u
     }
 }
 
+void diagnose_terminal_error(TermWin *w);
+
 void on_vte_ctx_action(GtkButton *btn, gpointer user_data) {
     auto *w = static_cast<TermWin *>(user_data);
     if (w->ctx_popover) gtk_popover_popdown(GTK_POPOVER(w->ctx_popover));
@@ -625,6 +632,8 @@ void on_vte_ctx_action(GtkButton *btn, gpointer user_data) {
         vte_terminal_reset(tab->vte, FALSE, TRUE);
     } else if (a == "search") {
         toggle_search(w, true);
+    } else if (a == "ai-diagnose") {
+        diagnose_terminal_error(w);
     } else if (a == "zoom-reset") {
         set_zoom(w, 1.0);
     } else if (a == "close-tab" && tab) {
@@ -636,6 +645,215 @@ void on_vte_ctx_action(GtkButton *btn, gpointer user_data) {
 }
 
 void add_tab(TermWin *w, const std::string &cwd, const std::vector<std::string> &cmd_argv = {});
+
+std::string capture_recent_vte_lines(VteTerminal *vte, int max_lines = 36) {
+    if (!vte) return {};
+    glong col = 0;
+    glong row = 0;
+    vte_terminal_get_cursor_position(vte, &col, &row);
+    glong start_row = std::max<glong>(0, row - 80);
+    glong end_row = row + 2;
+    g_autofree char *raw = vte_terminal_get_text_range_format(
+        vte, VTE_FORMAT_TEXT, start_row, 0, end_row, 1024, nullptr);
+    if (!raw || !*raw) return {};
+
+    std::vector<std::string> lines;
+    std::istringstream iss(raw);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!trim_copy(line).empty()) lines.push_back(line);
+    }
+    if (lines.empty()) return {};
+    if (static_cast<int>(lines.size()) > max_lines) {
+        lines.erase(lines.begin(), lines.end() - max_lines);
+    }
+    std::ostringstream oss;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        if (i > 0) oss << '\n';
+        oss << lines[i];
+    }
+    std::string res = oss.str();
+    if (res.size() > 6000) res = res.substr(res.size() - 6000);
+    return res;
+}
+
+std::string extract_first_suggested_command(const std::string &md) {
+    auto fence = md.find("```");
+    if (fence != std::string::npos) {
+        auto nl = md.find('\n', fence + 3);
+        auto end = (nl != std::string::npos) ? md.find("```", nl + 1) : std::string::npos;
+        if (nl != std::string::npos && end != std::string::npos && end > nl + 1) {
+            std::istringstream iss(md.substr(nl + 1, end - nl - 1));
+            std::string line;
+            while (std::getline(iss, line)) {
+                std::string t = trim_copy(line);
+                if (!t.empty() && t.front() != '#') return t;
+            }
+        }
+    }
+    return {};
+}
+
+void diagnose_terminal_error(TermWin *w) {
+    TermTab *tab = active_tab(w);
+    if (!w || !tab || !tab->vte) return;
+    std::string snippet = capture_recent_vte_lines(tab->vte, 36);
+    if (snippet.empty()) {
+        spinel_show_alert(w->window, "终端输出为空", "当前终端缓冲区没有可诊断的文本输出。");
+        return;
+    }
+
+    GtkWindow *dlg = GTK_WINDOW(gtk_window_new());
+    gtk_window_set_title(dlg, "AI 终端报错诊断");
+    gtk_window_set_transient_for(dlg, w->window);
+    gtk_window_set_default_size(dlg, 580, 400);
+    gtk_window_set_resizable(dlg, TRUE);
+
+    GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_margin_top(root, 14);
+    gtk_widget_set_margin_bottom(root, 14);
+    gtk_widget_set_margin_start(root, 16);
+    gtk_widget_set_margin_end(root, 16);
+
+    GtkWidget *hdr = gtk_label_new("正在分析当前终端最近输出（仅展示建议，绝不自动执行命令）…");
+    gtk_widget_set_halign(hdr, GTK_ALIGN_START);
+    gtk_label_set_wrap(GTK_LABEL(hdr), TRUE);
+    gtk_box_append(GTK_BOX(root), hdr);
+
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_widget_set_vexpand(scroll, TRUE);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+    GtkWidget *tv = gtk_text_view_new();
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(tv), FALSE);
+    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(tv), GTK_WRAP_WORD_CHAR);
+    gtk_text_view_set_left_margin(GTK_TEXT_VIEW(tv), 8);
+    gtk_text_view_set_right_margin(GTK_TEXT_VIEW(tv), 8);
+    gtk_text_view_set_top_margin(GTK_TEXT_VIEW(tv), 6);
+    gtk_text_view_set_bottom_margin(GTK_TEXT_VIEW(tv), 6);
+    gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(tv)), "分析中…", -1);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), tv);
+    gtk_box_append(GTK_BOX(root), scroll);
+
+    GtkWidget *footer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(footer, GTK_ALIGN_END);
+    GtkWidget *fill_btn = gtk_button_new_with_label("填入命令（不自动执行）");
+    gtk_widget_set_visible(fill_btn, FALSE);
+    GtkWidget *copy_btn = gtk_button_new_with_label("复制诊断结果");
+    gtk_widget_add_css_class(copy_btn, "suggested-action");
+    gtk_widget_set_sensitive(copy_btn, FALSE);
+    GtkWidget *close_btn = gtk_button_new_with_label("关闭");
+    gtk_box_append(GTK_BOX(footer), fill_btn);
+    gtk_box_append(GTK_BOX(footer), copy_btn);
+    gtk_box_append(GTK_BOX(footer), close_btn);
+    gtk_box_append(GTK_BOX(root), footer);
+
+    struct DiagCtx {
+        GtkWindow *dlg = nullptr;
+        GtkLabel *hdr = nullptr;
+        GtkTextBuffer *buf = nullptr;
+        GtkWidget *fill_btn = nullptr;
+        GtkWidget *copy_btn = nullptr;
+        GWeakRef vte_ref;
+        std::string full_text;
+        std::string suggested_cmd;
+        std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
+
+        explicit DiagCtx(VteTerminal *vte) { g_weak_ref_init(&vte_ref, vte); }
+        ~DiagCtx() { g_weak_ref_clear(&vte_ref); }
+    };
+    auto *dctx = new DiagCtx(tab->vte);
+    dctx->dlg = dlg;
+    dctx->hdr = GTK_LABEL(hdr);
+    dctx->buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(tv));
+    dctx->fill_btn = fill_btn;
+    dctx->copy_btn = copy_btn;
+
+    auto on_copy = +[](GtkButton *, gpointer d) {
+        auto *c = static_cast<DiagCtx *>(d);
+        if (!c || c->full_text.empty()) return;
+        if (GdkDisplay *disp = gdk_display_get_default()) {
+            gdk_clipboard_set_text(gdk_display_get_clipboard(disp), c->full_text.c_str());
+        }
+        gtk_label_set_text(c->hdr, "✓ 已复制诊断结果到剪贴板。");
+    };
+    auto on_fill = +[](GtkButton *, gpointer d) {
+        auto *c = static_cast<DiagCtx *>(d);
+        if (!c || c->suggested_cmd.empty()) return;
+        g_autoptr(VteTerminal) vte = VTE_TERMINAL(g_weak_ref_get(&c->vte_ref));
+        if (vte) {
+            vte_terminal_feed_child(vte, c->suggested_cmd.c_str(), static_cast<gssize>(c->suggested_cmd.size()));
+            gtk_widget_grab_focus(GTK_WIDGET(vte));
+        }
+        gtk_window_close(c->dlg);
+    };
+    g_signal_connect(copy_btn, "clicked", G_CALLBACK(on_copy), dctx);
+    g_signal_connect(fill_btn, "clicked", G_CALLBACK(on_fill), dctx);
+    g_signal_connect(close_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
+        gtk_window_close(static_cast<DiagCtx *>(d)->dlg);
+    }), dctx);
+
+    GtkEventController *keys = gtk_event_controller_key_new();
+    auto on_key = +[](GtkEventControllerKey *, guint key, guint, GdkModifierType, gpointer d) -> gboolean {
+        if (key == GDK_KEY_Escape) {
+            gtk_window_close(static_cast<DiagCtx *>(d)->dlg);
+            return TRUE;
+        }
+        return FALSE;
+    };
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(on_key), dctx);
+    gtk_widget_add_controller(GTK_WIDGET(dlg), keys);
+
+    g_signal_connect(dlg, "destroy", G_CALLBACK(+[](GtkWidget *, gpointer d) {
+        auto *c = static_cast<DiagCtx *>(d);
+        c->alive->store(false);
+        delete c;
+    }), dctx);
+
+    gtk_window_set_child(dlg, root);
+    gtk_window_present(dlg);
+
+    struct BgReply {
+        DiagCtx *c;
+        std::shared_ptr<std::atomic<bool>> alive;
+        bool ok;
+        std::string content;
+        std::string err;
+    };
+    auto alive = dctx->alive;
+    std::string cwd = get_tab_cwd(tab);
+    std::thread([dctx, alive, cwd, snippet]() {
+        auto cfg = spinel::ai::load_llm_client_config();
+        cfg.timeout_ms = std::max(cfg.timeout_ms, 20000);
+        auto *rep = new BgReply{dctx, alive, false, "", ""};
+        const std::string sys =
+            "你是资深 Arch Linux / Wayland / 全栈排障专家。根据用户终端最近输出，用简洁简体中文给出：\n"
+            "1. 直接原因（1-2句话）\n"
+            "2. 建议修复命令（把最核心的一条安全修复命令放在 ```bash 代码块中，方便用户核对后手动执行）。\n"
+            "直击重点，不写废话。";
+        const std::string user_msg = "当前目录: " + cwd + "\n\n最近终端输出:\n" + snippet;
+        rep->ok = spinel::ai::call_openai_chat_simple(cfg, sys, user_msg, 1024, rep->content, rep->err);
+        g_idle_add(+[](gpointer p) -> gboolean {
+            std::unique_ptr<BgReply> r(static_cast<BgReply *>(p));
+            if (!r->alive->load()) return G_SOURCE_REMOVE;
+            if (!r->ok) {
+                gtk_label_set_text(r->c->hdr, ("⚠ 诊断失败: " + r->err).c_str());
+                gtk_text_buffer_set_text(r->c->buf, r->err.c_str(), -1);
+                return G_SOURCE_REMOVE;
+            }
+            r->c->full_text = trim_copy(r->content);
+            r->c->suggested_cmd = extract_first_suggested_command(r->c->full_text);
+            gtk_text_buffer_set_text(r->c->buf, r->c->full_text.c_str(), -1);
+            gtk_widget_set_sensitive(r->c->copy_btn, TRUE);
+            if (!r->c->suggested_cmd.empty()) {
+                gtk_widget_set_visible(r->c->fill_btn, TRUE);
+                gtk_widget_set_tooltip_text(r->c->fill_btn, ("将填入: " + r->c->suggested_cmd).c_str());
+            }
+            gtk_label_set_text(r->c->hdr, "✓ 诊断完成（核对无误后再手动回车执行）");
+            return G_SOURCE_REMOVE;
+        }, rep);
+    }).detach();
+}
 
 void on_vte_ctx_new_tab(GtkButton *, gpointer user_data) {
     auto *w = static_cast<TermWin *>(user_data);
@@ -674,6 +892,7 @@ void on_vte_right_click(GtkGestureClick *gesture, int, double x, double y, gpoin
         gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
         add_btn("新建标签页  (Ctrl+T)", nullptr, G_CALLBACK(on_vte_ctx_new_tab));
         add_btn("查找内容  (Ctrl+F)", "search", G_CALLBACK(on_vte_ctx_action));
+        add_btn("✦ AI 诊断最近报错  (Ctrl+Shift+D)", "ai-diagnose", G_CALLBACK(on_vte_ctx_action));
         add_btn("重置缩放  (Ctrl+0)", "zoom-reset", G_CALLBACK(on_vte_ctx_action));
         gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
         add_btn("关闭当前标签页  (Ctrl+W)", "close-tab", G_CALLBACK(on_vte_ctx_action));
@@ -884,6 +1103,10 @@ gboolean on_win_key_pressed(GtkEventControllerKey *, guint keyval, guint, GdkMod
         if (TermTab *cur = active_tab(w); cur && cur->vte) {
             vte_terminal_select_all(cur->vte);
         }
+        return TRUE;
+    }
+    if (shift && (keyval == GDK_KEY_D || keyval == GDK_KEY_d)) {
+        diagnose_terminal_error(w);
         return TRUE;
     }
     if (shift && (keyval == GDK_KEY_N || keyval == GDK_KEY_n)) {

@@ -5,7 +5,6 @@
 #include "ai/os_atomics.hpp"
 #include "common.hpp"
 #include "desktop_apps.hpp"
-#include "desktop_widgets_model.hpp"
 #include "native_shell.hpp"
 #include "sandbox_manager.hpp"
 #include "steam_library.hpp"
@@ -298,7 +297,7 @@ bool dispatch_ipc_command(AppState *state,
         static const char *kSandboxBlockedExact[] = {
             "store:open", "store:cancel", "games:open", "games:scan", "games:rescan",
             "installer:open", "installer:scan-disks", "installer:start", "welcome:open",
-            "welcome:complete", "guide:open", "guide:dismiss", "guide:close", "guide:status",
+            "welcome:complete",
             "doctor:open", "doctor:run", "cc:toggle", "cc:close",
             "power:reboot", "power:shutdown", "system:lock", "system:suspend",
             "system:idle-lock:on", "system:idle-lock:off", "system:audio-mute-toggle",
@@ -367,18 +366,10 @@ bool dispatch_ipc_command(AppState *state,
             mark_welcome_completed();
             if (a.close_welcome) a.close_welcome(s);
         }},
-        {"guide:open", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
+        {"ai:quick-action", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
             native_shell_set_cc_visible(s, false);
-            if (a.open_guide) a.open_guide(s);
-        }},
-        {"guide:dismiss", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
-            if (a.close_guide) a.close_guide(s, true);
-        }},
-        {"guide:close", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
-            if (a.close_guide) a.close_guide(s, false);
-        }},
-        {"guide:status", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
-            if (a.ai_engine_action) a.ai_engine_action(s, "guide_status", "");
+            if (a.open_quick_ai) a.open_quick_ai(s);
+            else native_shell_open_quick_ai(s);
         }},
         {"launch:terminal", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
             native_shell_set_cc_visible(s, false);
@@ -840,9 +831,6 @@ bool dispatch_ipc_command(AppState *state,
             std::string kv = (nl != std::string::npos) ? body.substr(nl + 1) : body;
             if (a.ai_engine_action) a.ai_engine_action(s, "test", kv);
         }},
-        {"ai:surface-demo", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
-            if (a.run_intent) a.run_intent(s, "", "demo");
-        }},
         {"surface:submit", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
             std::string body = r.legacy_raw;
             auto nl = body.find('\n');
@@ -903,10 +891,14 @@ bool dispatch_ipc_command(AppState *state,
             sandbox_session_action(s, "toggle-pip");
         }},
         {"sandbox:diff", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
-            if (a.run_intent) a.run_intent(s, "", "sandbox-diff");
+            std::string sid, err;
+            if (spinel::ai::present_sandbox_merge_surface(false, &sid, &err) && !sid.empty() && a.open_surface) {
+                a.open_surface(s, sid);
+            }
         }},
-        {"sandbox:diff:async", +[](AppState *s, const IpcRequest &, const IpcHostActions &a) {
-            if (a.run_intent) a.run_intent(s, "async", "sandbox-diff");
+        {"sandbox:diff:async", +[](AppState *, const IpcRequest &, const IpcHostActions &) {
+            std::string sid, err;
+            (void)spinel::ai::present_sandbox_merge_surface(true, &sid, &err);
         }},
         {"sandbox:app-add", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
             add_sandbox_app_ipc(s, r.legacy_raw);
@@ -1018,12 +1010,6 @@ bool dispatch_ipc_command(AppState *state,
         }},
         {"clip:clear", +[](AppState *, const IpcRequest &, const IpcHostActions &) {
             clear_clipboard_history();
-        }},
-        {"widget:clear", +[](AppState *, const IpcRequest &, const IpcHostActions &) {
-            spinel::widgets::clear_desktop_widgets();
-        }},
-        {"launcher:open-widget", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
-            native_shell_open_launcher_with_prefix(s, "微件 ");
         }},
         {"workspace:next", +[](AppState *, const IpcRequest &, const IpcHostActions &a) {
             if (a.workspace_step) a.workspace_step(1);
@@ -1264,12 +1250,6 @@ bool dispatch_ipc_command(AppState *state,
         {"surface:get:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
             if (a.surface_get) a.surface_get(s, arg_or_param(r, "surface:get:", {"id"}));
         }},
-        {"intent:ask:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
-            if (a.run_intent) a.run_intent(s, arg_or_param(r, "intent:ask:", {"query", "q"}), "ask");
-        }},
-        {"intent:handoff:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
-            if (a.run_intent) a.run_intent(s, arg_or_param(r, "intent:handoff:", {"query", "q"}), "handoff");
-        }},
         {"batch:undo:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
             if (a.batch_undo) a.batch_undo(s, arg_or_param(r, "batch:undo:", {"id"}));
         }},
@@ -1317,29 +1297,6 @@ bool dispatch_ipc_command(AppState *state,
             if (idx1 >= 1 && a.workspace_switch) {
                 a.workspace_switch(idx1);
             }
-        }},
-        {"widget:add:", +[](AppState *, const IpcRequest &r, const IpcHostActions &) {
-            std::string kind = arg_or_param(r, "widget:add:", {"kind", "id"});
-            if (kind.empty()) kind = "system_hud";
-            spinel::widgets::upsert_desktop_widget(spinel::widgets::make_preset_widget(kind));
-        }},
-        {"widget:forge:", +[](AppState *, const IpcRequest &r, const IpcHostActions &) {
-            std::string prompt = arg_or_param(r, "widget:forge:", {"prompt", "query", "text"});
-            if (prompt.empty()) return;
-            auto spec = spinel::widgets::forge_widget_from_natural_language(prompt);
-            spinel::widgets::upsert_desktop_widget(spec);
-            if (spec.kind == "sticky_note") {
-                std::string ctl = fs::exists("/usr/local/bin/spinel-agent-ctl")
-                    ? "/usr/local/bin/spinel-agent-ctl"
-                    : (has_executable("spinel-agent-ctl") ? "spinel-agent-ctl" : "");
-                if (!ctl.empty()) {
-                    spawn_argv_detached({ctl, "widget-forge", "--id", spec.id, prompt});
-                }
-            }
-        }},
-        {"widget:remove:", +[](AppState *, const IpcRequest &r, const IpcHostActions &) {
-            std::string id = arg_or_param(r, "widget:remove:", {"id"});
-            if (!id.empty()) spinel::widgets::remove_desktop_widget(id);
         }},
         {"drop:share:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &a) {
             native_shell_set_cc_visible(s, false);

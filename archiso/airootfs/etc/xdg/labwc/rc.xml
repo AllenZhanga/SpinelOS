@@ -51,6 +51,9 @@
     <keybind key="A-space">
       <action name="Execute" command="spinel-shell --launcher" />
     </keybind>
+    <keybind key="A-S-a">
+      <action name="Execute" command="spinel-shell --quick-ai" />
+    </keybind>
     <keybind key="XF86AudioRaiseVolume">
       <action name="Execute" command="spinel-shell --osd volume-up" />
     </keybind>

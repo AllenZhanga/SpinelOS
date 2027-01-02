@@ -38,7 +38,7 @@ if(SPINEL_BUILD_SHELL OR SPINEL_BUILD_WEBUI OR SPINEL_BUILD_SANDBOX OR BUILD_TES
     pkg_check_modules(ZLIB REQUIRED IMPORTED_TARGET zlib)
     pkg_check_modules(TURBOJPEG REQUIRED IMPORTED_TARGET libturbojpeg)
 endif()
-if(SPINEL_BUILD_WEBUI OR SPINEL_BUILD_AGENT_TOOLS OR BUILD_TESTING)
+if(SPINEL_BUILD_SHELL OR SPINEL_BUILD_WEBUI OR SPINEL_BUILD_SCREENSHOT OR SPINEL_BUILD_TERMINAL OR SPINEL_BUILD_AGENT_TOOLS OR BUILD_TESTING)
     find_package(CURL REQUIRED)
 endif()
 if(SPINEL_BUILD_SHELL OR SPINEL_BUILD_SANDBOX)
@@ -80,13 +80,12 @@ add_library(spinel-ai-core STATIC EXCLUDE_FROM_ALL
     src/ai/task_inbox.cpp
     src/ai/surface_spec.cpp
     src/ai/agent_bus_client.cpp
-    src/desktop_widgets_model.cpp
 )
 target_include_directories(spinel-ai-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(spinel-ai-core PUBLIC spinel-common)
 target_compile_options(spinel-ai-core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -O2>)
 
-if(SPINEL_BUILD_WEBUI OR SPINEL_BUILD_AGENT_TOOLS OR BUILD_TESTING)
+if(SPINEL_BUILD_SHELL OR SPINEL_BUILD_WEBUI OR SPINEL_BUILD_SCREENSHOT OR SPINEL_BUILD_TERMINAL OR SPINEL_BUILD_AGENT_TOOLS OR BUILD_TESTING)
 add_library(spinel-ai-http STATIC EXCLUDE_FROM_ALL
     src/ai/llm_http.cpp
 )
@@ -232,7 +231,7 @@ add_executable(spinel-shell
     src/shell/sni_tray.cpp
     src/shell/xembed_tray.cpp
     src/shell/desktop_monitors.cpp
-    src/shell/desktop_widgets.cpp
+    src/shell/quick_ai.cpp
     src/shell/dock.cpp
     src/shell/launcher.cpp
     src/shell/shell_css.cpp
@@ -267,7 +266,7 @@ target_include_directories(spinel-shell PRIVATE
 
 target_link_libraries(spinel-shell PRIVATE
     spinel-ime-control-client
-    spinel-ai-core
+    spinel-ai-http
     PkgConfig::GTK4
     PkgConfig::GIO_UNIX
     PkgConfig::LAYER_SHELL
@@ -325,7 +324,6 @@ add_executable(spinel-webui
     src/app_store.cpp
     src/theme_manager.cpp
     src/spinel_dialog.cpp
-    src/ai/intent_engine.cpp
     src/ai/os_atomics.cpp
 )
 
@@ -377,16 +375,18 @@ add_custom_command(OUTPUT "${SHOT_RESOURCE_SOURCE}"
 add_executable(spinel-screenshot-editor
     src/spinel_screenshot_editor.cpp src/screenshot/document.cpp src/screenshot/selection.cpp src/screenshot/ocr.cpp src/screenshot/pin.cpp src/spinel_dialog.cpp
     "${SHOT_RESOURCE_SOURCE}")
-target_link_libraries(spinel-screenshot-editor PRIVATE PkgConfig::GTK4 PkgConfig::PANGOCAIRO PkgConfig::LAYER_SHELL)
+target_link_libraries(spinel-screenshot-editor PRIVATE spinel-ai-http PkgConfig::GTK4 PkgConfig::PANGOCAIRO PkgConfig::LAYER_SHELL)
 target_compile_options(spinel-screenshot-editor PRIVATE -Wall -Wextra)
 endif()
 
 if(SPINEL_BUILD_TERMINAL)
 add_executable(spinel-terminal
     src/spinel_terminal.cpp
+    src/spinel_dialog.cpp
 )
 
 target_link_libraries(spinel-terminal PRIVATE
+    spinel-ai-http
     PkgConfig::GTK4
     PkgConfig::VTE4
 )

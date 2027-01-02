@@ -1,12 +1,16 @@
 #include "screenshot/ocr.hpp"
+#include "ai/llm_http.hpp"
 #include "common.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <set>
 #include <sstream>
+#include <thread>
 #include <vector>
 
 namespace spinel::shot {
@@ -260,23 +264,133 @@ void show_ocr_result_dialog(GtkWindow *parent, const std::string &text, bool cop
 
     GtkWidget *btn_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_set_halign(btn_row, GTK_ALIGN_END);
+    GtkWidget *trans_btn = gtk_button_new_with_label("AI 翻译");
+    gtk_widget_set_tooltip_text(trans_btn, "按需调用已配置的轻模型，将识别结果自动中英互译");
+    GtkWidget *explain_btn = gtk_button_new_with_label("AI 解释报错");
+    gtk_widget_set_tooltip_text(explain_btn, "按需解析截图中的终端报错或代码异常，给出原因和修复建议");
     GtkWidget *copy_btn = gtk_button_new_with_label("复制全部文字");
     gtk_widget_add_css_class(copy_btn, "suggested-action");
     GtkWidget *close_btn = gtk_button_new_with_label("关闭");
+    gtk_box_append(GTK_BOX(btn_row), trans_btn);
+    gtk_box_append(GTK_BOX(btn_row), explain_btn);
     gtk_box_append(GTK_BOX(btn_row), copy_btn);
     gtk_box_append(GTK_BOX(btn_row), close_btn);
     gtk_box_append(GTK_BOX(root), btn_row);
 
-    struct CopyCtx {
+    struct OcrDlgCtx {
         GtkTextBuffer *buf = nullptr;
         GtkLabel *hdr = nullptr;
+        GtkWidget *trans_btn = nullptr;
+        GtkWidget *explain_btn = nullptr;
+        std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
     };
-    auto *cctx = new CopyCtx{buf, GTK_LABEL(hdr)};
-    g_object_set_data_full(G_OBJECT(copy_btn), "ocr-copy-ctx", cctx, +[](gpointer p) {
-        delete static_cast<CopyCtx *>(p);
+    auto *cctx = new OcrDlgCtx{buf, GTK_LABEL(hdr), trans_btn, explain_btn};
+    g_object_set_data_full(G_OBJECT(dlg), "ocr-dlg-ctx", cctx, +[](gpointer p) {
+        auto *c = static_cast<OcrDlgCtx *>(p);
+        c->alive->store(false);
+        delete c;
     });
-    auto on_copy_clicked = +[](GtkButton *btn, gpointer) {
-        auto *c = static_cast<CopyCtx *>(g_object_get_data(G_OBJECT(btn), "ocr-copy-ctx"));
+
+    auto on_trans_clicked = +[](GtkButton *, gpointer d) {
+        auto *c = static_cast<OcrDlgCtx *>(d);
+        if (!c || !c->buf) return;
+        GtkTextIter s0;
+        GtkTextIter s1;
+        gtk_text_buffer_get_bounds(c->buf, &s0, &s1);
+        g_autofree char *raw = gtk_text_buffer_get_text(c->buf, &s0, &s1, FALSE);
+        std::string src = trim_copy(raw ? raw : "");
+        if (src.empty()) return;
+        if (src.size() > 8000) src.resize(8000);
+        gtk_widget_set_sensitive(c->trans_btn, FALSE);
+        gtk_widget_set_sensitive(c->explain_btn, FALSE);
+        gtk_label_set_text(c->hdr, "正在 AI 翻译…");
+        struct AiRes {
+            OcrDlgCtx *c;
+            std::shared_ptr<std::atomic<bool>> alive;
+            bool ok;
+            std::string content;
+            std::string err;
+        };
+        auto alive = c->alive;
+        std::thread([c, alive, src]() {
+            auto cfg = spinel::ai::load_llm_client_config();
+            cfg.timeout_ms = std::max(cfg.timeout_ms, 20000);
+            auto *r = new AiRes{c, alive, false, "", ""};
+            r->ok = spinel::ai::call_openai_chat_simple(
+                cfg,
+                "精准翻译用户输入：若以英文为主则译为自然简体中文，若以中文为主则译为地道英文。保留代码与专有名词，直接输出译文。",
+                src, 1024, r->content, r->err);
+            g_idle_add(+[](gpointer p) -> gboolean {
+                std::unique_ptr<AiRes> res(static_cast<AiRes *>(p));
+                if (!res->alive->load()) return G_SOURCE_REMOVE;
+                gtk_widget_set_sensitive(res->c->trans_btn, TRUE);
+                gtk_widget_set_sensitive(res->c->explain_btn, TRUE);
+                if (!res->ok) {
+                    gtk_label_set_text(res->c->hdr, ("⚠ " + res->err).c_str());
+                    return G_SOURCE_REMOVE;
+                }
+                std::string ans = trim_copy(res->content);
+                GtkTextIter end;
+                gtk_text_buffer_get_end_iter(res->c->buf, &end);
+                std::string append_txt = "\n\n─── AI 翻译 ───\n" + ans;
+                gtk_text_buffer_insert(res->c->buf, &end, append_txt.c_str(), -1);
+                copy_ocr_text_to_clipboard(ans);
+                gtk_label_set_text(res->c->hdr, "✓ AI 翻译完成，译文已复制到剪贴板。");
+                return G_SOURCE_REMOVE;
+            }, r);
+        }).detach();
+    };
+    auto on_explain_clicked = +[](GtkButton *, gpointer d) {
+        auto *c = static_cast<OcrDlgCtx *>(d);
+        if (!c || !c->buf) return;
+        GtkTextIter s0;
+        GtkTextIter s1;
+        gtk_text_buffer_get_bounds(c->buf, &s0, &s1);
+        g_autofree char *raw = gtk_text_buffer_get_text(c->buf, &s0, &s1, FALSE);
+        std::string src = trim_copy(raw ? raw : "");
+        if (src.empty()) return;
+        if (src.size() > 8000) src.resize(8000);
+        gtk_widget_set_sensitive(c->trans_btn, FALSE);
+        gtk_widget_set_sensitive(c->explain_btn, FALSE);
+        gtk_label_set_text(c->hdr, "正在 AI 解释报错…");
+        struct AiRes {
+            OcrDlgCtx *c;
+            std::shared_ptr<std::atomic<bool>> alive;
+            bool ok;
+            std::string content;
+            std::string err;
+        };
+        auto alive = c->alive;
+        std::thread([c, alive, src]() {
+            auto cfg = spinel::ai::load_llm_client_config();
+            cfg.timeout_ms = std::max(cfg.timeout_ms, 20000);
+            auto *r = new AiRes{c, alive, false, "", ""};
+            r->ok = spinel::ai::call_openai_chat_simple(
+                cfg,
+                "你是资深 Linux 与全栈排障专家。用简体中文简洁给出截图文本的：1. 直接报错原因 2. 建议修复步骤或命令。直击重点，不废话。",
+                src, 1024, r->content, r->err);
+            g_idle_add(+[](gpointer p) -> gboolean {
+                std::unique_ptr<AiRes> res(static_cast<AiRes *>(p));
+                if (!res->alive->load()) return G_SOURCE_REMOVE;
+                gtk_widget_set_sensitive(res->c->trans_btn, TRUE);
+                gtk_widget_set_sensitive(res->c->explain_btn, TRUE);
+                if (!res->ok) {
+                    gtk_label_set_text(res->c->hdr, ("⚠ " + res->err).c_str());
+                    return G_SOURCE_REMOVE;
+                }
+                std::string ans = trim_copy(res->content);
+                GtkTextIter end;
+                gtk_text_buffer_get_end_iter(res->c->buf, &end);
+                std::string append_txt = "\n\n─── AI 报错解析 ───\n" + ans;
+                gtk_text_buffer_insert(res->c->buf, &end, append_txt.c_str(), -1);
+                copy_ocr_text_to_clipboard(ans);
+                gtk_label_set_text(res->c->hdr, "✓ AI 解析完成，建议已复制到剪贴板。");
+                return G_SOURCE_REMOVE;
+            }, r);
+        }).detach();
+    };
+    auto on_copy_clicked = +[](GtkButton *, gpointer d) {
+        auto *c = static_cast<OcrDlgCtx *>(d);
         if (!c || !c->buf) return;
         GtkTextIter start;
         GtkTextIter end;
@@ -286,7 +400,9 @@ void show_ocr_result_dialog(GtkWindow *parent, const std::string &text, bool cop
             gtk_label_set_text(c->hdr, "✓ 已复制当前文本到剪贴板。");
         }
     };
-    g_signal_connect(copy_btn, "clicked", G_CALLBACK(on_copy_clicked), nullptr);
+    g_signal_connect(trans_btn, "clicked", G_CALLBACK(on_trans_clicked), cctx);
+    g_signal_connect(explain_btn, "clicked", G_CALLBACK(on_explain_clicked), cctx);
+    g_signal_connect(copy_btn, "clicked", G_CALLBACK(on_copy_clicked), cctx);
     g_signal_connect(close_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
         gtk_window_close(GTK_WINDOW(d));
     }), dlg);

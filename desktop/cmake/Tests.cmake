@@ -12,7 +12,7 @@ add_test(NAME spinel_path_statistics COMMAND spinel-path-statistics-tests)
 set_tests_properties(spinel_path_statistics PROPERTIES TIMEOUT 30)
 
 add_executable(spinel-screenshot-tests tests/screenshot_tests.cpp src/screenshot/document.cpp src/screenshot/ocr.cpp src/spinel_dialog.cpp)
-target_link_libraries(spinel-screenshot-tests PRIVATE spinel-common PkgConfig::GTK4 PkgConfig::PANGOCAIRO)
+target_link_libraries(spinel-screenshot-tests PRIVATE spinel-ai-http PkgConfig::GTK4 PkgConfig::PANGOCAIRO)
 target_include_directories(spinel-screenshot-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 add_test(NAME spinel_screenshot_document COMMAND spinel-screenshot-tests)
 
@@ -151,7 +151,6 @@ add_executable(spinel-tests
     src/spinel_dialog.cpp
     src/shell/sni_tray.cpp
     ${SPINEL_SYS_SOURCES}
-    src/ai/intent_engine.cpp
     src/ai/os_atomics.cpp
     src/ai/agent_bus.cpp
     src/ai/mcp_server.cpp
