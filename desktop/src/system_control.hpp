@@ -289,14 +289,48 @@ void stop_gamepad_hotkey_listener();
 struct ClipboardItem {
     std::string text;
     long long ts = 0;
+    std::string id;
+    std::string kind = "text";  // "text" | "image"
+    std::string image_path;
+    bool pinned = false;
 };
 
+bool is_sensitive_clipboard_text(const std::string &text);
 int run_clipboard_hook_from_stdin();
+int run_clipboard_image_hook_from_stdin();
 std::vector<ClipboardItem> load_clipboard_history();
-void clear_clipboard_history();
+void clear_clipboard_history(bool keep_pinned = true);
 void copy_text_to_clipboard(const std::string &text);
+bool copy_image_file_to_clipboard(const std::string &image_path);
+bool copy_clipboard_item_by_id(const std::string &id);
+bool toggle_pin_clipboard_item(const std::string &id);
+bool delete_clipboard_item(const std::string &id);
 void start_clipboard_watcher();
 void stop_clipboard_watcher();
+
+// Night Light (Wayland color temperature via wlsunset)
+struct NightLightConfig {
+    bool enabled = false;
+    int temp_k = 4000;  // 2500..6500
+};
+NightLightConfig load_night_light_config();
+bool save_night_light_config(const NightLightConfig &cfg);
+void apply_night_light_config(const NightLightConfig &cfg);
+void toggle_night_light(AppState *state);
+void set_night_light_temp(AppState *state, int temp_k);
+void stop_night_light_daemon();
+
+// MPRIS Media Playback Controls (D-Bus org.mpris.MediaPlayer2)
+struct MprisPlayerInfo {
+    std::string bus_name;
+    std::string player_name;
+    std::string status;  // "Playing" | "Paused" | "Stopped"
+    std::string title;
+    std::string artist;
+    bool active = false;
+};
+MprisPlayerInfo query_active_mpris_player();
+bool send_mpris_command(const std::string &action, const std::string &bus_name = "");
 
 // Dock behavior mode ("magnify" | "fixed" | "autohide")
 struct DockConfig {

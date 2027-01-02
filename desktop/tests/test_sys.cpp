@@ -7,6 +7,7 @@
 #include "net_traffic.hpp"
 #include "phone_drop.hpp"
 #include "shell/dock_geometry.hpp"
+#include "shell/launcher_tools.hpp"
 #include "sys/ime_dict_manager.hpp"
 
 #include <arpa/inet.h>
@@ -1249,6 +1250,120 @@ void test_files_network_and_appimage() {
     fs::remove_all(tmp_root, ec);
 }
 
+void test_daily_upgrades_clip_launcher_nightlight_mpris() {
+    // 1. Clipboard 2.0: privacy filter, v2 persistence, pin ordering, clear keeping pinned, delete
+    EXPECT(is_sensitive_clipboard_text("-----BEGIN OPENSSH PRIVATE KEY-----\nabc"));
+    EXPECT(is_sensitive_clipboard_text("sk-proj-1234567890abcdefghijklmnop"));
+    EXPECT(is_sensitive_clipboard_text("ghp_1234567890abcdefghijklmnopqrstuvwxyz"));
+    EXPECT(is_sensitive_clipboard_text("AKIAIOSFODNN7EXAMPLE"));
+    EXPECT(is_sensitive_clipboard_text("Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.abcdefghijkl"));
+    EXPECT(!is_sensitive_clipboard_text("https://spinelos.org/docs"));
+    EXPECT(!is_sensitive_clipboard_text("普通中文剪贴板文本 12345"));
+
+    clear_clipboard_history(false);
+    EXPECT(load_clipboard_history().empty());
+
+    // Seed v2 + legacy v1 lines into clipboard_history.tsv and test pin / delete / clear(keep_pinned)
+    {
+        fs::path hist = fs::path(spinel_state_dir()) / "clipboard_history.tsv";
+        std::ofstream ofs(hist);
+        ofs << "v2\tid_alpha\ttext\t0\t1700000001\t\tHello Spinel\n"
+            << "v2\tid_beta\ttext\t0\t1700000002\t\tSecond Note\n"
+            << "1700000000\tLegacy Entry\n";
+    }
+    auto clips = load_clipboard_history();
+    EXPECT(clips.size() == 3);
+    EXPECT(clips[0].id == "id_beta");
+    EXPECT(toggle_pin_clipboard_item("id_alpha"));
+    clips = load_clipboard_history();
+    EXPECT(clips.size() == 3);
+    EXPECT(clips[0].id == "id_alpha" && clips[0].pinned);
+
+    clear_clipboard_history(true);
+    clips = load_clipboard_history();
+    EXPECT(clips.size() == 1 && clips[0].id == "id_alpha" && clips[0].pinned);
+    EXPECT(delete_clipboard_item("id_alpha"));
+    EXPECT(load_clipboard_history().empty());
+
+    // 2. Launcher instant evaluator: math, radix, timestamp, units, HEX color
+    using spinel::launcher::evaluate_instant_tool;
+    auto m1 = evaluate_instant_tool("1980*0.85");
+    EXPECT(m1.has_value() && m1->copy_value == "1683");
+    auto m2 = evaluate_instant_tool("= (2 + 3) * 4");
+    EXPECT(m2.has_value() && m2->copy_value == "20");
+    auto m3 = evaluate_instant_tool("2^10");
+    EXPECT(m3.has_value() && m3->copy_value == "1024");
+    auto m4 = evaluate_instant_tool("sqrt(144)");
+    EXPECT(m4.has_value() && m4->copy_value == "12");
+    EXPECT(!evaluate_instant_tool("12345").has_value());  // bare integer should not hijack normal search
+
+    auto r1 = evaluate_instant_tool("0xff");
+    EXPECT(r1.has_value() && r1->copy_value == "255");
+    auto r2 = evaluate_instant_tool("0b101010");
+    EXPECT(r2.has_value() && r2->copy_value == "42");
+    auto r3 = evaluate_instant_tool("hex 255");
+    EXPECT(r3.has_value() && r3->copy_value == "0xFF");
+    auto r4 = evaluate_instant_tool("bin 10");
+    EXPECT(r4.has_value() && r4->copy_value == "0b1010");
+
+    auto ts1 = evaluate_instant_tool("ts 1704192000");
+    EXPECT(ts1.has_value() && ts1->copy_value.find("2024-") == 0);
+    auto ts_now = evaluate_instant_tool("ts");
+    EXPECT(ts_now.has_value() && !ts_now->copy_value.empty());
+
+    auto u1 = evaluate_instant_tool("1024mb to gb");
+    EXPECT(u1.has_value() && u1->copy_value == "1");
+    auto u2 = evaluate_instant_tool("0c to f");
+    EXPECT(u2.has_value() && u2->copy_value == "32 °F");
+    auto u3 = evaluate_instant_tool("100c to f");
+    EXPECT(u3.has_value() && u3->copy_value == "212 °F");
+    auto u4 = evaluate_instant_tool("32f to c");
+    EXPECT(u4.has_value() && u4->copy_value == "0 °C");
+
+    auto col = evaluate_instant_tool("#38bdf8");
+    EXPECT(col.has_value() && col->copy_value == "rgb(56, 189, 248)");
+
+    // 3. Bounded local file search (skips .git & node_modules)
+    fs::path fake_home = fs::temp_directory_path() / ("spinel-launcher-files-" + std::to_string(::getpid()));
+    std::error_code ec;
+    fs::remove_all(fake_home, ec);
+    fs::create_directories(fake_home / "Documents/Work", ec);
+    fs::create_directories(fake_home / "Code/proj/.git", ec);
+    fs::create_directories(fake_home / "Code/proj/node_modules/pkg", ec);
+    std::ofstream(fake_home / "Documents/Work/quarterly_report.pdf") << "pdf";
+    std::ofstream(fake_home / "Code/proj/.git/quarterly_report_ignored") << "x";
+    std::ofstream(fake_home / "Code/proj/node_modules/pkg/quarterly_report_nm.js") << "x";
+
+    auto found = spinel::launcher::search_local_files("quarterly_report", fake_home, 8);
+    EXPECT(found.size() == 1);
+    EXPECT(found[0].name == "quarterly_report.pdf");
+    fs::remove_all(fake_home, ec);
+
+    // 4. Night Light config persistence + clamping + IPC routes
+    NightLightConfig nl;
+    nl.enabled = true;
+    nl.temp_k = 3600;
+    EXPECT(save_night_light_config(nl));
+    NightLightConfig loaded = load_night_light_config();
+    EXPECT(loaded.enabled && loaded.temp_k == 3600);
+
+    nl.temp_k = 1000;  // below min -> clamped to 2500
+    EXPECT(save_night_light_config(nl));
+    EXPECT(load_night_light_config().temp_k == 2500);
+
+    AppState dummy;
+    IpcHostActions mock_actions;
+    EXPECT(dispatch_ipc_command(&dummy, "clip:toggle", mock_actions));
+    EXPECT(dispatch_ipc_command(&dummy, "system:night-light:temp:4200", mock_actions));
+    EXPECT(load_night_light_config().temp_k == 4200);
+    EXPECT(dispatch_ipc_command(&dummy, "system:night-light:toggle", mock_actions));
+    EXPECT(!load_night_light_config().enabled);
+    EXPECT(dispatch_ipc_command(&dummy, "media:play-pause", mock_actions));
+    EXPECT(dispatch_ipc_command(&dummy, "media:next", mock_actions));
+    EXPECT(dispatch_ipc_command(&dummy, "media:prev", mock_actions));
+    EXPECT(dispatch_ipc_command(&dummy, "launcher:copy:1683", mock_actions));
+}
+
 }  // namespace
 
 void run_sys_tests() {
@@ -1265,6 +1380,7 @@ void run_sys_tests() {
     test_dock_input_region_geometry();
     test_ime_dict_manager_and_ipc();
     test_files_network_and_appimage();
+    test_daily_upgrades_clip_launcher_nightlight_mpris();
 }
 
 void run_native_ime_controls() {

@@ -51,8 +51,20 @@
     <keybind key="A-space">
       <action name="Execute" command="spinel-shell --launcher" />
     </keybind>
+    <keybind key="W-v">
+      <action name="Execute" command="spinel-shell --clipboard" />
+    </keybind>
     <keybind key="A-S-a">
       <action name="Execute" command="spinel-shell --quick-ai" />
+    </keybind>
+    <keybind key="XF86AudioPlay">
+      <action name="Execute" command="spinel-shell --media play-pause" />
+    </keybind>
+    <keybind key="XF86AudioNext">
+      <action name="Execute" command="spinel-shell --media next" />
+    </keybind>
+    <keybind key="XF86AudioPrev">
+      <action name="Execute" command="spinel-shell --media prev" />
     </keybind>
     <keybind key="XF86AudioRaiseVolume">
       <action name="Execute" command="spinel-shell --osd volume-up" />

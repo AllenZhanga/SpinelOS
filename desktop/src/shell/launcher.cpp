@@ -1,4 +1,5 @@
 #include "shell_internal.hpp"
+#include "shell/clipboard_overlay.hpp"
 #include "common.hpp"
 #include "steam_library.hpp"
 
@@ -6,9 +7,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace fs = std::filesystem;
 
 namespace shell_internal {
 
@@ -40,7 +45,9 @@ void rebuild_launcher_index(NativeShellState *ns) {
          "steam valve game", steam_installed ? "launch:steam" : "store:open:steam",
          find_app_icon_path(ns->desktop_apps, {"steam"}), "steam"},
         {"主机大屏模式 (Gamescope)", "全屏主机手柄界面与游戏性能调优", "gamepad gamescope bigpicture console", "launch:steam-gamepadui", "", "gamepad"},
-        {"控制中心", "快速调整音量、亮度、GameMode 与 MangoHud", "control center audio volume brightness", "cc:toggle", "", "settings"},
+        {"控制中心", "快速调整音量、亮度、护眼夜览、媒体播控与性能模式", "control center audio volume brightness night light media 控制中心 夜览 媒体", "cc:toggle", "", "settings"},
+        {"剪贴板历史 (Super+V)", "搜索、置顶与预览文字/图片剪贴板历史 (Super+V)", "clipboard history paste pin image 剪贴板 历史 置顶 图片", "clip:toggle", "", "settings"},
+        {"护眼夜览模式开关", "开启或关闭 Wayland 暖色温护眼模式 (wlsunset)", "night light eye care warm temperature redshift wlsunset 夜览 护眼 色温", "system:night-light:toggle", "", "settings"},
         {"区域截图 / 文字识别 / 贴图", "框选截图，支持标注、离线 OCR 提取文字或贴图置顶 (Ctrl+Shift+4)", "screenshot area capture snip ocr pin 截图 贴图 识字", "system:screenshot:area", "", "settings"},
         {"全屏截图", "截取全屏，标注后保存、提取文字或贴图", "screenshot full screen capture 截图", "system:screenshot:full", "", "settings"},
         {"区域录屏 (MP4)", "框选区域录屏，顶栏显示红色计时胶囊，再点即停 (Ctrl+Shift+5)", "record screen video mp4 wf-recorder 录屏 录像 屏幕录制", "system:record:area", "", "settings"},
@@ -176,48 +183,127 @@ int compute_launcher_top_margin(GtkWindow *win) {
     return 240;
 }
 
-void populate_launcher_results(NativeShellState *ns, const std::string &query) {
+void cancel_launcher_file_search(NativeShellState *ns) {
+    if (!ns) return;
+    if (ns->launcher_file_timer) {
+        g_source_remove(ns->launcher_file_timer);
+        ns->launcher_file_timer = 0;
+    }
+    if (ns->launcher_file_cancel) {
+        ns->launcher_file_cancel->store(true);
+        ns->launcher_file_cancel.reset();
+    }
+}
+
+std::pair<bool, std::string> parse_file_search_query(const std::string &raw_trimmed) {
+    auto strip_pfx = [&](std::string_view pfx) -> std::optional<std::string> {
+        if (raw_trimmed.size() > pfx.size() && raw_trimmed.compare(0, pfx.size(), pfx) == 0) {
+            return trim_copy(raw_trimmed.substr(pfx.size()));
+        }
+        return std::nullopt;
+    };
+    if (auto s = strip_pfx("f ")) return {true, *s};
+    if (auto s = strip_pfx("F ")) return {true, *s};
+    if (auto s = strip_pfx("file ")) return {true, *s};
+    if (auto s = strip_pfx("File ")) return {true, *s};
+    if (auto s = strip_pfx("文件 ")) return {true, *s};
+    return {false, raw_trimmed};
+}
+
+std::string format_home_short_path(const fs::path &p) {
+    std::string full = p.string();
+    std::string h = home_dir();
+    if (!h.empty() && full.rfind(h, 0) == 0) {
+        return "~" + full.substr(h.size());
+    }
+    return full;
+}
+
+void populate_launcher_results(NativeShellState *ns, const std::string &query, bool schedule_files = true);
+
+void schedule_launcher_file_search(NativeShellState *ns, const std::string &file_q, bool explicit_file) {
+    if (!ns) return;
+    cancel_launcher_file_search(ns);
+    if (file_q.empty() || (!explicit_file && file_q.size() < 2)) {
+        ns->launcher_file_query.clear();
+        ns->launcher_file_results.clear();
+        return;
+    }
+    uint64_t gen = ++ns->launcher_search_gen;
+    struct FileTimerCtx {
+        NativeShellState *ns;
+        std::shared_ptr<std::atomic<bool>> alive;
+        std::string query;
+        uint64_t gen;
+        bool explicit_file;
+    };
+    auto *tctx = new FileTimerCtx{ns, ns->alive, file_q, gen, explicit_file};
+    guint delay_ms = explicit_file ? 55u : 110u;
+    ns->launcher_file_timer = g_timeout_add(delay_ms, +[](gpointer d) -> gboolean {
+        std::unique_ptr<FileTimerCtx> c(static_cast<FileTimerCtx *>(d));
+        if (!c->alive || !c->alive->load() || !c->ns) return G_SOURCE_REMOVE;
+        c->ns->launcher_file_timer = 0;
+        if (c->ns->launcher_search_gen.load() != c->gen) return G_SOURCE_REMOVE;
+        if (!c->ns->launcher_win || !gtk_widget_get_visible(GTK_WIDGET(c->ns->launcher_win))) {
+            return G_SOURCE_REMOVE;
+        }
+
+        auto cancel = std::make_shared<std::atomic<bool>>(false);
+        c->ns->launcher_file_cancel = cancel;
+        NativeShellState *ns_ptr = c->ns;
+        auto alive = c->alive;
+        std::string q = c->query;
+        uint64_t gen_id = c->gen;
+        size_t max_res = c->explicit_file ? 12u : 5u;
+
+        launch_async_task("launcher:files", [ns_ptr, alive, cancel, q, gen_id, max_res]() {
+            auto found = spinel::launcher::search_local_files(q, fs::path(home_dir()), max_res, cancel.get());
+            if (!alive || !alive->load() || cancel->load()) return;
+            struct DoneCtx {
+                NativeShellState *ns;
+                std::shared_ptr<std::atomic<bool>> alive;
+                std::string query;
+                uint64_t gen;
+                std::vector<spinel::launcher::LocalFileMatch> results;
+            };
+            auto *done = new DoneCtx{ns_ptr, alive, q, gen_id, std::move(found)};
+            g_idle_add(+[](gpointer p) -> gboolean {
+                std::unique_ptr<DoneCtx> dc(static_cast<DoneCtx *>(p));
+                if (!dc->alive || !dc->alive->load() || !dc->ns) return G_SOURCE_REMOVE;
+                if (dc->ns->launcher_search_gen.load() != dc->gen) return G_SOURCE_REMOVE;
+                if (!dc->ns->launcher_win || !gtk_widget_get_visible(GTK_WIDGET(dc->ns->launcher_win))) {
+                    return G_SOURCE_REMOVE;
+                }
+                dc->ns->launcher_file_query = dc->query;
+                dc->ns->launcher_file_results = std::move(dc->results);
+                const char *cur = dc->ns->launcher_entry
+                    ? gtk_editable_get_text(GTK_EDITABLE(dc->ns->launcher_entry))
+                    : "";
+                populate_launcher_results(dc->ns, cur ? cur : "", false);
+                return G_SOURCE_REMOVE;
+            }, done);
+        });
+        return G_SOURCE_REMOVE;
+    }, tctx);
+}
+
+void populate_launcher_results(NativeShellState *ns, const std::string &query, bool schedule_files) {
     if (!ns || !ns->launcher_list) return;
     while (GtkWidget *c = gtk_widget_get_first_child(ns->launcher_list)) {
         gtk_list_box_remove(GTK_LIST_BOX(ns->launcher_list), c);
     }
 
     std::string raw_trimmed = trim_copy(query);
+    auto [explicit_file, file_q] = parse_file_search_query(raw_trimmed);
     std::string q = to_lower_copy(raw_trimmed);
-
-    struct Scored {
-        int score = 0;
-        const NativeShellState::LauncherEntry *entry = nullptr;
-    };
-    std::vector<Scored> matches;
-
-    for (const auto &e : ns->launcher_entries) {
-        if (q.empty()) {
-            matches.push_back({100, &e});
-            continue;
-        }
-        std::string lt = to_lower_copy(e.title);
-        std::string ls = to_lower_copy(e.subtitle);
-        std::string lk = to_lower_copy(e.keywords);
-        int sc = 0;
-        if (lt.rfind(q, 0) == 0) sc = 300;
-        else if (lt.find(q) != std::string::npos) sc = 220;
-        else if (lk.find(q) != std::string::npos) sc = 160;
-        else if (ls.find(q) != std::string::npos) sc = 120;
-        if (sc > 0) matches.push_back({sc, &e});
-    }
-
-    std::stable_sort(matches.begin(), matches.end(), [](const Scored &a, const Scored &b) {
-        return a.score > b.score;
-    });
-    if (matches.size() > 24) matches.resize(24);
 
     auto append_action_row = [&](const std::string &title,
                                  const std::string &subtitle,
                                  const std::string &cmd_val,
                                  const std::string &hint_text,
                                  const std::string &icon_path,
-                                 const std::string &kind_str) {
+                                 const std::string &kind_str,
+                                 const std::string &reveal_cmd = "") {
         GtkWidget *row_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
         GtkWidget *da = gtk_drawing_area_new();
         gtk_widget_set_size_request(da, 30, 30);
@@ -248,15 +334,89 @@ void populate_launcher_results(NativeShellState *ns, const std::string &query) {
         GtkWidget *row = gtk_list_box_row_new();
         gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), row_box);
         g_object_set_data_full(G_OBJECT(row), "launcher-cmd", g_strdup(cmd_val.c_str()), g_free);
+        if (!reveal_cmd.empty()) {
+            g_object_set_data_full(G_OBJECT(row), "launcher-reveal-cmd", g_strdup(reveal_cmd.c_str()), g_free);
+        }
         gtk_list_box_append(GTK_LIST_BOX(ns->launcher_list), row);
     };
 
-    for (const auto &m : matches) {
-        const auto *e = m.entry;
-        append_action_row(e->title, e->subtitle, e->cmd, "打开 ↵", e->icon_path, e->kind);
+    int total_rows = 0;
+
+    // 1. Pure C++ instant tools (calculator, hex/bin, unix timestamp, units, HEX color)
+    if (!explicit_file && !raw_trimmed.empty()) {
+        if (auto tool = spinel::launcher::evaluate_instant_tool(raw_trimmed)) {
+            append_action_row(tool->title,
+                              tool->subtitle,
+                              "launcher:copy:" + tool->copy_value,
+                              tool->hint.empty() ? "复制结果 ↵" : tool->hint,
+                              "",
+                              "settings");
+            ++total_rows;
+        }
     }
 
-    const bool has_rows = !matches.empty();
+    // 2. Apps & system actions (skipped when user explicitly typed `f <query>`)
+    if (!explicit_file) {
+        struct Scored {
+            int score = 0;
+            const NativeShellState::LauncherEntry *entry = nullptr;
+        };
+        std::vector<Scored> matches;
+
+        for (const auto &e : ns->launcher_entries) {
+            if (q.empty()) {
+                matches.push_back({100, &e});
+                continue;
+            }
+            std::string lt = to_lower_copy(e.title);
+            std::string ls = to_lower_copy(e.subtitle);
+            std::string lk = to_lower_copy(e.keywords);
+            int sc = 0;
+            if (lt.rfind(q, 0) == 0) sc = 300;
+            else if (lt.find(q) != std::string::npos) sc = 220;
+            else if (lk.find(q) != std::string::npos) sc = 160;
+            else if (ls.find(q) != std::string::npos) sc = 120;
+            if (sc > 0) matches.push_back({sc, &e});
+        }
+
+        std::stable_sort(matches.begin(), matches.end(), [](const Scored &a, const Scored &b) {
+            return a.score > b.score;
+        });
+        if (matches.size() > 20) matches.resize(20);
+
+        for (const auto &m : matches) {
+            const auto *e = m.entry;
+            append_action_row(e->title, e->subtitle, e->cmd, "打开 ↵", e->icon_path, e->kind);
+            ++total_rows;
+        }
+    }
+
+    // 3. Cached local file matches (or trigger debounced background scan)
+    if (!file_q.empty() && ns->launcher_file_query == file_q) {
+        for (const auto &fm : ns->launcher_file_results) {
+            std::string full_path = fm.path.string();
+            std::string sub = (fm.is_dir ? "文件夹 · " : "本地文件 · ") + format_home_short_path(fm.path);
+            append_action_row(fm.name,
+                              sub,
+                              "launcher:open-file:" + full_path,
+                              "打开 ↵ · Ctrl+↵ 定位",
+                              "",
+                              "files",
+                              "launcher:reveal-file:" + full_path);
+            ++total_rows;
+        }
+    }
+    if (schedule_files) {
+        if (file_q.empty() || (!explicit_file && file_q.size() < 2)) {
+            cancel_launcher_file_search(ns);
+            ns->launcher_file_query.clear();
+            ns->launcher_file_results.clear();
+        } else if (ns->launcher_file_query != file_q) {
+            schedule_launcher_file_search(ns, file_q, explicit_file);
+        }
+    }
+
+    const bool has_rows = total_rows > 0;
     if (ns->launcher_scroll) {
         gtk_widget_set_visible(ns->launcher_scroll, has_rows ? TRUE : FALSE);
         if (GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(ns->launcher_scroll))) {
@@ -269,15 +429,25 @@ void populate_launcher_results(NativeShellState *ns, const std::string &query) {
     }
 }
 
-void activate_selected_launcher_row(NativeShellState *ns, GtkListBoxRow *row = nullptr, bool in_sandbox = false) {
+void activate_selected_launcher_row(NativeShellState *ns,
+                                    GtkListBoxRow *row = nullptr,
+                                    bool in_sandbox = false,
+                                    bool reveal_in_files = false) {
     if (!ns || !ns->launcher_list) return;
     if (!row) row = gtk_list_box_get_selected_row(GTK_LIST_BOX(ns->launcher_list));
     if (!row) return;
-    const char *cmd = static_cast<const char *>(g_object_get_data(G_OBJECT(row), "launcher-cmd"));
+    const char *reveal = reveal_in_files
+        ? static_cast<const char *>(g_object_get_data(G_OBJECT(row), "launcher-reveal-cmd"))
+        : nullptr;
+    const char *cmd = reveal && *reveal
+        ? reveal
+        : static_cast<const char *>(g_object_get_data(G_OBJECT(row), "launcher-cmd"));
     std::string cmd_copy = cmd ? cmd : "";
     set_launcher_visible(ns, false);
     if (!cmd_copy.empty()) {
-        if (in_sandbox) trigger_cmd(ns->app_state, "sandbox:launch:" + cmd_copy);
+        const bool is_builtin_launcher_op =
+            cmd_copy.rfind("launcher:", 0) == 0 || cmd_copy.rfind("clip:", 0) == 0;
+        if (in_sandbox && !is_builtin_launcher_op) trigger_cmd(ns->app_state, "sandbox:launch:" + cmd_copy);
         else trigger_cmd(ns->app_state, cmd_copy);
     }
 }
@@ -292,6 +462,9 @@ void set_launcher_visible(NativeShellState *ns, bool visible) {
         if (visible) gtk_window_present(ns->launcher_backdrop_win);
     }
     if (visible) {
+        cancel_launcher_file_search(ns);
+        ns->launcher_file_query.clear();
+        ns->launcher_file_results.clear();
         rebuild_launcher_index(ns);
         gtk_editable_set_text(GTK_EDITABLE(ns->launcher_entry), "");
         populate_launcher_results(ns, "");
@@ -301,6 +474,7 @@ void set_launcher_visible(NativeShellState *ns, bool visible) {
         gtk_window_present(ns->launcher_win);
         gtk_widget_grab_focus(ns->launcher_entry);
     } else {
+        cancel_launcher_file_search(ns);
         gtk_layer_set_keyboard_mode(ns->launcher_win, GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
         gtk_widget_set_visible(GTK_WIDGET(ns->launcher_win), FALSE);
     }
@@ -373,7 +547,7 @@ void build_native_launcher(GtkApplication *app, NativeShellState *ns) {
     GtkWidget *entry = gtk_entry_new();
     gtk_widget_add_css_class(entry, "spinel-launcher-entry");
     gtk_entry_set_has_frame(GTK_ENTRY(entry), FALSE);
-    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "搜索应用/设置，输入 ? 问 AI，或输入 微件 <描述> 捏桌面小组件...");
+    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "搜索应用、设置、本地文件 (f 关键词)，或直接计算/换算 (如 1980*0.85)...");
     gtk_widget_set_hexpand(entry, TRUE);
 
     GtkWidget *esc_hint = gtk_label_new("Esc");
@@ -427,8 +601,12 @@ void build_native_launcher(GtkApplication *app, NativeShellState *ns) {
             set_launcher_visible(n, false);
             return TRUE;
         }
+        if ((keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) && (mods & GDK_CONTROL_MASK)) {
+            activate_selected_launcher_row(n, nullptr, false, true);
+            return TRUE;
+        }
         if ((keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) && (mods & GDK_SHIFT_MASK)) {
-            activate_selected_launcher_row(n, nullptr, true);
+            activate_selected_launcher_row(n, nullptr, true, false);
             return TRUE;
         }
         int step = 0;
@@ -468,7 +646,10 @@ void build_native_launcher(GtkApplication *app, NativeShellState *ns) {
 void native_shell_toggle_launcher(AppState *state) {
     if (!state || !state->native || !state->native->launcher_win) return;
     bool vis = gtk_widget_get_visible(GTK_WIDGET(state->native->launcher_win));
-    if (!vis) shell_internal::close_switcher(state->native, false);
+    if (!vis) {
+        shell_internal::close_switcher(state->native, false);
+        shell_internal::set_clipboard_overlay_visible(state->native, false);
+    }
     shell_internal::set_launcher_visible(state->native, !vis);
 }
 

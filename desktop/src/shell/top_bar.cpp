@@ -973,12 +973,21 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
             gtk_box_remove(GTK_BOX(n->clip_list_box), c);
         }
 
-        GtkWidget *head = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-        GtkWidget *title = gtk_label_new("剪贴板历史（最多 10 条）");
+        GtkWidget *head = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        GtkWidget *title = gtk_label_new("剪贴板历史 (Super+V)");
         gtk_widget_add_css_class(title, "spinel-clip-head");
         gtk_widget_set_hexpand(title, TRUE);
         gtk_widget_set_halign(title, GTK_ALIGN_START);
         gtk_box_append(GTK_BOX(head), title);
+
+        GtkWidget *expand = gtk_button_new_with_label("搜索/管理");
+        gtk_widget_add_css_class(expand, "spinel-clip-clr");
+        g_signal_connect(expand, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
+            auto *st_ns = static_cast<NativeShellState *>(d);
+            if (st_ns->clip_popover) gtk_popover_popdown(GTK_POPOVER(st_ns->clip_popover));
+            trigger_cmd(st_ns->app_state, "clip:toggle");
+        }), n);
+        gtk_box_append(GTK_BOX(head), expand);
 
         GtkWidget *clr = gtk_button_new_with_label("清空");
         gtk_widget_add_css_class(clr, "spinel-clip-clr");
@@ -993,25 +1002,31 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
 
         auto items = load_clipboard_history();
         if (items.empty()) {
-            GtkWidget *empty = gtk_label_new("暂无记录 · 复制文字后自动保留于此\n（关闭原应用窗口内容仍不会丢失）");
+            GtkWidget *empty = gtk_label_new("暂无记录 · 复制文字或截图后自动收录于此\n按 Super+V 打开搜索、置顶与图片预览面板");
             gtk_widget_add_css_class(empty, "spinel-clip-empty");
             gtk_label_set_justify(GTK_LABEL(empty), GTK_JUSTIFY_CENTER);
             gtk_box_append(GTK_BOX(n->clip_list_box), empty);
             return;
         }
 
-        for (size_t i = 0; i < items.size(); ++i) {
+        const size_t max_pop = std::min<size_t>(items.size(), 10);
+        for (size_t i = 0; i < max_pop; ++i) {
             std::string preview;
-            preview.reserve(items[i].text.size());
-            for (char ch : items[i].text) {
-                if (ch == '\n' || ch == '\r' || ch == '\t') {
-                    if (preview.empty() || preview.back() != ' ') preview += ' ';
-                } else {
-                    preview += ch;
+            if (items[i].kind == "image") {
+                preview = "[图片] " + items[i].text;
+            } else {
+                preview.reserve(items[i].text.size());
+                for (char ch : items[i].text) {
+                    if (ch == '\n' || ch == '\r' || ch == '\t') {
+                        if (preview.empty() || preview.back() != ' ') preview += ' ';
+                    } else {
+                        preview += ch;
+                    }
                 }
+                preview = trim_copy(preview);
+                if (preview.empty()) preview = "(空白文本)";
             }
-            preview = trim_copy(preview);
-            if (preview.empty()) preview = "(空白文本)";
+            if (items[i].pinned) preview = "📌 " + preview;
 
             char tbuf[16]{};
             if (items[i].ts > 0) {
@@ -1021,7 +1036,9 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
                 std::strftime(tbuf, sizeof(tbuf), "%H:%M", &tmv);
             }
 
-            std::string cmd = "clip:copy:" + std::to_string(i);
+            std::string cmd = !items[i].id.empty()
+                ? ("clip:copy-id:" + items[i].id)
+                : ("clip:copy:" + std::to_string(i));
             GtkWidget *btn = make_cmd_button(n->app_state, nullptr, "spinel-clip-row", cmd.c_str());
             GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
             GtkWidget *idx_lbl = gtk_label_new(std::to_string(i + 1).c_str());
@@ -1052,7 +1069,7 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
     GtkWidget *clip_btn = gtk_menu_button_new();
     gtk_menu_button_set_has_frame(GTK_MENU_BUTTON(clip_btn), FALSE);
     gtk_widget_add_css_class(clip_btn, "spinel-bar-icon-menubtn");
-    gtk_widget_set_tooltip_text(clip_btn, "剪贴板历史（最多 10 条）");
+    gtk_widget_set_tooltip_text(clip_btn, "剪贴板历史（按 Super+V 打开搜索、置顶与图片历史）");
     GtkWidget *clip_da = gtk_drawing_area_new();
     gtk_widget_set_size_request(clip_da, 17, 17);
     gtk_widget_set_halign(clip_da, GTK_ALIGN_CENTER);

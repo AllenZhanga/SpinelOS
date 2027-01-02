@@ -1,5 +1,6 @@
 #include "shell_internal.hpp"
 #include "shell/agent_island.hpp"
+#include "shell/clipboard_overlay.hpp"
 #include "shell/quick_ai.hpp"
 #include "shell/sni_tray.hpp"
 #include "shell/xembed_tray.hpp"
@@ -1338,11 +1339,15 @@ void init_native_shell(GtkApplication *app, AppState *state) {
     shell_internal::build_native_dock(app, ns);
     if (!sb_mode) {
         shell_internal::build_native_control_center(app, ns);
+        shell_internal::build_clipboard_overlay(app, ns);
     }
     shell_internal::build_native_launcher(app, ns);
     shell_internal::build_native_switcher(app, ns);
     if (!sb_mode) {
         shell_internal::build_osd_window(app, ns);
+        if (NightLightConfig nl = load_night_light_config(); nl.enabled) {
+            apply_night_light_config(nl);
+        }
         init_sandbox_pip(ns);
         init_sni_tray(+[](void *d) {
             shell_internal::sync_top_bar_tray(static_cast<NativeShellState *>(d));
@@ -1483,6 +1488,14 @@ void shutdown_native_shell(AppState *state) {
     if (!state || !state->native) return;
     NativeShellState *ns = state->native;
     if (ns->alive) ns->alive->store(false);
+    if (ns->launcher_file_cancel) ns->launcher_file_cancel->store(true);
+    if (ns->launcher_file_timer) {
+        g_source_remove(ns->launcher_file_timer);
+        ns->launcher_file_timer = 0;
+    }
+    if (!state->sandbox_shell_mode) {
+        stop_night_light_daemon();
+    }
     if (ns->display_restore_timer) {
         g_source_remove(ns->display_restore_timer);
         ns->display_restore_timer = 0;
@@ -1824,6 +1837,37 @@ void native_shell_open_quick_ai(AppState *state) {
     shell_internal::open_quick_ai_window(state->native);
 }
 
+void native_shell_toggle_clipboard(AppState *state) {
+    if (!state || !state->native || !state->native->clip_overlay_win) return;
+    NativeShellState *ns = state->native;
+    bool vis = gtk_widget_get_visible(GTK_WIDGET(ns->clip_overlay_win));
+    if (!vis) {
+        native_shell_set_cc_visible(state, false);
+        shell_internal::set_launcher_visible(ns, false);
+        shell_internal::close_switcher(ns, false);
+    }
+    shell_internal::set_clipboard_overlay_visible(ns, !vis);
+}
+
+void native_shell_sync_media_player(AppState *state) {
+    if (!state || !state->native) return;
+    NativeShellState *ns = state->native;
+    shell_internal::refresh_cc_media_card(ns);
+    struct MediaRefreshCtx {
+        NativeShellState *ns;
+        std::shared_ptr<std::atomic<bool>> alive;
+    };
+    auto *ctx = new MediaRefreshCtx{ns, ns->alive};
+    g_timeout_add(180, +[](gpointer d) -> gboolean {
+        std::unique_ptr<MediaRefreshCtx> c(static_cast<MediaRefreshCtx *>(d));
+        if (c->alive && c->alive->load() && c->ns && c->ns->cc_win &&
+            gtk_widget_get_visible(GTK_WIDGET(c->ns->cc_win))) {
+            shell_internal::refresh_cc_media_card(c->ns);
+        }
+        return G_SOURCE_REMOVE;
+    }, ctx);
+}
+
 void native_shell_sync_wallpaper(AppState *state) {
     native_shell_sync_theme(state);
 }
@@ -1866,4 +1910,5 @@ void native_shell_sync_perf(AppState *state) {
         else gtk_widget_remove_css_class(ns->cc_dnd_dot, "active-dot");
     }
     if (ns->cc_dnd_val) gtk_label_set_text(GTK_LABEL(ns->cc_dnd_val), dnd ? "已开启" : "已关闭");
+    shell_internal::sync_cc_night_light_ui(ns);
 }

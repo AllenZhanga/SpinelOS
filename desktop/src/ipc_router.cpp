@@ -1011,6 +1011,25 @@ bool dispatch_ipc_command(AppState *state,
         {"clip:clear", +[](AppState *, const IpcRequest &, const IpcHostActions &) {
             clear_clipboard_history();
         }},
+        {"clip:toggle", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
+            native_shell_set_cc_visible(s, false);
+            native_shell_toggle_clipboard(s);
+        }},
+        {"system:night-light:toggle", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
+            toggle_night_light(s);
+        }},
+        {"media:play-pause", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
+            send_mpris_command("play-pause");
+            native_shell_sync_media_player(s);
+        }},
+        {"media:next", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
+            send_mpris_command("next");
+            native_shell_sync_media_player(s);
+        }},
+        {"media:prev", +[](AppState *s, const IpcRequest &, const IpcHostActions &) {
+            send_mpris_command("prev");
+            native_shell_sync_media_player(s);
+        }},
         {"workspace:next", +[](AppState *, const IpcRequest &, const IpcHostActions &a) {
             if (a.workspace_step) a.workspace_step(1);
         }},
@@ -1289,7 +1308,42 @@ bool dispatch_ipc_command(AppState *state,
             size_t idx = static_cast<size_t>(std::strtoul(arg_or_param(r, "clip:copy:", {"index", "idx"}).c_str(), nullptr, 10));
             auto items = load_clipboard_history();
             if (idx < items.size()) {
-                copy_text_to_clipboard(items[idx].text);
+                if (items[idx].kind == "image" && !items[idx].image_path.empty()) {
+                    copy_image_file_to_clipboard(items[idx].image_path);
+                } else {
+                    copy_text_to_clipboard(items[idx].text);
+                }
+            }
+        }},
+        {"clip:copy-id:", +[](AppState *, const IpcRequest &r, const IpcHostActions &) {
+            std::string cid = arg_or_param(r, "clip:copy-id:", {"id"});
+            if (!cid.empty()) copy_clipboard_item_by_id(cid);
+        }},
+        {"system:night-light:temp:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            std::string v = arg_or_param(r, "system:night-light:temp:", {"temp", "value"});
+            int k = std::atoi(v.c_str());
+            if (k > 0) set_night_light_temp(s, k);
+        }},
+        {"launcher:copy:", +[](AppState *, const IpcRequest &r, const IpcHostActions &) {
+            std::string val = arg_or_param(r, "launcher:copy:", {"value", "text"});
+            if (!val.empty()) copy_text_to_clipboard(val);
+        }},
+        {"launcher:open-file:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            native_shell_set_cc_visible(s, false);
+            std::string path = arg_or_param(r, "launcher:open-file:", {"path"});
+            if (!path.empty()) open_path_default(path, "Launcher:File");
+        }},
+        {"launcher:reveal-file:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            native_shell_set_cc_visible(s, false);
+            std::string path = arg_or_param(r, "launcher:reveal-file:", {"path"});
+            if (path.empty()) return;
+            std::error_code ec;
+            fs::path p(path);
+            fs::path dir = fs::is_directory(p, ec) ? p : p.parent_path();
+            if (has_executable("spinel-files")) {
+                spawn_argv_logged({"spinel-files", dir.string()}, "Files:Reveal");
+            } else {
+                open_path_default(dir.string(), "Files:Reveal");
             }
         }},
         {"workspace:switch:", +[](AppState *, const IpcRequest &r, const IpcHostActions &a) {

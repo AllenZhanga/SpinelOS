@@ -150,6 +150,7 @@ add_executable(spinel-tests
     src/steam_library.cpp
     src/spinel_dialog.cpp
     src/shell/sni_tray.cpp
+    src/shell/launcher_tools.cpp
     ${SPINEL_SYS_SOURCES}
     src/ai/os_atomics.cpp
     src/ai/agent_bus.cpp

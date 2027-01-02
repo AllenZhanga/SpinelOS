@@ -1166,6 +1166,9 @@ void register_shell_actions(GtkApplication *app, AppState *state) {
     add_act("toggle-launcher", G_CALLBACK(+[](GSimpleAction *, GVariant *, gpointer d) {
         native_shell_toggle_launcher(static_cast<AppState *>(d));
     }));
+    add_act("toggle-clipboard", G_CALLBACK(+[](GSimpleAction *, GVariant *, gpointer d) {
+        native_shell_toggle_clipboard(static_cast<AppState *>(d));
+    }));
     add_act("quick-ai", G_CALLBACK(+[](GSimpleAction *, GVariant *, gpointer d) {
         native_shell_open_quick_ai(static_cast<AppState *>(d));
     }));
@@ -1252,6 +1255,8 @@ void native_shell_sync_perf(AppState *) { notify_dbus_action("org.spinelos.shell
 void native_shell_toggle_cc(AppState *) {}
 void native_shell_set_cc_visible(AppState *, bool) {}
 void native_shell_toggle_launcher(AppState *) { notify_dbus_action("org.spinelos.shell", "/org/spinelos/shell", "toggle-launcher"); }
+void native_shell_toggle_clipboard(AppState *) { notify_dbus_action("org.spinelos.shell", "/org/spinelos/shell", "toggle-clipboard"); }
+void native_shell_sync_media_player(AppState *) {}
 void native_shell_open_launcher_with_prefix(AppState *, const std::string &) {}
 void native_shell_open_quick_ai(AppState *) { notify_dbus_action("org.spinelos.shell", "/org/spinelos/shell", "quick-ai"); }
 void native_shell_sync_sandbox(AppState *, const std::string &action) {
@@ -1475,6 +1480,17 @@ int main(int argc, char **argv) {
     };
     if (argc > 1 && std::string(argv[1]) == "--clip-hook") {
         return run_clipboard_hook_from_stdin();
+    }
+    if (argc > 1 && std::string(argv[1]) == "--clip-hook-image") {
+        return run_clipboard_image_hook_from_stdin();
+    }
+    if (argc > 1 && std::string(argv[1]) == "--clipboard") {
+        notify_dbus_action("org.spinelos.shell", "/org/spinelos/shell", "toggle-clipboard", true);
+        return 0;
+    }
+    if (argc > 2 && std::string(argv[1]) == "--media") {
+        send_mpris_command(argv[2]);
+        return 0;
     }
     if (argc > 1 && (std::string(argv[1]) == "--sandbox-launcher" ||
                      (std::string(argv[1]) == "--launcher" && in_sandbox_env()))) {

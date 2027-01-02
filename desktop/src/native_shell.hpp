@@ -17,6 +17,8 @@ void native_shell_sync_perf(AppState *state);
 void native_shell_toggle_cc(AppState *state);
 void native_shell_set_cc_visible(AppState *state, bool visible);
 void native_shell_toggle_launcher(AppState *state);
+void native_shell_toggle_clipboard(AppState *state);
+void native_shell_sync_media_player(AppState *state);
 void native_shell_open_launcher_with_prefix(AppState *state, const std::string &prefix);
 void native_shell_open_quick_ai(AppState *state);
 void native_shell_sync_sandbox(AppState *state, const std::string &action = "sync");

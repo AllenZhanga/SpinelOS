@@ -37,6 +37,7 @@ lib32-nvidia-utils
 labwc
 xorg-xwayland
 wlr-randr
+wlsunset
 wl-clipboard
 wl-clip-persist
 spice-vdagent

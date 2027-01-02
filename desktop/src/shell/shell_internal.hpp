@@ -3,6 +3,7 @@
 #include "native_shell.hpp"
 #include "desktop_apps.hpp"
 #include "net_traffic.hpp"
+#include "shell/launcher_tools.hpp"
 #include "steam_library.hpp"
 #include "system_control.hpp"
 #include "theme_manager.hpp"
@@ -271,6 +272,21 @@ struct NativeShellState {
     GtkWidget *launcher_list = nullptr;
     std::vector<LauncherEntry> launcher_entries;
     bool launcher_was_active = false;
+    guint launcher_file_timer = 0;
+    std::shared_ptr<std::atomic<bool>> launcher_file_cancel;
+    std::atomic<uint64_t> launcher_search_gen{0};
+    std::vector<spinel::launcher::LocalFileMatch> launcher_file_results;
+    std::string launcher_file_query;
+
+    // Super+V Clipboard History 2.0 Overlay
+    GtkWindow *clip_overlay_backdrop = nullptr;
+    GtkWindow *clip_overlay_win = nullptr;
+    GtkWidget *clip_overlay_entry = nullptr;
+    GtkWidget *clip_overlay_scroll = nullptr;
+    GtkWidget *clip_overlay_list = nullptr;
+    GtkWidget *clip_filter_btns[3] = {nullptr, nullptr, nullptr};
+    std::string clip_overlay_filter = "all";
+    bool clip_overlay_was_active = false;
 
     // Alt+Tab App / Window Switcher
     struct SwitcherItem {
@@ -324,6 +340,18 @@ struct NativeShellState {
     GtkWidget *cc_vol_pct = nullptr;
     GtkWidget *cc_vol_scale = nullptr;
     bool cc_updating_sliders = false;
+    GtkWidget *cc_nl_circle = nullptr;
+    GtkWidget *cc_nl_val = nullptr;
+    GtkWidget *cc_nl_dot = nullptr;
+    GtkWidget *cc_nl_temp_box = nullptr;
+    GtkWidget *cc_nl_temp_lbl = nullptr;
+    GtkWidget *cc_nl_temp_scale = nullptr;
+    GtkWidget *cc_media_card = nullptr;
+    GtkWidget *cc_media_player_lbl = nullptr;
+    GtkWidget *cc_media_title_lbl = nullptr;
+    GtkWidget *cc_media_artist_lbl = nullptr;
+    GtkWidget *cc_media_play_btn = nullptr;
+    std::string cc_media_bus_name;
 
     // Cached states
     ThemeSpec theme;
@@ -422,5 +450,7 @@ void close_startup_splash(NativeShellState *ns);
 void show_desktop_startup_splash(GtkApplication *app, NativeShellState *ns);
 void build_osd_window(GtkApplication *app, NativeShellState *ns);
 void sync_cc_media_sliders(NativeShellState *ns);
+void sync_cc_night_light_ui(NativeShellState *ns);
+void refresh_cc_media_card(NativeShellState *ns);
 
 }  // namespace shell_internal

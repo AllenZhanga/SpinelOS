@@ -1,5 +1,6 @@
 #include "shell_internal.hpp"
 #include "shell/agent_island.hpp"
+#include "shell/clipboard_overlay.hpp"
 #include "shell/sandbox_pip.hpp"
 #include "common.hpp"
 #include "steam_library.hpp"
@@ -479,14 +480,104 @@ void build_native_control_center(GtkApplication *app, NativeShellState *ns) {
     GtkWidget *mh_card = make_cc_pill(state, BarGlyph::Hud, "active-indigo", "MangoHud", "精简监控", "perf:cycle-mangohud", false, &ns->cc_mh_circle, &ns->cc_mh_val);
     gtk_widget_add_css_class(mh_card, "spinel-cc-card-btn");
 
+    GtkWidget *nl_card = make_cc_pill(state, BarGlyph::Brightness, "active-indigo", "护眼夜览", "已关闭", "system:night-light:toggle", false, &ns->cc_nl_circle, &ns->cc_nl_val, &ns->cc_nl_dot);
+    gtk_widget_add_css_class(nl_card, "spinel-cc-card-btn");
+
     gtk_box_append(GTK_BOX(right_col), hub);
     gtk_box_append(GTK_BOX(right_col), mh_card);
+    gtk_box_append(GTK_BOX(right_col), nl_card);
 
     gtk_box_append(GTK_BOX(top_row), conn_card);
     gtk_box_append(GTK_BOX(top_row), right_col);
 
     GtkWidget *br_card = make_cc_slider_card(ns, "显示器亮度", 15.0, 85.0, false, &ns->cc_bright_pct, &ns->cc_bright_scale);
+
+    // Collapsible Night Light Color Temp Row (shown when Night Light is enabled)
+    GtkWidget *nl_temp_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_widget_set_margin_top(nl_temp_box, 4);
+    GtkWidget *nl_head = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget *nl_t_lbl = gtk_label_new("夜览色温");
+    gtk_widget_add_css_class(nl_t_lbl, "spinel-cc-sub");
+    gtk_widget_set_hexpand(nl_t_lbl, TRUE);
+    gtk_widget_set_halign(nl_t_lbl, GTK_ALIGN_START);
+    GtkWidget *nl_val_lbl = gtk_label_new("4000K");
+    gtk_widget_add_css_class(nl_val_lbl, "spinel-cc-sub");
+    gtk_box_append(GTK_BOX(nl_head), nl_t_lbl);
+    gtk_box_append(GTK_BOX(nl_head), nl_val_lbl);
+
+    GtkWidget *nl_scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 2800.0, 6000.0, 100.0);
+    gtk_widget_add_css_class(nl_scale, "spinel-cc-scale");
+    gtk_scale_set_draw_value(GTK_SCALE(nl_scale), FALSE);
+    gtk_range_set_value(GTK_RANGE(nl_scale), 4000.0);
+    g_signal_connect(nl_scale, "value-changed", G_CALLBACK(+[](GtkRange *range, gpointer d) {
+        auto *n = static_cast<NativeShellState *>(d);
+        if (!n || n->cc_updating_sliders) return;
+        int k = static_cast<int>(std::round(gtk_range_get_value(range) / 100.0)) * 100;
+        std::string ks = std::to_string(k) + "K";
+        if (n->cc_nl_temp_lbl) gtk_label_set_text(GTK_LABEL(n->cc_nl_temp_lbl), ks.c_str());
+        if (n->cc_nl_val) gtk_label_set_text(GTK_LABEL(n->cc_nl_val), ks.c_str());
+        trigger_cmd(n->app_state, "system:night-light:temp:" + std::to_string(k));
+    }), ns);
+    gtk_box_append(GTK_BOX(nl_temp_box), nl_head);
+    gtk_box_append(GTK_BOX(nl_temp_box), nl_scale);
+    gtk_widget_set_visible(nl_temp_box, FALSE);
+    gtk_box_append(GTK_BOX(br_card), nl_temp_box);
+    ns->cc_nl_temp_box = nl_temp_box;
+    ns->cc_nl_temp_lbl = nl_val_lbl;
+    ns->cc_nl_temp_scale = nl_scale;
+
     GtkWidget *vo_card = make_cc_slider_card(ns, "声音输出", 0.0, 75.0, true, &ns->cc_vol_pct, &ns->cc_vol_scale);
+
+    // Compact MPRIS Media Player Card (auto-hidden when no active player)
+    GtkWidget *media_card = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    gtk_widget_add_css_class(media_card, "spinel-cc-card");
+    GtkWidget *media_info = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
+    gtk_widget_set_hexpand(media_info, TRUE);
+    gtk_widget_set_valign(media_info, GTK_ALIGN_CENTER);
+
+    GtkWidget *media_player = gtk_label_new("正在播放");
+    gtk_widget_add_css_class(media_player, "spinel-cc-sub");
+    gtk_widget_set_halign(media_player, GTK_ALIGN_START);
+    gtk_label_set_ellipsize(GTK_LABEL(media_player), PANGO_ELLIPSIZE_END);
+
+    GtkWidget *media_title = gtk_label_new("");
+    gtk_widget_add_css_class(media_title, "spinel-cc-title");
+    gtk_widget_set_halign(media_title, GTK_ALIGN_START);
+    gtk_label_set_ellipsize(GTK_LABEL(media_title), PANGO_ELLIPSIZE_END);
+    gtk_label_set_max_width_chars(GTK_LABEL(media_title), 22);
+
+    GtkWidget *media_artist = gtk_label_new("");
+    gtk_widget_add_css_class(media_artist, "spinel-cc-sub");
+    gtk_widget_set_halign(media_artist, GTK_ALIGN_START);
+    gtk_label_set_ellipsize(GTK_LABEL(media_artist), PANGO_ELLIPSIZE_END);
+    gtk_label_set_max_width_chars(GTK_LABEL(media_artist), 24);
+
+    gtk_box_append(GTK_BOX(media_info), media_player);
+    gtk_box_append(GTK_BOX(media_info), media_title);
+    gtk_box_append(GTK_BOX(media_info), media_artist);
+
+    GtkWidget *media_ctrls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_widget_set_valign(media_ctrls, GTK_ALIGN_CENTER);
+    GtkWidget *prev_btn = make_cmd_button(state, "⏮", "spinel-cc-media-btn", "media:prev");
+    gtk_widget_set_tooltip_text(prev_btn, "上一曲");
+    GtkWidget *play_btn = make_cmd_button(state, "⏯", "spinel-cc-media-btn", "media:play-pause");
+    gtk_widget_add_css_class(play_btn, "is-play");
+    gtk_widget_set_tooltip_text(play_btn, "播放 / 暂停");
+    GtkWidget *next_btn = make_cmd_button(state, "⏭", "spinel-cc-media-btn", "media:next");
+    gtk_widget_set_tooltip_text(next_btn, "下一曲");
+    gtk_box_append(GTK_BOX(media_ctrls), prev_btn);
+    gtk_box_append(GTK_BOX(media_ctrls), play_btn);
+    gtk_box_append(GTK_BOX(media_ctrls), next_btn);
+
+    gtk_box_append(GTK_BOX(media_card), media_info);
+    gtk_box_append(GTK_BOX(media_card), media_ctrls);
+    gtk_widget_set_visible(media_card, FALSE);
+
+    ns->cc_media_card = media_card;
+    ns->cc_media_player_lbl = media_player;
+    ns->cc_media_title_lbl = media_title;
+    ns->cc_media_artist_lbl = media_artist;
+    ns->cc_media_play_btn = play_btn;
 
     GtkWidget *foot_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_box_set_homogeneous(GTK_BOX(foot_row), TRUE);
@@ -499,6 +590,7 @@ void build_native_control_center(GtkApplication *app, NativeShellState *ns) {
     gtk_box_append(GTK_BOX(root), top_row);
     gtk_box_append(GTK_BOX(root), br_card);
     gtk_box_append(GTK_BOX(root), vo_card);
+    gtk_box_append(GTK_BOX(root), media_card);
     gtk_box_append(GTK_BOX(root), foot_row);
 
     gtk_window_set_child(win, root);
@@ -850,6 +942,60 @@ void sync_cc_media_sliders(NativeShellState *ns) {
     ns->cc_updating_sliders = false;
 }
 
+void sync_cc_night_light_ui(NativeShellState *ns) {
+    if (!ns) return;
+    NightLightConfig nl = load_night_light_config();
+    if (ns->cc_nl_circle) {
+        if (nl.enabled) gtk_widget_add_css_class(ns->cc_nl_circle, "active-indigo");
+        else gtk_widget_remove_css_class(ns->cc_nl_circle, "active-indigo");
+    }
+    if (ns->cc_nl_dot) {
+        if (nl.enabled) gtk_widget_add_css_class(ns->cc_nl_dot, "active-dot");
+        else gtk_widget_remove_css_class(ns->cc_nl_dot, "active-dot");
+    }
+    std::string temp_str = std::to_string(nl.temp_k) + "K";
+    if (ns->cc_nl_val) {
+        gtk_label_set_text(GTK_LABEL(ns->cc_nl_val), nl.enabled ? temp_str.c_str() : "已关闭");
+    }
+    if (ns->cc_nl_temp_box) {
+        gtk_widget_set_visible(ns->cc_nl_temp_box, nl.enabled ? TRUE : FALSE);
+    }
+    if (ns->cc_nl_temp_lbl) {
+        gtk_label_set_text(GTK_LABEL(ns->cc_nl_temp_lbl), temp_str.c_str());
+    }
+    if (ns->cc_nl_temp_scale) {
+        bool prev = ns->cc_updating_sliders;
+        ns->cc_updating_sliders = true;
+        gtk_range_set_value(GTK_RANGE(ns->cc_nl_temp_scale), static_cast<double>(nl.temp_k));
+        ns->cc_updating_sliders = prev;
+    }
+}
+
+void refresh_cc_media_card(NativeShellState *ns) {
+    if (!ns || !ns->cc_media_card) return;
+    MprisPlayerInfo info = query_active_mpris_player();
+    ns->cc_media_bus_name = info.bus_name;
+    if (!info.active) {
+        gtk_widget_set_visible(ns->cc_media_card, FALSE);
+        return;
+    }
+    std::string head = (info.status == "Playing" ? "正在播放 · " : "已暂停 · ") +
+                       (!info.player_name.empty() ? info.player_name : "媒体播放器");
+    if (ns->cc_media_player_lbl) gtk_label_set_text(GTK_LABEL(ns->cc_media_player_lbl), head.c_str());
+    if (ns->cc_media_title_lbl) {
+        gtk_label_set_text(GTK_LABEL(ns->cc_media_title_lbl),
+                           !info.title.empty() ? info.title.c_str() : "未知曲目");
+    }
+    if (ns->cc_media_artist_lbl) {
+        gtk_label_set_text(GTK_LABEL(ns->cc_media_artist_lbl), info.artist.c_str());
+        gtk_widget_set_visible(ns->cc_media_artist_lbl, !info.artist.empty() ? TRUE : FALSE);
+    }
+    if (ns->cc_media_play_btn) {
+        gtk_button_set_label(GTK_BUTTON(ns->cc_media_play_btn), info.status == "Playing" ? "⏸" : "▶");
+    }
+    gtk_widget_set_visible(ns->cc_media_card, TRUE);
+}
+
 void close_switcher(NativeShellState *ns, bool activate_selected) {
     if (!ns || !ns->switcher_win) return;
     uint64_t target_id = 0;
@@ -889,6 +1035,7 @@ void native_shell_set_cc_visible(AppState *state, bool visible) {
         native_shell_sync_telemetry(state);
         native_shell_sync_perf(state);
         shell_internal::sync_cc_media_sliders(ns);
+        shell_internal::refresh_cc_media_card(ns);
         gtk_window_present(ns->cc_win);
     }
 }
@@ -915,6 +1062,7 @@ void native_shell_step_switcher(AppState *state, bool prev) {
     if (wins.empty()) return;
 
     shell_internal::set_launcher_visible(ns, false);
+    shell_internal::set_clipboard_overlay_visible(ns, false);
     native_shell_set_cc_visible(state, false);
     ns->desktop_apps = list_desktop_apps();
     ns->steam_games = list_steam_games();

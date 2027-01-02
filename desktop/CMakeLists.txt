@@ -206,6 +206,8 @@ set(SPINEL_SYS_SOURCES
     src/sys/doctor_logs.cpp
     src/sys/doctor_report.cpp
     src/sys/clipboard_notifications.cpp
+    src/sys/night_light.cpp
+    src/sys/mpris.cpp
     src/sys/locale_time.cpp
     src/sys/snapshots_sandbox.cpp
     src/sys/relay_ipc.cpp
@@ -231,9 +233,11 @@ add_executable(spinel-shell
     src/shell/sni_tray.cpp
     src/shell/xembed_tray.cpp
     src/shell/desktop_monitors.cpp
+    src/shell/clipboard_overlay.cpp
     src/shell/quick_ai.cpp
     src/shell/dock.cpp
     src/shell/launcher.cpp
+    src/shell/launcher_tools.cpp
     src/shell/shell_css.cpp
     src/shell/overlays.cpp
     src/shell/sandbox_pip.cpp
