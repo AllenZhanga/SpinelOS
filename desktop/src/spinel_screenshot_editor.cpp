@@ -374,6 +374,12 @@ int main(int argc, char **argv) {
     std::string error;
     if (!editor.document.load(argv[1], error)) { std::fprintf(stderr, "%s\n", error.c_str()); return 1; }
     ensure_display_env();
+    const char *wlr = std::getenv("WLR_RENDERER");
+    if (wlr && std::string(wlr) == "pixman") {
+        setenv("GSK_RENDERER", "cairo", 1);
+    } else {
+        setenv("GSK_RENDERER", "gl", 0);
+    }
     auto *app = gtk_application_new("org.spinelos.Screenshot", G_APPLICATION_NON_UNIQUE);
     g_signal_connect(app, "activate", G_CALLBACK(activate), &editor);
     const int result = g_application_run(G_APPLICATION(app), 1, argv);

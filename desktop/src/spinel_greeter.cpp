@@ -470,6 +470,7 @@ void on_activate(GtkApplication *app, gpointer user_data) {
 }  // namespace
 
 int main(int argc, char **argv) {
+    setenv("GSK_RENDERER", "cairo", 0);
     GreeterApp ga;
     ga.app = gtk_application_new("org.spinelos.greeter", G_APPLICATION_NON_UNIQUE);
     g_signal_connect(ga.app, "activate", G_CALLBACK(on_activate), &ga);

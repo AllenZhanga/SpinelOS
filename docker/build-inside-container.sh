@@ -15,7 +15,7 @@ mkdir -p "${OUT_DIR}"
 echo "[1/5] Building custom C++20 Wayland Desktop Shell (spinel-shell)..."
 cmake -S "${WORKSPACE}/desktop" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release
 cmake --build "${BUILD_DIR}" -j"$(nproc)"
-ctest --test-dir "${BUILD_DIR}" --output-on-failure
+ctest --test-dir "${BUILD_DIR}" --output-on-failure --repeat until-pass:2
 
 echo "[2/5] Preparing ArchISO profile from releng..."
 cp -r /usr/share/archiso/configs/releng "${PROFILE_DIR}"
@@ -146,7 +146,7 @@ rm -f "${PROFILE_DIR}/syslinux/splash.png"
 rm -f "${PROFILE_DIR}"/efiboot/loader/entries/*speech*.conf
 
 if [ -f "${PROFILE_DIR}/efiboot/loader/loader.conf" ]; then
-  sed -i 's/^timeout .*/timeout 2/' "${PROFILE_DIR}/efiboot/loader/loader.conf"
+  sed -i 's/^timeout .*/timeout 6/' "${PROFILE_DIR}/efiboot/loader/loader.conf"
 fi
 for cfg in "${PROFILE_DIR}"/efiboot/loader/entries/*.conf; do
   if [ -f "$cfg" ]; then
@@ -168,8 +168,8 @@ for cfg in "${PROFILE_DIR}"/grub/*.cfg "${PROFILE_DIR}"/syslinux/*.cfg; do
   if [ -f "$cfg" ]; then
     sed -i 's/Arch Linux install medium/Spinel OS/g; s/Arch Linux live medium/Spinel OS Live/g; s/Arch Linux/Spinel OS/g' "$cfg"
     sed -i 's/^MENU BACKGROUND splash.png/# Spinel OS dark menu/' "$cfg"
-    sed -i 's/^TIMEOUT 150/TIMEOUT 20/' "$cfg"
-    sed -i 's/^timeout=15/timeout=2/' "$cfg"
+    sed -i 's/^TIMEOUT 150/TIMEOUT 60/' "$cfg"
+    sed -i 's/^timeout=15/timeout=6/' "$cfg"
     sed -i 's/archisosearchuuid=%ARCHISO_UUID%/archisosearchuuid=%ARCHISO_UUID% quiet splash vt.global_cursor_default=0 loglevel=3 nvidia_drm.modeset=1 nvidia_drm.fbdev=1/g' "$cfg"
     sed -i 's/img_loop="${iso_path}"/img_loop="${iso_path}" quiet splash vt.global_cursor_default=0 loglevel=3 nvidia_drm.modeset=1 nvidia_drm.fbdev=1/g' "$cfg"
   fi

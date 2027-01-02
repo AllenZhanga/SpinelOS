@@ -36,6 +36,8 @@ install -Dm644 "$repo/archiso/airootfs/etc/greetd/config.toml" "$stage/etc/greet
 install -Dm644 "$repo/archiso/airootfs/etc/pam.d/greetd" "$stage/etc/pam.d/greetd"
 install -Dm644 "$repo/archiso/airootfs/etc/spinelos/greeter-labwc/rc.xml" "$stage/etc/spinelos/greeter-labwc/rc.xml"
 install -Dm644 "$repo/archiso/airootfs/etc/xdg/labwc/autostart" "$stage/etc/xdg/labwc/autostart"
+install -Dm644 "$repo/archiso/airootfs/etc/xdg/labwc/environment" "$stage/etc/xdg/labwc/environment"
+install -Dm644 "$repo/archiso/airootfs/etc/xdg/labwc/menu.xml" "$stage/etc/xdg/labwc/menu.xml"
 install -Dm644 "$repo/archiso/airootfs/etc/systemd/user/spinel-session.target" "$stage/etc/systemd/user/spinel-session.target"
 # Shared system policy also travels through local upgrades, dev deployment and OTA.
 install -Dm644 "$repo/archiso/airootfs/etc/systemd/system-preset/00-spinel-network.preset" "$stage/etc/systemd/system-preset/00-spinel-network.preset"

@@ -2828,7 +2828,9 @@ int main(int argc, char **argv) {
     }
     const char *wlr = std::getenv("WLR_RENDERER");
     if (wlr && std::string(wlr) == "pixman") {
-        setenv("GSK_RENDERER", "cairo", 0);
+        setenv("GSK_RENDERER", "cairo", 1);
+    } else {
+        setenv("GSK_RENDERER", "gl", 0);
     }
 
     if (argc >= 2 && std::string_view(argv[1]) == "--windows-apps") {

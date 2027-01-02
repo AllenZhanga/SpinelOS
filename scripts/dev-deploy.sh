@@ -286,10 +286,28 @@ if [ -z "${DISPLAY:-}" ]; then
   fi
 fi
 
+export TERMINAL=spinel-terminal
+export GSK_RENDERER="${GSK_RENDERER:-gl}"
 if [ -d /sys/module/nvidia ] || lspci -n 2>/dev/null | grep -qi "10de:"; then
   export WEBKIT_DISABLE_DMABUF_RENDERER=1
 elif command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt -q; then
   export WEBKIT_DISABLE_DMABUF_RENDERER=1
+elif [ -d /run/archiso ]; then
+  export WEBKIT_DISABLE_DMABUF_RENDERER=1
+else
+  for _drm_dev in /sys/class/drm/card*/device; do
+    [ -r "${_drm_dev}/vendor" ] && [ -r "${_drm_dev}/device" ] || continue
+    _v="$(tr -d ' \n' < "${_drm_dev}/vendor" 2>/dev/null || true)"
+    _d="$(tr -d ' \n' < "${_drm_dev}/device" 2>/dev/null || true)"
+    if [ "${_v}" = "0x8086" ]; then
+      case "${_d}" in
+        0x01*|0x04*|0x0a*|0x0d*|0x16*|0x19*|0x22*|0x31*|0x3e*|0x59*|0x87*|0x9b*)
+          export WEBKIT_DISABLE_DMABUF_RENDERER=1
+          break
+          ;;
+      esac
+    fi
+  done
 fi
 
 LABWC_PID="$(pgrep -x labwc | head -n1 || true)"
@@ -303,7 +321,7 @@ if [ -n "${LABWC_PID}" ] && [ -r "/proc/${LABWC_PID}/environ" ]; then
 fi
 
 if command -v systemctl >/dev/null 2>&1; then
-  systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GTK_THEME XMODIFIERS QT_IM_MODULE SDL_IM_MODULE WLR_RENDERER GSK_RENDERER WEBKIT_DISABLE_DMABUF_RENDERER WEBKIT_DISABLE_COMPOSITING_MODE LIBGL_ALWAYS_SOFTWARE 2>/dev/null || true
+  systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GTK_THEME TERMINAL XMODIFIERS QT_IM_MODULE SDL_IM_MODULE WLR_RENDERER GSK_RENDERER WEBKIT_DISABLE_DMABUF_RENDERER WEBKIT_DISABLE_COMPOSITING_MODE LIBGL_ALWAYS_SOFTWARE 2>/dev/null || true
 fi
 
 if [ "$MODE" = "full" ]; then

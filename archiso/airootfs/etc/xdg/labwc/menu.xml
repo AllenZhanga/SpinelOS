@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_menu>
+  <menu id="root-menu" label="Spinel OS">
+    <item label="Spinel 终端">
+      <action name="Execute" command="spinel-terminal" />
+    </item>
+    <item label="文件管理器">
+      <action name="Execute" command="spinel-files" />
+    </item>
+    <item label="安装 Spinel OS">
+      <action name="Execute" command="spinel-webui installer:open" />
+    </item>
+    <item label="系统设置">
+      <action name="Execute" command="spinel-webui settings:open" />
+    </item>
+    <separator />
+    <item label="重载桌面配置">
+      <action name="Reconfigure" />
+    </item>
+  </menu>
+</openbox_menu>

@@ -1096,9 +1096,9 @@ int main(int argc, char **argv) {
     ensure_display_env();
     const char *wlr = std::getenv("WLR_RENDERER");
     if (wlr && std::string(wlr) == "pixman") {
-        setenv("GSK_RENDERER", "cairo", 0);
-    } else if (const char *gsk = std::getenv("GSK_RENDERER"); gsk && std::string(gsk) == "cairo") {
-        unsetenv("GSK_RENDERER");
+        setenv("GSK_RENDERER", "cairo", 1);
+    } else {
+        setenv("GSK_RENDERER", "gl", 0);
     }
 
     LaunchOptions opts = parse_launch_args(argc, argv);

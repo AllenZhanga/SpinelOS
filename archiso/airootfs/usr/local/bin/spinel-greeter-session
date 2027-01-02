@@ -4,6 +4,7 @@ set -euo pipefail
 export XDG_SESSION_TYPE=wayland
 export GDK_BACKEND=wayland
 export GTK_THEME=Adwaita
+export GSK_RENDERER="${GSK_RENDERER:-cairo}"
 
 if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
   export XDG_RUNTIME_DIR="/run/user/$(id -u)"

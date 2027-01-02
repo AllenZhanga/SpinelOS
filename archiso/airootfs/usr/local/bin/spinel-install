@@ -341,7 +341,7 @@ if [[ -f "$SFS_PATH" ]]; then
   for svg in "${SPINEL_ICON_SVGS[@]}"; do
     [[ -f "/usr/share/icons/hicolor/scalable/apps/${svg}" ]] && install -Dm644 "/usr/share/icons/hicolor/scalable/apps/${svg}" "/mnt/usr/share/icons/hicolor/scalable/apps/${svg}"
   done
-  for asset in /etc/xdg/labwc/autostart /etc/xdg/mimeapps.list \
+  for asset in /etc/xdg/labwc/autostart /etc/xdg/labwc/rc.xml /etc/xdg/labwc/environment /etc/xdg/labwc/menu.xml /etc/xdg/mimeapps.list \
     /etc/systemd/user/spinel-session.target \
     /usr/share/applications/mimeapps.list \
     /etc/systemd/system-preset/00-spinel-network.preset \

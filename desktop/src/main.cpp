@@ -1750,14 +1750,20 @@ int main(int argc, char **argv) {
     const char *wlr = std::getenv("WLR_RENDERER");
     bool is_pixman = (wlr && std::string(wlr) == "pixman");
 #if !SPINEL_HAS_WEBKIT
-    // Native GTK4/Cairo shell avoids Mesa/LLVMpipe/GL shader bloat for layer-shell surfaces,
-    // without leaking GSK_RENDERER=cairo into child GPU-accelerated apps (WebUI, Files, games).
+    // Keep spinel-shell permanently on Cairo (including lazy GtkPopover surfaces)
+    // so GTK 4.24 never selects its broken default Vulkan backend on Skylake/Gen9.
+    // Pass the preferred hardware renderer to child GTK4 apps via SPINEL_CHILD_GSK_RENDERER.
     const char *prev_gsk = std::getenv("GSK_RENDERER");
-    const bool had_gsk = (prev_gsk && *prev_gsk);
-    setenv("GSK_RENDERER", "cairo", 0);
+    const bool low_fx = collect_telemetry().low_fx;
+    setenv("GSK_RENDERER", "cairo", 1);
     gtk_init();
-    if (!sandbox_mode && !had_gsk && !is_pixman && !collect_telemetry().low_fx) {
-        unsetenv("GSK_RENDERER");
+    if (!sandbox_mode && !is_pixman && !low_fx) {
+        std::string child_gsk = (prev_gsk && *prev_gsk && std::string(prev_gsk) != "cairo")
+            ? std::string(prev_gsk)
+            : std::string("gl");
+        setenv("SPINEL_CHILD_GSK_RENDERER", child_gsk.c_str(), 1);
+    } else {
+        unsetenv("SPINEL_CHILD_GSK_RENDERER");
     }
 #else
     if (is_pixman) {
@@ -1777,8 +1783,8 @@ int main(int argc, char **argv) {
         std::error_code dmabuf_ec;
         const bool dmabuf_fallback = fs::exists(fs::path(home_dir()) / ".cache/spinelos/webkit-no-dmabuf", dmabuf_ec);
         const char *force_no_dmabuf = std::getenv("SPINEL_FORCE_NO_DMABUF");
-        if (!dmabuf_fallback && !(force_no_dmabuf && std::string(force_no_dmabuf) == "1")) {
-            unsetenv("WEBKIT_DISABLE_DMABUF_RENDERER");
+        if (is_live_iso_env() || dmabuf_fallback || (force_no_dmabuf && std::string(force_no_dmabuf) == "1")) {
+            setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", 1);
         }
     }
 #endif

@@ -459,6 +459,13 @@ void spawn_argv_detached(const std::vector<std::string> &args,
         if (devnull > 2) close(devnull);
     }
 
+    if (const char *child_gsk = std::getenv("SPINEL_CHILD_GSK_RENDERER")) {
+        if (*child_gsk) {
+            setenv("GSK_RENDERER", child_gsk, 1);
+        }
+        unsetenv("SPINEL_CHILD_GSK_RENDERER");
+    }
+
     for (const auto &kv : env_overrides) {
         setenv(kv.first.c_str(), kv.second.c_str(), 1);
     }
@@ -600,6 +607,13 @@ void spawn_argv_logged(const std::vector<std::string> &args,
         dup2(logfd, STDOUT_FILENO);
         dup2(logfd, STDERR_FILENO);
         if (logfd > 2) close(logfd);
+    }
+
+    if (const char *child_gsk = std::getenv("SPINEL_CHILD_GSK_RENDERER")) {
+        if (*child_gsk) {
+            setenv("GSK_RENDERER", child_gsk, 1);
+        }
+        unsetenv("SPINEL_CHILD_GSK_RENDERER");
     }
 
     for (const auto &kv : env_overrides) {

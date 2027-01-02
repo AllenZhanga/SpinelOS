@@ -8,6 +8,8 @@ export LABWC_FALLBACK_OUTPUT="${LABWC_FALLBACK_OUTPUT:-NOOP-fallback}"
 export XDG_CURRENT_DESKTOP=SpinelOS:GNOME
 export GDK_BACKEND=wayland
 export GTK_THEME=Adwaita
+export TERMINAL=spinel-terminal
+export GSK_RENDERER="${GSK_RENDERER:-gl}"
 export QT_QPA_PLATFORM=wayland
 export MOZ_ENABLE_WAYLAND=1
 export XMODIFIERS='@im=spinel' QT_IM_MODULE='' SDL_IM_MODULE=''
@@ -65,6 +67,26 @@ elif [ "${IS_VM}" -eq 1 ]; then
   export WLR_NO_HARDWARE_CURSORS=1
 fi
 
+# Disable WebKitGTK DMA-BUF renderer on Live ISO and legacy Intel pre-Gen11 i915 GPUs
+# (Sandy/Ivy/Haswell/Broadwell/Skylake e.g. i3-6100 0x1912, Kaby/Coffee/Comet Lake).
+if [ -d /run/archiso ]; then
+  export WEBKIT_DISABLE_DMABUF_RENDERER=1
+else
+  for _drm_dev in /sys/class/drm/card*/device; do
+    [ -r "${_drm_dev}/vendor" ] && [ -r "${_drm_dev}/device" ] || continue
+    _v="$(tr -d ' \n' < "${_drm_dev}/vendor" 2>/dev/null || true)"
+    _d="$(tr -d ' \n' < "${_drm_dev}/device" 2>/dev/null || true)"
+    if [ "${_v}" = "0x8086" ]; then
+      case "${_d}" in
+        0x01*|0x04*|0x0a*|0x0d*|0x16*|0x19*|0x22*|0x31*|0x3e*|0x59*|0x87*|0x9b*)
+          export WEBKIT_DISABLE_DMABUF_RENDERER=1
+          break
+          ;;
+      esac
+    fi
+  done
+fi
+
 # Force software Pixman/Mesa fallback automatically on VMs without 3D DRM (Hyper-V, basic VBox/VMware, simpledrm)
 if [ "${IS_VM}" -eq 1 ]; then
   DRM_DRIVER="$(basename "$(readlink -f /sys/class/drm/card0/device/driver 2>/dev/null || true)" 2>/dev/null || true)"
@@ -80,11 +102,11 @@ fi
 
 # Propagate desktop env (including DBUS_SESSION_BUS_ADDRESS & XDG_CURRENT_DESKTOP) to systemd user services
 if command -v systemctl >/dev/null 2>&1; then
-  systemctl --user import-environment DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP XDG_SESSION_TYPE 2>/dev/null || true
+  systemctl --user import-environment DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GSK_RENDERER TERMINAL 2>/dev/null || true
   systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service 2>/dev/null || true
 fi
 if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-update-activation-environment >/dev/null 2>&1; then
-  dbus-update-activation-environment --systemd DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP XDG_SESSION_TYPE 2>/dev/null || true
+  dbus-update-activation-environment --systemd DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GSK_RENDERER TERMINAL 2>/dev/null || true
 fi
 
 # Finish the daemon initialized by PAM with the login password. This command

@@ -820,6 +820,9 @@ void launch_desktop_app_file(const std::string &path) {
     g_autoptr(GdkAppLaunchContext) context = display ? gdk_display_get_app_launch_context(display) : nullptr;
     if (context) {
         g_app_launch_context_setenv(G_APP_LAUNCH_CONTEXT(context), "XDG_CURRENT_DESKTOP", "SpinelOS:GNOME");
+        if (const char *child_gsk = std::getenv("SPINEL_CHILD_GSK_RENDERER"); child_gsk && *child_gsk) {
+            g_app_launch_context_setenv(G_APP_LAUNCH_CONTEXT(context), "GSK_RENDERER", child_gsk);
+        }
         for (const auto &kv : build_effective_proxy_envs()) {
             g_app_launch_context_setenv(G_APP_LAUNCH_CONTEXT(context), kv.first.c_str(), kv.second.c_str());
         }
