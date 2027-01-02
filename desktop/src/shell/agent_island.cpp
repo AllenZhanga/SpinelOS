@@ -187,17 +187,18 @@ void rebuild_ai_popover_contents(NativeShellState *ns,
         gtk_box_append(GTK_BOX(ns->bar_ai_list_box), top_hdr);
     }
 
-    // Quick Cyber-Copilot strip: Forge Widget / Parallel Sandbox / Companion Pin
+    // Quick actions strip: Clipboard Quick AI / Parallel Sandbox / Companion Pin
     {
         GtkWidget *strip = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
         gtk_widget_set_margin_bottom(strip, 2);
 
-        GtkWidget *w_btn = gtk_button_new_with_label("✦ 捏微件");
-        gtk_widget_add_css_class(w_btn, "spinel-ai-mini-btn");
-        g_signal_connect(w_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
+        GtkWidget *q_btn = gtk_button_new_with_label("✦ 剪贴板 AI");
+        gtk_widget_add_css_class(q_btn, "spinel-ai-mini-btn");
+        gtk_widget_set_tooltip_text(q_btn, "对剪贴板内容一键翻译 / 总结 / 润色 / 解释报错 (Alt+Shift+A)");
+        g_signal_connect(q_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
             auto *n = static_cast<NativeShellState *>(d);
             if (n->bar_ai_popover) gtk_popover_popdown(GTK_POPOVER(n->bar_ai_popover));
-            trigger_cmd(n->app_state, "launcher:open-widget");
+            trigger_cmd(n->app_state, "ai:quick-action");
         }), ns);
 
         GtkWidget *sb_btn = gtk_button_new_with_label("🧪 沙箱");
@@ -208,7 +209,7 @@ void rebuild_ai_popover_contents(NativeShellState *ns,
             sandbox_pip_sync_action(n, "toggle");
         }), ns);
 
-        GtkWidget *pin_btn = gtk_button_new_with_label(ns->ai_companion_always_visible ? "副驾:常驻" : "副驾:自动");
+        GtkWidget *pin_btn = gtk_button_new_with_label(ns->ai_companion_always_visible ? "常驻" : "自动");
         gtk_widget_add_css_class(pin_btn, "spinel-ai-mini-btn");
         if (ns->ai_companion_always_visible) gtk_widget_add_css_class(pin_btn, "is-primary");
         gtk_widget_set_hexpand(pin_btn, TRUE);
@@ -221,7 +222,7 @@ void rebuild_ai_popover_contents(NativeShellState *ns,
             agent_island_refresh(n);
         }), ns);
 
-        gtk_box_append(GTK_BOX(strip), w_btn);
+        gtk_box_append(GTK_BOX(strip), q_btn);
         gtk_box_append(GTK_BOX(strip), sb_btn);
         gtk_box_append(GTK_BOX(strip), pin_btn);
         gtk_box_append(GTK_BOX(ns->bar_ai_list_box), strip);
@@ -280,65 +281,8 @@ void rebuild_ai_popover_contents(NativeShellState *ns,
         gtk_box_append(GTK_BOX(ns->bar_ai_list_box), err_card);
     }
 
-    // Section 1: Pending Approvals (concise plain-language cards)
-    if (!approvals.empty()) {
-        GtkWidget *ap_head = gtk_label_new("待确认");
-        gtk_widget_add_css_class(ap_head, "spinel-ai-sec-title");
-        gtk_widget_add_css_class(ap_head, "is-alert");
-        gtk_widget_set_halign(ap_head, GTK_ALIGN_START);
-        gtk_box_append(GTK_BOX(ns->bar_ai_list_box), ap_head);
-
-        for (const auto &apr : approvals) {
-            GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-            gtk_widget_add_css_class(card, "spinel-ai-apr-card");
-
-            std::string title_txt = apr.client_id + " · " + (apr.summary.empty() ? apr.capability : apr.summary);
-            GtkWidget *t_lbl = gtk_label_new(title_txt.c_str());
-            gtk_widget_add_css_class(t_lbl, "spinel-ai-item-title");
-            gtk_widget_set_halign(t_lbl, GTK_ALIGN_START);
-            gtk_label_set_wrap(GTK_LABEL(t_lbl), TRUE);
-            gtk_box_append(GTK_BOX(card), t_lbl);
-
-            GtkWidget *btn_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-            auto add_dec_btn = [&](const char *lbl, const char *cls, const char *dec) {
-                GtkWidget *b = gtk_button_new_with_label(lbl);
-                gtk_widget_add_css_class(b, "spinel-ai-mini-btn");
-                if (cls) gtk_widget_add_css_class(b, cls);
-                g_object_set_data_full(G_OBJECT(b), "apr-id", g_strdup(apr.id.c_str()), g_free);
-                g_object_set_data_full(G_OBJECT(b), "apr-dec", g_strdup(dec), g_free);
-                g_signal_connect(b, "clicked", G_CALLBACK(+[](GtkButton *btn, gpointer d) {
-                    auto *n = static_cast<NativeShellState *>(d);
-                    const char *id = static_cast<const char *>(g_object_get_data(G_OBJECT(btn), "apr-id"));
-                    const char *decision = static_cast<const char *>(g_object_get_data(G_OBJECT(btn), "apr-dec"));
-                    if (!id || !decision) return;
-                    if (std::string(decision) == "snapshot_allow") {
-                        std::string aid = id;
-                        launch_async_task("", [aid]() {
-                            std::string out_json, err;
-                            if (spinel::ai::create_guarded_snapshot("AI 审批前保护点", out_json, err)) {
-                                spinel::ai::resolve_pending_approval(aid, "allow");
-                                schedule_island_refresh_from_any_thread("✓ 已建快照并放行");
-                            } else {
-                                schedule_island_refresh_from_any_thread("⚠ 快照失败，请重试");
-                            }
-                        });
-                    } else {
-                        spinel::ai::resolve_pending_approval(id, decision);
-                        agent_island_refresh(n);
-                    }
-                }), ns);
-                gtk_box_append(GTK_BOX(btn_row), b);
-            };
-            add_dec_btn("允许", "is-primary", "allow");
-            add_dec_btn("快照放行", nullptr, "snapshot_allow");
-            add_dec_btn("沙箱", nullptr, "sandbox");
-            add_dec_btn("拒绝", "is-danger", "deny");
-            gtk_box_append(GTK_BOX(card), btn_row);
-            gtk_box_append(GTK_BOX(ns->bar_ai_list_box), card);
-        }
-    }
-
-    // Section 1b: Async Ephemeral Surfaces Inbox (non-intrusive pending deliverables/reviews)
+    (void)approvals;
+    // Pending sandbox merge-back review surfaces (if any)
     if (!pending_surfaces.empty()) {
         GtkWidget *sf_head = gtk_label_new("待验收界面");
         gtk_widget_add_css_class(sf_head, "spinel-ai-sec-title");
@@ -748,9 +692,9 @@ void agent_island_refresh(NativeShellState *ns) {
     if (show_label) gtk_label_set_text(GTK_LABEL(ns->bar_ai_lbl), text.c_str());
 
     if (ns->ai_mood == "gaming" && cls == "idle") {
-        gtk_widget_set_tooltip_text(ns->bar_ai_btn, "Spinel AI 副驾 · 游戏静默模式（点击展开控制）");
+        gtk_widget_set_tooltip_text(ns->bar_ai_btn, "Spinel 灵动岛 · 游戏静默模式（点击展开）");
     } else {
-        gtk_widget_set_tooltip_text(ns->bar_ai_btn, "Spinel AI 灵动岛：点击查看活动会话、捏桌面微件或进入平行沙箱");
+        gtk_widget_set_tooltip_text(ns->bar_ai_btn, "Spinel 灵动岛：查看外部 Agent 运行状态、一键跳转窗口或打开剪贴板 AI");
     }
 
     for (const char *c : {"is-running", "is-alert", "is-toast", "is-companion", "is-gaming", "is-celebrate"}) {

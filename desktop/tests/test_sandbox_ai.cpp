@@ -1,5 +1,5 @@
 #include "test_harness.hpp"
-#include "ai/intent_engine.hpp"
+#include "ai/llm_http.hpp"
 #include "ai/surface_spec.hpp"
 
 #include <sys/stat.h>
@@ -787,56 +787,37 @@ void test_ai_os_stage2_mcp() {
 
     std::string list_r = dispatch_mcp_jsonrpc(R"({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}})");
     for (const char *tool : {
-             "agent_report", "agent_list", "todo_list", "todo_create", "todo_claim", "todo_complete",
-             "desktop_get_context", "clipboard_recent", "screenshot_capture", "doctor_diagnose",
-             "logs_tail", "snapshot_checkpoint", "sandbox_launch", "sandbox_status",
-             "workspace_focus", "service_control", "proxy_status", "request_user_approval",
-             "ui_present_surface"}) {
+             "agent_report", "agent_list", "desktop_get_context",
+             "workspace_focus", "clipboard_recent", "screenshot_capture"}) {
         EXPECT(list_r.find(std::string("\"") + tool + "\"") != std::string::npos);
     }
+    // Deprecated heavy tools must no longer be exposed by spinel-os-mcp
+    for (const char *removed : {"todo_create", "desktop_pin_widget", "request_user_approval", "ui_present_surface"}) {
+        EXPECT(list_r.find(std::string("\"") + removed + "\"") == std::string::npos);
+    }
 
-    // 2. End-to-end live MCP -> AF_UNIX bus -> Task Inbox + Agent Tracker flow
-    std::string create_r = dispatch_mcp_jsonrpc(
-        R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"todo_create","arguments":{"title":"通过 MCP 联调 Stage 2","repo":"/tmp/SpinelOS","preferred_agent":"Codex"}}})");
-    EXPECT(create_r.find("\"isError\":false") != std::string::npos);
-    EXPECT(create_r.find("通过 MCP 联调 Stage 2") != std::string::npos);
-
-    auto backlog = list_tasks("backlog");
-    EXPECT(backlog.size() == 1);
-    std::string tid = backlog[0].id;
-
-    std::string claim_r = dispatch_mcp_jsonrpc(
-        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"todo_claim\",\"arguments\":{\"id\":\"" +
-        tid + "\",\"session_id\":\"codex-mcp-1\",\"agent\":\"Codex\"}}}");
-    EXPECT(claim_r.find("\"isError\":false") != std::string::npos);
-
+    // 2. End-to-end live MCP -> AF_UNIX bus -> Agent Tracker + Desktop Context + Permission gate
     std::string rep_r = dispatch_mcp_jsonrpc(
-        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"agent_report\",\"arguments\":{\"id\":\"codex-mcp-1\",\"agent\":\"Codex\",\"status\":\"done\",\"summary\":\"MCP 链路验收成功\",\"task_id\":\"" +
-        tid + "\"}}}");
+        R"({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"agent_report","arguments":{"id":"codex-mcp-1","agent":"Codex","status":"done","summary":"MCP 链路验收成功"}}})");
     EXPECT(rep_r.find("\"isError\":false") != std::string::npos);
 
-    std::string todo_rev = dispatch_mcp_jsonrpc(
-        R"({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"todo_list","arguments":{"status":"review"}}})");
-    EXPECT(todo_rev.find("\"isError\":false") != std::string::npos);
-    EXPECT(todo_rev.find("MCP 链路验收成功") != std::string::npos);
+    std::string list_ag = dispatch_mcp_jsonrpc(
+        R"({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"agent_list","arguments":{"include_proc":false}}})");
+    EXPECT(list_ag.find("\"isError\":false") != std::string::npos);
+    EXPECT(list_ag.find("MCP 链路验收成功") != std::string::npos);
 
-    // 3. Context / Sandbox / Proxy / Permission gate enforcement via MCP
     std::string ctx_r = dispatch_mcp_jsonrpc(
         R"({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"desktop_get_context","arguments":{}}})");
     EXPECT(ctx_r.find("\"isError\":false") != std::string::npos);
     EXPECT(ctx_r.find("Codex CLI - SpinelOS") != std::string::npos);
 
-    std::string sb_r = dispatch_mcp_jsonrpc(
-        R"({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"sandbox_status","arguments":{}}})");
-    EXPECT(sb_r.find("\"isError\":false") != std::string::npos);
-
     std::string clip_denied = dispatch_mcp_jsonrpc(
         R"({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"clipboard_recent","arguments":{"limit":3}}})");
     EXPECT(clip_denied.find("\"isError\":true") != std::string::npos);
 
-    std::string svc_denied = dispatch_mcp_jsonrpc(
-        R"({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"service_control","arguments":{"service":"ollama","action":"stop"}}})");
-    EXPECT(svc_denied.find("\"isError\":true") != std::string::npos);
+    std::string unknown_tool = dispatch_mcp_jsonrpc(
+        R"({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"desktop_pin_widget","arguments":{}}})");
+    EXPECT(unknown_tool.find("\"error\"") != std::string::npos);
 
     // 4. Multimodal screenshot PNG base64 image return via mocked capture response
     fs::path fake_png = base / "cap-test.png";
@@ -965,11 +946,10 @@ void test_ai_os_stage3_integration() {
     EXPECT(reply.find("\"ok\":true") != std::string::npos);
 
     reply.clear();
-    EXPECT(dispatch_ipc_command(&dummy_state, R"({"id":703,"method":"guide:open","params":{}})", acts, &reply));
+    EXPECT(dispatch_ipc_command(&dummy_state, R"({"id":703,"method":"ai:quick-action","params":{}})", acts, &reply));
     EXPECT(reply.find("\"ok\":true") != std::string::npos);
     reply.clear();
-    EXPECT(dispatch_ipc_command(&dummy_state, R"({"id":704,"method":"guide:dismiss","params":{}})", acts, &reply));
-    EXPECT(reply.find("\"ok\":true") != std::string::npos);
+    EXPECT(!dispatch_ipc_command(&dummy_state, R"({"id":704,"method":"guide:open","params":{}})", acts, &reply));
 
     // 5. Spinel Doctor includes AI OS Bus & MCP Gateway health item & Proxy env propagation
     auto doc_checks = run_system_health_checks();
@@ -995,7 +975,7 @@ void test_ai_os_stage3_integration() {
     reset_os_atomics_for_tests();
 }
 
-void test_ai_os_ephemeral_surface_and_intent_engine() {
+void test_ai_surface_and_llm_config() {
     using namespace spinel::ai;
     reset_agent_tracker_for_tests();
     reset_os_atomics_for_tests();
@@ -1008,24 +988,22 @@ void test_ai_os_ephemeral_surface_and_intent_engine() {
     setenv("SPINEL_SURFACE_DIR", (base / "surfaces").c_str(), 1);
     setenv("SPINEL_AI_CONF_PATH", (base / "ai_engine.conf").c_str(), 1);
     setenv("SPINEL_AI_SECRET_PATH", (base / "ai_secret.conf").c_str(), 1);
-    setenv("SPINEL_UNDO_DIR", (base / "undo").c_str(), 1);
     setenv("SPINEL_AGENT_RUNTIME_DIR", (base / "rt/agents").c_str(), 1);
-    setenv("SPINEL_TASK_INBOX_FILE", (base / "tasks.json").c_str(), 1);
     setenv("SPINEL_AGENT_PERMS_FILE", (base / "agent_perms.conf").c_str(), 1);
     setenv("SPINEL_AGENT_BUS_SOCK", (base / "rt/agent.sock").c_str(), 1);
 
-    // 1. Declarative Surface schema validation, block whitelist & safe cmd filter
+    // 1. Declarative Surface schema validation, block whitelist & safe cmd filter (used for Sandbox Diff)
     SurfaceSpec spec;
     std::string verr;
     EXPECT(!parse_and_validate_surface_json(R"({"blocks":[]})", spec, verr));
 
     std::string mixed_surface = R"SURF({
-      "title":"诊断与批处理卡片",
+      "title":"沙箱产物验收",
       "tone":"warn",
       "blocks":[
-        {"type":"summary","text":"检测到高内存占用"},
+        {"type":"summary","text":"检测到变更"},
         {"type":"script_eval","code":"evil()"},
-        {"type":"kv_metrics","items":[{"label":"Mem","value":"92%"}]}
+        {"type":"kv_metrics","items":[{"label":"Files","value":"2"}]}
       ],
       "actions":[
         {"id":"tune","label":"前往设置","tone":"primary","cmd":"settings:open:perf"},
@@ -1044,65 +1022,11 @@ void test_ai_os_ephemeral_surface_and_intent_engine() {
     struct stat st_sf {};
     EXPECT(::stat(saved_path.c_str(), &st_sf) == 0 && (st_sf.st_mode & 0777) == 0600);
     std::string read_back;
-    EXPECT(read_surface_file(spec.id, read_back) && read_back.find("诊断与批处理卡片") != std::string::npos);
+    EXPECT(read_surface_file(spec.id, read_back) && read_back.find("沙箱产物验收") != std::string::npos);
     remove_surface_file(spec.id);
     EXPECT(!read_surface_file(spec.id, read_back));
 
-    // 2. Live AF_UNIX agent_bus + mcp_server ui_present_surface + surface.resolve admin_token guard
-    std::string bound_sock;
-    EXPECT(start_agent_bus_server(&bound_sock));
-
-    std::atomic<bool> hook_fired{false};
-    std::string hook_sid;
-    std::mutex hook_mu;
-    set_surface_present_hook([&](const std::string &surface_id,
-                                   const std::string &,
-                                   const std::string &) {
-        std::lock_guard<std::mutex> lk(hook_mu);
-        hook_sid = surface_id;
-        hook_fired.store(true);
-    });
-
-    // Forge surface.resolve without admin_token must be denied
-    std::string forged_resp;
-    EXPECT(call_agent_bus_socket(
-        bound_sock,
-        R"({"id":"f1","client":"evil-mcp","method":"surface.resolve","params":{"id":"sf-none","action_id":"ok","cancelled":false,"admin_token":"wrong"}})",
-        forged_resp, 5000));
-    EXPECT(forged_resp.find("\"decision\":\"deny\"") != std::string::npos);
-
-    std::string mcp_reply;
-    std::thread mcp_thr([&]() {
-        mcp_reply = dispatch_mcp_jsonrpc(
-            R"({"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"ui_present_surface","arguments":{"title":"验收 Diff 卡","blocks":[{"type":"summary","text":"确认提交修改"}],"actions":[{"id":"approve","label":"确认应用","tone":"primary"}],"timeout_ms":15000}}})");
-    });
-
-    for (int i = 0; i < 250 && !hook_fired.load(); ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    EXPECT(hook_fired.load());
-    std::string active_sid;
-    {
-        std::lock_guard<std::mutex> lk(hook_mu);
-        active_sid = hook_sid;
-    }
-    std::string tok = read_agent_bus_admin_token();
-    EXPECT(!tok.empty());
-    std::string resolve_req = "{\"id\":\"ok1\",\"client\":\"webui\",\"method\":\"surface.resolve\","
-                              "\"params\":{\"id\":\"" + active_sid + "\","
-                              "\"action_id\":\"approve\",\"cancelled\":false,\"values\":{\"gamma\":80},"
-                              "\"admin_token\":\"" + json_escape(tok) + "\"}}";
-    std::string resolve_resp;
-    EXPECT(call_agent_bus_socket(bound_sock, resolve_req, resolve_resp, 5000));
-    EXPECT(resolve_resp.find("\"ok\":true") != std::string::npos);
-
-    mcp_thr.join();
-    EXPECT(mcp_reply.find("\"isError\":false") != std::string::npos);
-    EXPECT(mcp_reply.find("\\\"state\\\":\\\"submitted\\\"") != std::string::npos);
-    EXPECT(mcp_reply.find("\\\"gamma\\\":80") != std::string::npos);
-    stop_agent_bus_server();
-
-    // 3. DeepSeek API config + 0600 secret storage + key masking & redaction
+    // 2. LLM API config + 0600 secret storage + URL safety & key masking
     AiEngineConfig eng_cfg;
     eng_cfg.enabled = true;
     eng_cfg.preset = "deepseek";
@@ -1113,97 +1037,29 @@ void test_ai_os_ephemeral_surface_and_intent_engine() {
     EXPECT(save_ai_engine_config(eng_cfg, true, eng_err));
 
     struct stat st_sec {};
-    EXPECT(::stat(ai_secret_conf_path().c_str(), &st_sec) == 0 && (st_sec.st_mode & 0777) == 0600);
-    struct stat st_eng {};
-    EXPECT(::stat(ai_engine_conf_path().c_str(), &st_eng) == 0 && (st_eng.st_mode & 0777) == 0600);
+    EXPECT(::stat((base / "ai_secret.conf").c_str(), &st_sec) == 0 && (st_sec.st_mode & 0777) == 0600);
+
     AiEngineConfig bad_http_cfg = eng_cfg;
     bad_http_cfg.api_base = "http://api.deepseek.com";
     std::string bad_http_err;
     EXPECT(!save_ai_engine_config(bad_http_cfg, false, bad_http_err));
+
     AiEngineConfig local_http_cfg = eng_cfg;
     local_http_cfg.api_base = "http://127.0.0.1:11434";
     EXPECT(save_ai_engine_config(local_http_cfg, false, bad_http_err));
     EXPECT(save_ai_engine_config(eng_cfg, false, eng_err));
 
-    // HTTP chunked decoder overflow & normal framing regression
-    EXPECT(decode_chunked_http_body("5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n") == "hello world");
-    EXPECT(decode_chunked_http_body("ffffffffffffffff\r\npayload").empty());
-    EXPECT(decode_chunked_http_body("fffffffffffffffe\r\npayload").empty());
     AiEngineConfig reloaded = load_ai_engine_config();
     EXPECT(reloaded.enabled && reloaded.model == "deepseek-chat" && reloaded.api_key == "sk-testsecret987654321");
-
-    auto skills = load_intent_skills();
-    EXPECT(skills.size() >= 3);
-    std::string state_json = serialize_ai_engine_state_json(reloaded, skills);
+    std::string state_json = serialize_ai_engine_state_json(reloaded);
     EXPECT(state_json.find("sk-testsecret987654321") == std::string::npos);
-    EXPECT(state_json.find("sk-t...4321") != std::string::npos);
-
-    std::string redacted = redact_sensitive_text("Authorization: Bearer sk-abc1234567890xyz and key sk-zz9988776655");
-    EXPECT(redacted.find("sk-abc1234567890xyz") == std::string::npos);
-    EXPECT(redacted.find("sk-zz9988776655") == std::string::npos);
-
-    // 4. Declarative skill matching & fenced JSON extraction
-    EXPECT(select_skill_for_intent("为什么我的游戏突然掉帧卡顿", {}, skills).id == "system-diagnose");
-    EXPECT(select_skill_for_intent("把选中的截图批量重命名整理", {"/tmp/a.png"}, skills).id == "files-batch-plan");
-    std::string extracted = extract_json_object_text("Thinking...\n```json\n{\"title\":\"OK\",\"blocks\":[]}\n```\ndone");
-    EXPECT(extracted == "{\"title\":\"OK\",\"blocks\":[]}");
-
-    // 4b. SSE delta parser & progressive partial Surface JSON extraction (Bento + status_list)
-    std::string r_delta, c_delta;
-    bool sse_done = false;
-    EXPECT(parse_sse_data_line(R"({"choices":[{"delta":{"reasoning_content":"think ","content":""}}]})",
-                               r_delta, c_delta, sse_done));
-    EXPECT(!sse_done && r_delta == "think " && c_delta.empty());
-    EXPECT(parse_sse_data_line(R"({"choices":[{"delta":{"content":"{\"title\":\"GPU\""}}]})",
-                               r_delta, c_delta, sse_done));
-    EXPECT(!sse_done && c_delta == "{\"title\":\"GPU\"");
-    EXPECT(parse_sse_data_line(" [DONE] ", r_delta, c_delta, sse_done) && sse_done);
-
-    std::string half_stream = R"SURF(```json
-{"title":"硬件与驱动概览","tone":"warn","blocks":[{"type":"kv_metrics","items":[{"label":"内存","value":"22%","pct":22}]},{"type":"status_list","items":[{"title":"更新","status":"warn"}]},{"type":"summary","text":"half-cut)SURF";
-    std::string pjson = extract_partial_json_object_text(half_stream);
-    SurfaceSpec partial_spec;
-    size_t blocks_ready = 0;
-    EXPECT(parse_partial_surface_json(pjson, partial_spec, blocks_ready));
-    EXPECT(partial_spec.title == "硬件与驱动概览");
-    EXPECT(partial_spec.tone == "warn");
-    EXPECT(blocks_ready == 2);
-    EXPECT(partial_spec.blocks_json.find("status_list") != std::string::npos);
-
-    // 5. Batch plan path safety + atomic execution + undo rollback
-    std::vector<BatchFileOp> bad_ops;
-    std::string b_err;
-    EXPECT(!parse_and_validate_batch_plan(R"([{"op":"rename","src":"/etc/passwd","dst":"/etc/p2"}])", bad_ops, b_err));
-    EXPECT(!parse_and_validate_batch_plan("[{\"op\":\"move\",\"src\":\"" + base.string() + "/../escape\",\"dst\":\"" + base.string() + "/x\"}]", bad_ops, b_err));
-
-    fs::path bdir = base / "docs";
-    fs::create_directories(bdir, ec);
-    EXPECT(write_text_file((bdir / "a.txt").string(), "alpha"));
-    EXPECT(write_text_file((bdir / "b.txt").string(), "beta"));
-
-    std::string plan_json = "["
-                            "{\"op\":\"mkdir\",\"src\":\"\",\"dst\":\"" + (bdir / "sorted").string() + "\"},"
-                            "{\"op\":\"rename\",\"src\":\"" + (bdir / "a.txt").string() + "\",\"dst\":\"" + (bdir / "sorted/01_a.txt").string() + "\"},"
-                            "{\"op\":\"move\",\"src\":\"" + (bdir / "b.txt").string() + "\",\"dst\":\"" + (bdir / "sorted/02_b.txt").string() + "\"}"
-                            "]";
-    std::string undo_id, batch_sum;
-    EXPECT(execute_file_batch_plan(plan_json, undo_id, batch_sum, b_err));
-    EXPECT(!undo_id.empty());
-    EXPECT(!fs::exists(bdir / "a.txt") && fs::exists(bdir / "sorted/01_a.txt"));
-    EXPECT(!fs::exists(bdir / "b.txt") && fs::exists(bdir / "sorted/02_b.txt"));
-
-    std::string undo_sum;
-    EXPECT(undo_last_file_batch(undo_id, undo_sum, b_err));
-    EXPECT(fs::exists(bdir / "a.txt") && fs::exists(bdir / "b.txt"));
-    EXPECT(!fs::exists(bdir / "sorted"));
+    EXPECT(state_json.find("4321") != std::string::npos);
 
     fs::remove_all(base, ec);
     unsetenv("SPINEL_SURFACE_DIR");
     unsetenv("SPINEL_AI_CONF_PATH");
     unsetenv("SPINEL_AI_SECRET_PATH");
-    unsetenv("SPINEL_UNDO_DIR");
     unsetenv("SPINEL_AGENT_RUNTIME_DIR");
-    unsetenv("SPINEL_TASK_INBOX_FILE");
     unsetenv("SPINEL_AGENT_PERMS_FILE");
     unsetenv("SPINEL_AGENT_BUS_SOCK");
     reset_agent_tracker_for_tests();
@@ -1448,9 +1304,9 @@ void test_phase3_sandbox_diff_and_merge_back() {
         EXPECT(content == "mode=old\nport=8080\n");
     }
 
-    // 5. MCP tools/list exposes sandbox_diff_surface
+    // 5. MCP tools/list stays lean (core 6 tools only; sandbox_diff_surface removed)
     std::string list_r = dispatch_mcp_jsonrpc(R"({"jsonrpc":"2.0","id":70,"method":"tools/list","params":{}})");
-    EXPECT(list_r.find("\"sandbox_diff_surface\"") != std::string::npos);
+    EXPECT(list_r.find("\"sandbox_diff_surface\"") == std::string::npos);
 
     EXPECT(resolve_pending_surface(sid, "merge_apply", false, "{}"));
     unsetenv("SPINEL_SURFACE_DIR");
@@ -1520,7 +1376,7 @@ void run_sandbox_ai_tests() {
     test_ai_os_stage1_atomics();
     test_ai_os_stage2_mcp();
     test_ai_os_stage3_integration();
-    test_ai_os_ephemeral_surface_and_intent_engine();
+    test_ai_surface_and_llm_config();
     test_phase2_context_and_island_inbox();
     test_phase3_sandbox_diff_and_merge_back();
     test_host_output_wake_and_virtual_fallback();

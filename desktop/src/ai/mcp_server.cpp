@@ -3,10 +3,7 @@
 #include "ai/agent_perms.hpp"
 #include "ai/agent_tracker.hpp"
 #include "ai/json_util.hpp"
-#include "ai/surface_spec.hpp"
-#include "ai/task_inbox.hpp"
 #include "common.hpp"
-#include "desktop_widgets_model.hpp"
 
 #include <unistd.h>
 
@@ -36,16 +33,15 @@ constexpr McpToolDef kMcpTools[] = {
     {
         "agent_report",
         "Report or update the current AI coding agent session status (running, waiting_user, done, error) "
-        "to SpinelOS Dynamic Island & Task Inbox.",
+        "to SpinelOS Dynamic Island.",
         R"({"type":"object","properties":{)"
         R"("id":{"type":"string","description":"Stable session identifier (optional; defaults to agent+pid)."},)"
-        R"("agent":{"type":"string","description":"Agent name, e.g. Codex, Antigravity, Claude, DeepSeekHarness."},)"
+        R"("agent":{"type":"string","description":"Agent name, e.g. Codex, Antigravity, Claude."},)"
         R"("status":{"type":"string","enum":["running","waiting_user","done","error"]},)"
         R"("title":{"type":"string","description":"Short human-readable session title."},)"
         R"("repo":{"type":"string","description":"Working repository directory path."},)"
         R"("summary":{"type":"string","description":"1-line progress or completion summary."},)"
         R"("pid":{"type":"integer","description":"Process ID of the agent runtime."},)"
-        R"("task_id":{"type":"string","description":"Bound Spinel Task Inbox ID (auto-promotes to review on done)."},)"
         R"("in_sandbox":{"type":"boolean","description":"True if running inside spinel-sandbox."})"
         R"(},"required":["agent","status"]})"
     },
@@ -57,163 +53,33 @@ constexpr McpToolDef kMcpTools[] = {
         R"(}})"
     },
     {
-        "todo_list",
-        "List items from the native Spinel Task Inbox (backlog, in_progress, review, done).",
-        R"({"type":"object","properties":{)"
-        R"("status":{"type":"string","enum":["backlog","in_progress","review","done"]},)"
-        R"("repo":{"type":"string","description":"Optional repository path filter."})"
-        R"(}})"
-    },
-    {
-        "todo_create",
-        "Create a new backlog task in Spinel Task Inbox for later or asynchronous agent execution.",
-        R"({"type":"object","properties":{)"
-        R"("title":{"type":"string","description":"Concise task title."},)"
-        R"("repo":{"type":"string","description":"Target repository directory path."},)"
-        R"("preferred_agent":{"type":"string","description":"Suggested agent, e.g. Codex or DeepSeekHarness."},)"
-        R"("priority":{"type":"string","enum":["low","normal","high"]},)"
-        R"("notes":{"type":"string","description":"Detailed instructions or context."})"
-        R"(},"required":["title"]})"
-    },
-    {
-        "todo_claim",
-        "Claim a Spinel Task Inbox item and move it into in_progress bound to a session.",
-        R"({"type":"object","properties":{)"
-        R"("id":{"type":"string","description":"Task ID (e.g. t_...)."},)"
-        R"("session_id":{"type":"string","description":"Bound agent session ID."},)"
-        R"("agent":{"type":"string","description":"Agent name executing this task."})"
-        R"(},"required":["id"]})"
-    },
-    {
-        "todo_complete",
-        "Mark a claimed Spinel Task Inbox item as completed and move it into review (or done).",
-        R"({"type":"object","properties":{)"
-        R"("id":{"type":"string","description":"Task ID."},)"
-        R"("summary":{"type":"string","description":"Completion summary or verification result."},)"
-        R"("review":{"type":"boolean","description":"True moves to review queue (default true); false marks done."})"
-        R"(},"required":["id"]})"
-    },
-    {
         "desktop_get_context",
-        "Get current SpinelOS desktop context: active workspace, focused app/title, open windows, and hardware telemetry.",
+        "Get current SpinelOS desktop context: active workspace, focused app/title, and open windows.",
         R"({"type":"object","properties":{}})"
     },
     {
+        "workspace_focus",
+        "Switch workspace or focus a specific window on the host desktop.",
+        R"({"type":"object","properties":{)"
+        R"("workspace":{"type":"integer","minimum":1,"description":"1-based workspace index."},)"
+        R"("win_id":{"type":"integer","minimum":1,"description":"Tracked window handle ID."},)"
+        R"("summary":{"type":"string","description":"Short reason for focusing window."})"
+        R"(}})"
+    },
+    {
         "clipboard_recent",
-        "Read recent clipboard history entries from SpinelOS (requires Tier 1 clipboard permission).",
+        "Read recent clipboard history entries from SpinelOS.",
         R"({"type":"object","properties":{)"
         R"("limit":{"type":"integer","minimum":1,"maximum":20,"description":"Maximum entries to return (default 5)."})"
         R"(}})"
     },
     {
         "screenshot_capture",
-        "Capture the desktop or interactive region screenshot via grim and return image bytes + path (Tier 1 permission).",
+        "Capture the desktop or interactive region screenshot via grim and return image bytes + path.",
         R"({"type":"object","properties":{)"
         R"("mode":{"type":"string","enum":["full","area"],"description":"Capture mode (default full)."},)"
         R"("include_image":{"type":"boolean","description":"Return base64 PNG image content in MCP response (default true)."})"
         R"(}})"
-    },
-    {
-        "doctor_diagnose",
-        "Run Spinel Doctor system health checks and return redacted diagnostics JSON (Tier 1 permission).",
-        R"({"type":"object","properties":{}})"
-    },
-    {
-        "logs_tail",
-        "Read redacted tail lines from SpinelOS logs (apps, shell, compositor, or system; Tier 1 permission).",
-        R"({"type":"object","properties":{)"
-        R"("source":{"type":"string","enum":["apps","shell","compositor","system"]},)"
-        R"("lines":{"type":"integer","minimum":10,"maximum":400})"
-        R"(}})"
-    },
-    {
-        "snapshot_checkpoint",
-        "Create a protective Btrfs Snapper checkpoint before risky edits or system changes (Tier 2 create-only).",
-        R"({"type":"object","properties":{)"
-        R"("description":{"type":"string","description":"Short checkpoint description."})"
-        R"(},"required":["description"]})"
-    },
-    {
-        "sandbox_launch",
-        "Launch a GUI app, browser verification URL, or test command inside the isolated Spinel parallel sandbox (Tier 2).",
-        R"({"type":"object","properties":{)"
-        R"("cmd":{"type":"string","description":"Command or URL to run inside spinel-sandbox."})"
-        R"(},"required":["cmd"]})"
-    },
-    {
-        "sandbox_status",
-        "Inspect whether the isolated Spinel parallel sandbox is running, its socket, and Wayland display state.",
-        R"({"type":"object","properties":{}})"
-    },
-    {
-        "sandbox_diff_surface",
-        "Scan artifacts produced inside spinel-sandbox against host home and push an interactive Merge-Back Diff acceptance card to the Dynamic Island inbox (Tier 2).",
-        R"({"type":"object","properties":{)"
-        R"("async":{"type":"boolean","description":"Queue non-intrusively in Dynamic Island inbox when true (default true)."})"
-        R"(}})"
-    },
-    {
-        "workspace_focus",
-        "Switch workspace or focus a specific window on the host desktop (Tier 3 interactive approval if configured).",
-        R"({"type":"object","properties":{)"
-        R"("workspace":{"type":"integer","minimum":1,"description":"1-based workspace index."},)"
-        R"("win_id":{"type":"integer","minimum":1,"description":"Tracked window handle ID."},)"
-        R"("summary":{"type":"string","description":"Reason shown on user approval prompt."},)"
-        R"("timeout_ms":{"type":"integer","minimum":500,"maximum":300000})"
-        R"(}})"
-    },
-    {
-        "service_control",
-        "Query status or start/stop whitelisted local AI/infra services (ollama, vllm, docker, cups). start/stop uses Tier 3.",
-        R"({"type":"object","properties":{)"
-        R"("service":{"type":"string","enum":["ollama","vllm","docker","cups"]},)"
-        R"("action":{"type":"string","enum":["status","start","stop"]},)"
-        R"("summary":{"type":"string","description":"Reason shown when approval is required."},)"
-        R"("timeout_ms":{"type":"integer","minimum":500,"maximum":300000})"
-        R"(},"required":["service","action"]})"
-    },
-    {
-        "proxy_status",
-        "Query effective SpinelOS system proxy configuration (http_proxy, socks_proxy, no_proxy).",
-        R"({"type":"object","properties":{}})"
-    },
-    {
-        "request_user_approval",
-        "Pause and ask the desktop user for an interactive decision (allow / sandbox / deny) on a sensitive step.",
-        R"({"type":"object","properties":{)"
-        R"("summary":{"type":"string","description":"Short prompt title shown to user."},)"
-        R"("detail":{"type":"string","description":"Detailed context, diff, or command preview."},)"
-        R"("capability":{"type":"string","description":"Logical capability tag."},)"
-        R"("async":{"type":"boolean","description":"If true, queue non-blocking approval and return approval_id immediately."},)"
-        R"("timeout_ms":{"type":"integer","minimum":500,"maximum":300000})"
-        R"(},"required":["summary"]})"
-    },
-    {
-        "ui_present_surface",
-        "Present a declarative Ephemeral Surface card (summary, metrics, diffs, tables, image_compare, interactive controls, actions) to the desktop user via Spinel WebUI and return the user's submitted action & control values.",
-        R"({"type":"object","properties":{)"
-        R"("title":{"type":"string","description":"Short headline for the Ephemeral Surface."},)"
-        R"("subtitle":{"type":"string","description":"Optional subtitle or agent context."},)"
-        R"("source":{"type":"string","description":"Optional source label (e.g. Antigravity, Codex, DeepSeekHarness)."},)"
-        R"("badge":{"type":"string","description":"Optional compact badge label."},)"
-        R"("tone":{"type":"string","enum":["info","ok","warn","danger"],"description":"Semantic visual tone."},)"
-        R"("blocks":{"type":"array","description":"Declarative blocks: summary, kv_metrics, diff, table_preview, image_compare, controls (switch/slider/select/text), note."},)"
-        R"("actions":{"type":"array","description":"Action buttons [{id,label,tone,cmd}], at least one action or default Cancel/Confirm."},)"
-        R"("handoff_title":{"type":"string","description":"Task title if user clicks handoff."},)"
-        R"("handoff_notes":{"type":"string","description":"Task details queued to Task Inbox on handoff."},)"
-        R"("async":{"type":"boolean","description":"If true, pop surface non-blockingly and return surface id immediately."},)"
-        R"("timeout_ms":{"type":"integer","minimum":1000,"maximum":300000})"
-        R"(},"required":["title","blocks"]})"
-    },
-    {
-        "desktop_pin_widget",
-        "Pin a live glass desktop widget onto the SpinelOS wallpaper (system_hud, live_clock, clock_countdown, net_speed, agent_radar, checklist, sticky_note, command_watch, drop_tool).",
-        R"({"type":"object","properties":{"id":{"type":"string"},"kind":{"type":"string"},"title":{"type":"string"},"subtitle":{"type":"string"},"content":{"type":"string"},"command":{"type":"string"},"duration_sec":{"type":"integer"},"accent":{"type":"string"}}})"
-    },
-    {
-        "desktop_remove_widget",
-        "Remove a pinned SpinelOS desktop widget by id (or pass 'all' to clear all widgets).",
-        R"({"type":"object","properties":{"id":{"type":"string"}},"required":["id"]})"
     },
 };
 
@@ -264,11 +130,7 @@ bool read_file_bytes(const std::string &path, std::vector<unsigned char> &out, s
 bool is_offline_capable_method(const std::string &method) {
     return method == "ping" ||
            method == "agent.report" ||
-           method == "agent.list" ||
-           method == "todo.list" ||
-           method == "todo.create" ||
-           method == "todo.claim" ||
-           method == "todo.complete";
+           method == "agent.list";
 }
 
 // Local offline execution strictly mirrors agent_perms + audit logging so Tier 0 disable rules still apply.
@@ -296,11 +158,9 @@ std::string dispatch_offline_local(const std::string &client_id,
         info.pid = static_cast<pid_t>(json_scalar_i64(arg_str(p, "pid", "0"), 0));
         info.status = parse_agent_status(arg_str(p, "status", "running"));
         info.summary = arg_str(p, "summary");
-        info.task_id = arg_str(p, "task_id");
         info.in_sandbox = json_scalar_bool(arg_str(p, "in_sandbox", "false"), false);
         info.source = "mcp";
         AgentTransitionEvent ev = upsert_agent_session(info, true);
-        sync_task_with_agent_transition(ev);
         append_agent_audit(client_id, method, PermDecision::Allow, ev.session_id);
         return "{\"ok\":true,\"decision\":\"allow\",\"result\":" + serialize_agent_session_json(ev.session) + "}";
     }
@@ -309,40 +169,6 @@ std::string dispatch_offline_local(const std::string &client_id,
         auto sessions = reconcile_agent_sessions(0, 300, do_proc, {});
         append_agent_audit(client_id, method, PermDecision::Allow, std::to_string(sessions.size()));
         return "{\"ok\":true,\"decision\":\"allow\",\"result\":" + serialize_agent_sessions_json(sessions) + "}";
-    }
-    if (method == "todo.list") {
-        auto items = list_tasks(arg_str(p, "status"), arg_str(p, "repo", arg_str(p, "repo_path")));
-        append_agent_audit(client_id, method, PermDecision::Allow, std::to_string(items.size()));
-        return "{\"ok\":true,\"decision\":\"allow\",\"result\":" + serialize_tasks_json(items) + "}";
-    }
-    if (method == "todo.create") {
-        AgentTaskItem item;
-        bool ok = create_task(arg_str(p, "title"),
-                              arg_str(p, "repo", arg_str(p, "repo_path")),
-                              arg_str(p, "preferred_agent", arg_str(p, "agent")),
-                              arg_str(p, "priority", "normal"),
-                              arg_str(p, "notes"),
-                              item);
-        append_agent_audit(client_id, method, PermDecision::Allow, ok ? item.id : "invalid");
-        return ok ? ("{\"ok\":true,\"decision\":\"allow\",\"result\":" + serialize_task_json(item) + "}")
-                  : "{\"ok\":false,\"decision\":\"allow\",\"error\":\"任务标题不能为空或写盘失败\"}";
-    }
-    if (method == "todo.claim") {
-        AgentTaskItem item;
-        bool ok = claim_task(arg_str(p, "id", arg_str(p, "task_id")),
-                             arg_str(p, "session_id"), arg_str(p, "agent"), item);
-        append_agent_audit(client_id, method, PermDecision::Allow, arg_str(p, "id"));
-        return ok ? ("{\"ok\":true,\"decision\":\"allow\",\"result\":" + serialize_task_json(item) + "}")
-                  : "{\"ok\":false,\"decision\":\"allow\",\"error\":\"未找到指定任务\"}";
-    }
-    if (method == "todo.complete") {
-        AgentTaskItem item;
-        bool to_review = json_scalar_bool(arg_str(p, "review", "true"), true);
-        bool ok = complete_task(arg_str(p, "id", arg_str(p, "task_id")),
-                                arg_str(p, "summary"), to_review, item);
-        append_agent_audit(client_id, method, PermDecision::Allow, arg_str(p, "id"));
-        return ok ? ("{\"ok\":true,\"decision\":\"allow\",\"result\":" + serialize_task_json(item) + "}")
-                  : "{\"ok\":false,\"decision\":\"allow\",\"error\":\"未找到指定任务\"}";
     }
     return "";
 }
@@ -358,7 +184,7 @@ struct BusCallSpec {
 
 BusCallSpec map_tool_to_bus(const std::string &tool_name,
                             const std::map<std::string, std::string> &args,
-                            const std::string &args_raw = "{}") {
+                            const std::string & = "{}") {
     BusCallSpec spec;
     auto has_nonempty = [&](const char *k) { return !arg_str(args, k).empty(); };
 
@@ -379,7 +205,6 @@ BusCallSpec map_tool_to_bus(const std::string &tool_name,
            << ",\"repo\":\"" << json_escape(arg_str(args, "repo")) << "\""
            << ",\"summary\":\"" << json_escape(arg_str(args, "summary")) << "\""
            << ",\"pid\":" << json_scalar_i64(arg_str(args, "pid", std::to_string(::getppid())), ::getppid())
-           << ",\"task_id\":\"" << json_escape(arg_str(args, "task_id")) << "\""
            << ",\"in_sandbox\":" << (json_scalar_bool(arg_str(args, "in_sandbox", "false"), false) ? "true" : "false")
            << ",\"source\":\"mcp\"}";
         spec.params_json = pj.str();
@@ -390,57 +215,6 @@ BusCallSpec map_tool_to_bus(const std::string &tool_name,
         spec.method = "agent.list";
         spec.params_json = std::string("{\"include_proc\":") +
                            (json_scalar_bool(arg_str(args, "include_proc", "true"), true) ? "true}" : "false}");
-        return spec;
-    }
-
-    if (tool_name == "todo_list") {
-        spec.method = "todo.list";
-        spec.params_json = "{\"status\":\"" + json_escape(arg_str(args, "status")) +
-                           "\",\"repo\":\"" + json_escape(arg_str(args, "repo")) + "\"}";
-        return spec;
-    }
-
-    if (tool_name == "todo_create") {
-        std::string title = arg_str(args, "title");
-        if (title.empty()) {
-            spec.valid = false;
-            spec.validation_err = "todo_create 缺少必填参数 title";
-            return spec;
-        }
-        spec.method = "todo.create";
-        spec.params_json = "{\"title\":\"" + json_escape(title) +
-                           "\",\"repo\":\"" + json_escape(arg_str(args, "repo")) +
-                           "\",\"preferred_agent\":\"" + json_escape(arg_str(args, "preferred_agent")) +
-                           "\",\"priority\":\"" + json_escape(arg_str(args, "priority", "normal")) +
-                           "\",\"notes\":\"" + json_escape(arg_str(args, "notes")) + "\"}";
-        return spec;
-    }
-
-    if (tool_name == "todo_claim") {
-        std::string tid = arg_str(args, "id");
-        if (tid.empty()) {
-            spec.valid = false;
-            spec.validation_err = "todo_claim 缺少必填参数 id";
-            return spec;
-        }
-        spec.method = "todo.claim";
-        spec.params_json = "{\"id\":\"" + json_escape(tid) +
-                           "\",\"session_id\":\"" + json_escape(arg_str(args, "session_id")) +
-                           "\",\"agent\":\"" + json_escape(arg_str(args, "agent")) + "\"}";
-        return spec;
-    }
-
-    if (tool_name == "todo_complete") {
-        std::string tid = arg_str(args, "id");
-        if (tid.empty()) {
-            spec.valid = false;
-            spec.validation_err = "todo_complete 缺少必填参数 id";
-            return spec;
-        }
-        spec.method = "todo.complete";
-        spec.params_json = "{\"id\":\"" + json_escape(tid) +
-                           "\",\"summary\":\"" + json_escape(arg_str(args, "summary")) +
-                           "\",\"review\":" + (json_scalar_bool(arg_str(args, "review", "true"), true) ? "true}" : "false}");
         return spec;
     }
 
@@ -464,137 +238,16 @@ BusCallSpec map_tool_to_bus(const std::string &tool_name,
         return spec;
     }
 
-    if (tool_name == "doctor_diagnose") {
-        spec.method = "context.doctor";
-        spec.timeout_ms = 20000;
-        return spec;
-    }
-
-    if (tool_name == "logs_tail") {
-        spec.method = "context.logs";
-        long long lines = std::clamp(json_scalar_i64(arg_str(args, "lines", "80"), 80), 10LL, 400LL);
-        spec.params_json = "{\"source\":\"" + json_escape(arg_str(args, "source", "apps")) +
-                           "\",\"lines\":" + std::to_string(lines) + "}";
-        return spec;
-    }
-
-    if (tool_name == "snapshot_checkpoint") {
-        std::string desc = arg_str(args, "description");
-        if (desc.empty()) {
-            spec.valid = false;
-            spec.validation_err = "snapshot_checkpoint 缺少必填参数 description";
-            return spec;
-        }
-        spec.method = "action.snapshot";
-        spec.timeout_ms = 30000;
-        spec.params_json = "{\"description\":\"" + json_escape(desc) + "\"}";
-        return spec;
-    }
-
-    if (tool_name == "sandbox_launch") {
-        std::string cmd = arg_str(args, "cmd");
-        if (cmd.empty()) {
-            spec.valid = false;
-            spec.validation_err = "sandbox_launch 缺少必填参数 cmd";
-            return spec;
-        }
-        spec.method = "action.sandbox_launch";
-        spec.timeout_ms = 15000;
-        spec.params_json = "{\"cmd\":\"" + json_escape(cmd) + "\"}";
-        return spec;
-    }
-
-    if (tool_name == "sandbox_status") {
-        spec.method = "action.sandbox_status";
-        return spec;
-    }
-
-    if (tool_name == "sandbox_diff_surface") {
-        bool is_async = json_scalar_bool(arg_str(args, "async", "true"), true);
-        spec.method = "action.sandbox_diff_surface";
-        spec.timeout_ms = 15000;
-        spec.params_json = std::string("{\"async\":") + (is_async ? "true" : "false") + "}";
-        return spec;
-    }
-
     if (tool_name == "workspace_focus") {
         if (!has_nonempty("workspace") && !has_nonempty("win_id")) {
             spec.valid = false;
             spec.validation_err = "workspace_focus 需要至少提供 workspace 或 win_id";
             return spec;
         }
-        long long tms = std::clamp(json_scalar_i64(arg_str(args, "timeout_ms", "60000"), 60000), 500LL, 300000LL);
         spec.method = "action.workspace_focus";
-        spec.interactive = true;
-        spec.timeout_ms = static_cast<int>(tms + 5000);
         spec.params_json = "{\"workspace\":" + std::to_string(json_scalar_i64(arg_str(args, "workspace", "0"), 0)) +
                            ",\"win_id\":" + std::to_string(std::max(0LL, json_scalar_i64(arg_str(args, "win_id", "0"), 0))) +
-                           ",\"summary\":\"" + json_escape(arg_str(args, "summary", "切换桌面焦点")) +
-                           "\",\"timeout_ms\":" + std::to_string(tms) + "}";
-        return spec;
-    }
-
-    if (tool_name == "service_control") {
-        std::string svc = arg_str(args, "service");
-        std::string act = arg_str(args, "action");
-        if (svc.empty() || act.empty()) {
-            spec.valid = false;
-            spec.validation_err = "service_control 缺少必填参数 service 或 action";
-            return spec;
-        }
-        if (act == "status") {
-            spec.method = "action.service_status";
-            spec.params_json = "{\"service\":\"" + json_escape(svc) + "\"}";
-        } else {
-            long long tms = std::clamp(json_scalar_i64(arg_str(args, "timeout_ms", "60000"), 60000), 500LL, 300000LL);
-            spec.method = "action.service_control";
-            spec.interactive = true;
-            spec.timeout_ms = static_cast<int>(tms + 5000);
-            spec.params_json = "{\"service\":\"" + json_escape(svc) +
-                               "\",\"action\":\"" + json_escape(act) +
-                               "\",\"summary\":\"" + json_escape(arg_str(args, "summary", svc + " -> " + act)) +
-                               "\",\"timeout_ms\":" + std::to_string(tms) + "}";
-        }
-        return spec;
-    }
-
-    if (tool_name == "proxy_status") {
-        spec.method = "action.proxy_status";
-        return spec;
-    }
-
-    if (tool_name == "request_user_approval") {
-        std::string sum = arg_str(args, "summary");
-        if (sum.empty()) {
-            spec.valid = false;
-            spec.validation_err = "request_user_approval 缺少必填参数 summary";
-            return spec;
-        }
-        long long tms = std::clamp(json_scalar_i64(arg_str(args, "timeout_ms", "60000"), 60000), 500LL, 300000LL);
-        bool is_async = json_scalar_bool(arg_str(args, "async", "false"), false);
-        spec.method = "approval.request";
-        spec.interactive = !is_async;
-        spec.timeout_ms = is_async ? 5000 : static_cast<int>(tms + 5000);
-        spec.params_json = "{\"summary\":\"" + json_escape(sum) +
-                           "\",\"detail\":\"" + json_escape(arg_str(args, "detail")) +
-                           "\",\"capability\":\"" + json_escape(arg_str(args, "capability", "approval.request")) +
-                           "\",\"async\":" + (is_async ? "true" : "false") +
-                           ",\"timeout_ms\":" + std::to_string(tms) + "}";
-        return spec;
-    }
-
-    if (tool_name == "ui_present_surface") {
-        SurfaceSpec sspec;
-        std::string verr;
-        if (!parse_and_validate_surface_json(args_raw, sspec, verr)) {
-            spec.valid = false;
-            spec.validation_err = verr;
-            return spec;
-        }
-        spec.method = "ui.present_surface";
-        spec.interactive = !sspec.async;
-        spec.timeout_ms = sspec.async ? 5000 : (std::clamp(sspec.timeout_ms, 1000, 300000) + 5000);
-        spec.params_json = serialize_surface_json(sspec);
+                           ",\"summary\":\"" + json_escape(arg_str(args, "summary", "切换桌面焦点")) + "\"}";
         return spec;
     }
 
@@ -703,36 +356,6 @@ std::string dispatch_mcp_jsonrpc(const std::string &req_json, McpBusCallFn bus_c
 
         std::map<std::string, std::string> args;
         json_parse_flat_object(args_raw, args);
-
-        if (tool_name == "desktop_pin_widget") {
-            spinel::widgets::DesktopWidgetSpec w;
-            w.id = arg_str(args, "id");
-            w.kind = arg_str(args, "kind", "sticky_note");
-            w.title = arg_str(args, "title", "AI 桌面微件");
-            w.subtitle = arg_str(args, "subtitle");
-            w.content = arg_str(args, "content");
-            w.command = arg_str(args, "command");
-            w.duration_sec = static_cast<int>(std::clamp<long long>(json_scalar_i64(arg_str(args, "duration_sec", "1500"), 1500), 10LL, 86400LL));
-            if (w.kind.empty() || !spinel::widgets::is_allowed_widget_kind(w.kind)) {
-                return jsonrpc_ok(id_raw, mcp_text_result("Invalid widget kind", true));
-            }
-            if (w.kind == "command_watch") {
-                std::vector<std::string> check_argv;
-                if (!spinel::widgets::is_safe_widget_watch_command(w.command, check_argv)) {
-                    return jsonrpc_ok(id_raw, mcp_text_result("Unsafe or unsupported watch command", true));
-                }
-            }
-            bool ok = spinel::widgets::upsert_desktop_widget(w);
-            append_agent_audit(mcp_client_label(), "desktop.pin_widget", ok ? PermDecision::Allow : PermDecision::Deny, w.title);
-            return jsonrpc_ok(id_raw, mcp_text_result(ok ? "{\"pinned\":true}" : "Failed to persist widget", !ok));
-        }
-
-        if (tool_name == "desktop_remove_widget") {
-            std::string wid = arg_str(args, "id");
-            bool ok = (wid == "all") ? spinel::widgets::clear_desktop_widgets() : spinel::widgets::remove_desktop_widget(wid);
-            append_agent_audit(mcp_client_label(), "desktop.remove_widget", PermDecision::Allow, wid);
-            return jsonrpc_ok(id_raw, mcp_text_result(ok ? "{\"removed\":true}" : "Widget not found", !ok));
-        }
 
         BusCallSpec spec = map_tool_to_bus(tool_name, args, args_raw);
         if (!spec.valid) {

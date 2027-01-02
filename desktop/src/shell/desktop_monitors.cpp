@@ -1,5 +1,4 @@
 #include "shell_internal.hpp"
-#include "shell/desktop_widgets.hpp"
 #include "common.hpp"
 #include "desktop_icon_layout.hpp"
 #include "icon_resolver.hpp"
@@ -712,7 +711,6 @@ void build_native_desktop(GtkApplication *app, NativeShellState *ns) {
     if (ns->desktop_dir_monitor) {
         g_signal_connect(ns->desktop_dir_monitor, "changed", G_CALLBACK(on_desktop_dir_changed), ns);
     }
-    init_desktop_widgets(ns);
     gtk_window_present(win);
 }
 

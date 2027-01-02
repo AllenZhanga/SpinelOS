@@ -5,7 +5,6 @@
 #include "ai/llm_http.hpp"
 #include "ai/task_inbox.hpp"
 #include "common.hpp"
-#include "desktop_widgets_model.hpp"
 
 #include <sys/wait.h>
 #include <unistd.h>
@@ -49,8 +48,7 @@ void print_usage() {
         "  spinel-agent-ctl mcp-install <antigravity|codex|claude|gemini|deepseek>\n"
         "  spinel-agent-ctl wrap --agent <name> [--repo <dir>] [--task <task_id>] [--title <text>] [--sandbox] -- <cmd...>\n"
         "  spinel-agent-ctl doctor [--json]\n"
-        "  spinel-agent-ctl ime-magic --mode <en|zh|cmd|ai> --query <text>\n"
-        "  spinel-agent-ctl widget-forge [--id <wid>] <prompt>\n";
+        "  spinel-agent-ctl ime-magic --mode <en|zh|cmd|ai> --query <text>\n";
 }
 
 bool try_bus_or_print(const std::string &req_json, std::string &resp_out, int timeout_ms = 5000) {
@@ -476,9 +474,9 @@ int main(int argc, char **argv) {
             bool has_init = (mcp_out.find("\"spinel-os-mcp\"") != std::string::npos);
             bool has_tools = (mcp_out.find("\"agent_report\"") != std::string::npos &&
                               mcp_out.find("\"screenshot_capture\"") != std::string::npos &&
-                              mcp_out.find("\"sandbox_status\"") != std::string::npos);
+                              mcp_out.find("\"desktop_get_context\"") != std::string::npos);
             if (has_init && has_tools) {
-                add_row("mcp_gateway", "ok", mcp_bin + " stdio JSON-RPC 握手与 18 工具声明正常");
+                add_row("mcp_gateway", "ok", mcp_bin + " stdio JSON-RPC 握手与 6 个核心工具声明正常");
             } else {
                 add_row("mcp_gateway", "fail", mcp_bin + " stdio 响应异常");
             }
@@ -610,56 +608,6 @@ int main(int argc, char **argv) {
             }
         }
         return emitted > 0 ? 0 : 1;
-    }
-
-    if (sub == "widget-forge") {
-        std::string wid, prompt;
-        for (int i = 2; i < argc; ++i) {
-            std::string a = argv[i];
-            if (a == "--id" && i + 1 < argc) wid = argv[++i];
-            else {
-                if (!prompt.empty()) prompt.push_back(' ');
-                prompt += a;
-            }
-        }
-        auto spec = spinel::widgets::forge_widget_from_natural_language(prompt);
-        if (!wid.empty()) spec.id = wid;
-        std::string raw_out, err;
-        const std::string sys =
-            "Compile the user request into ONE SpinelOS desktop widget JSON object and output raw JSON ONLY: "
-            "{\"kind\":\"system_hud|live_clock|clock_countdown|net_speed|agent_radar|checklist|sticky_note|command_watch|drop_tool\","
-            "\"title\":\"short title\",\"subtitle\":\"short hint\","
-            "\"content\":\"note body if sticky_note; newline-separated '[ ] item' lines if checklist; webp|png|jpg|zip|sha256 if drop_tool\","
-            "\"command\":\"safe read-only command if command_watch (nvidia-smi/df/free/ss/docker ps/docker stats --no-stream/ip/sensors/lsblk/uptime/ps/nmcli dev status/systemctl --failed/journalctl/uname/date/hostname/nproc)\","
-            "\"duration_sec\":1500,\"accent\":\"#38bdf8\"}";
-        if (!trim_copy(prompt).empty() && run_ctl_llm_prompt(sys, prompt, 256, 10000, raw_out, err)) {
-            size_t b = raw_out.find('{');
-            size_t e = raw_out.rfind('}');
-            if (b != std::string::npos && e != std::string::npos && e > b) {
-                spinel::widgets::DesktopWidgetSpec ai_spec = spec;
-                std::string obj = raw_out.substr(b, e - b + 1);
-                spinel::ai::json_parse_object_str(obj, [&](const std::string &k, const std::string &v, const std::string &) {
-                    if (k == "kind" && spinel::widgets::is_allowed_widget_kind(v)) ai_spec.kind = v;
-                    else if (k == "title" && !v.empty()) ai_spec.title = v;
-                    else if (k == "subtitle") ai_spec.subtitle = v;
-                    else if (k == "content") ai_spec.content = v;
-                    else if (k == "command") ai_spec.command = v;
-                    else if (k == "accent" && v.size() == 7 && v[0] == '#') ai_spec.accent = v;
-                    else if (k == "duration_sec") {
-                        int d = static_cast<int>(spinel::ai::json_scalar_i64(v, 1500));
-                        if (d >= 10 && d <= 86400) ai_spec.duration_sec = d;
-                    }
-                });
-                std::vector<std::string> check_argv;
-                if (ai_spec.kind != "command_watch" ||
-                    spinel::widgets::is_safe_widget_watch_command(ai_spec.command, check_argv)) {
-                    spec = std::move(ai_spec);
-                }
-            }
-        }
-        bool saved = spinel::widgets::upsert_desktop_widget(spec);
-        std::cout << (saved ? "{\"ok\":true,\"id\":\"" + json_escape(spec.id) + "\"}\n" : "{\"ok\":false}\n");
-        return saved ? 0 : 1;
     }
 
     if (sub == "wrap") {

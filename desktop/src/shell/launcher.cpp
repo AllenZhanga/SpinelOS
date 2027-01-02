@@ -45,9 +45,9 @@ void rebuild_launcher_index(NativeShellState *ns) {
         {"全屏截图", "截取全屏，标注后保存、提取文字或贴图", "screenshot full screen capture 截图", "system:screenshot:full", "", "settings"},
         {"区域录屏 (MP4)", "框选区域录屏，顶栏显示红色计时胶囊，再点即停 (Ctrl+Shift+5)", "record screen video mp4 wf-recorder 录屏 录像 屏幕录制", "system:record:area", "", "settings"},
         {"录制区域 GIF", "框选区域录屏并自动高质量转码为 GIF 动图 (Ctrl+Shift+6)", "record gif animation screen capture 录屏 动图", "system:record:gif", "", "settings"},
+        {"剪贴板 AI 快捷处理", "对剪贴板内容一键翻译、总结、润色回复或解释报错 (Alt+Shift+A)", "ai quick clipboard translate summarize explain 剪贴板 翻译 总结 润色 解释", "ai:quick-action", "", "settings"},
         {"锁定屏幕", "锁定当前 Wayland 桌面会话 (Super+L)", "lock screen swaylock", "system:lock", "", "settings"},
         {"首次开机向导 (OOBE)", "主题外观、网络代理、Steam 安装与快捷键引导", "welcome tour oobe guide setup", "welcome:open", "", "settings"},
-        {"Spinel AI 亮点引导与演示", "图文演示瞬态交互卡、Alt+Space ? 提问与 DeepSeek API 配置检查", "ai guide help intro surface deepseek mcp 引导 帮助 演示 亮点", "guide:open", "", "settings"},
         {"系统设置 · 系统与硬件信息", "OS 版本、CPU、主板、显卡、显示器、蓝牙、电源与 Dock", "settings system hardware cpu board gpu display power dock about", "settings:open:system", "", "settings"},
         {"系统设置 · 语言与时间", "系统语言 (Locale)、日期时间、时区、NTP 自动校时与顶栏时钟格式", "settings language locale time date timezone ntp clock 24h", "settings:open:locale", "", "settings"},
         {"系统设置 · Wi-Fi 与代理", "无线网络与 HTTP/SOCKS 系统代理", "settings wifi network proxy", "settings:open:wifi", "", "settings"},
@@ -185,50 +185,6 @@ void populate_launcher_results(NativeShellState *ns, const std::string &query) {
     std::string raw_trimmed = trim_copy(query);
     std::string q = to_lower_copy(raw_trimmed);
 
-    bool explicit_ai = false;
-    bool explicit_widget = false;
-    std::string widget_query;
-    std::string ai_query = raw_trimmed;
-    if (!raw_trimmed.empty()) {
-        static constexpr std::string_view kUtf8WidgetPrefixes[] = {
-            "微件 ", "微件：", "微件:",
-            "捏微件 ", "捏微件：", "捏微件:",
-            "小组件 ", "小组件：", "小组件:",
-            "捏一个", "捏个"
-        };
-        static constexpr std::string_view kAsciiWidgetPrefixes[] = {
-            "widget ", "widget:", "w: ", "w:"
-        };
-        for (std::string_view pfx : kUtf8WidgetPrefixes) {
-            if (raw_trimmed.rfind(pfx.data(), 0) == 0) {
-                explicit_widget = true;
-                widget_query = trim_copy(raw_trimmed.substr(pfx.size()));
-                break;
-            }
-        }
-        if (!explicit_widget) {
-            for (std::string_view pfx : kAsciiWidgetPrefixes) {
-                if (q.rfind(pfx.data(), 0) == 0) {
-                    explicit_widget = true;
-                    widget_query = trim_copy(raw_trimmed.substr(pfx.size()));
-                    break;
-                }
-            }
-        }
-        if (!explicit_widget) {
-            if (raw_trimmed[0] == '?') {
-                explicit_ai = true;
-                ai_query = trim_copy(raw_trimmed.substr(1));
-            } else if (raw_trimmed.rfind("？", 0) == 0) {
-                explicit_ai = true;
-                ai_query = trim_copy(raw_trimmed.substr(3));
-            } else if (q.rfind("ai ", 0) == 0) {
-                explicit_ai = true;
-                ai_query = trim_copy(raw_trimmed.substr(3));
-            }
-        }
-    }
-
     struct Scored {
         int score = 0;
         const NativeShellState::LauncherEntry *entry = nullptr;
@@ -295,56 +251,12 @@ void populate_launcher_results(NativeShellState *ns, const std::string &query) {
         gtk_list_box_append(GTK_LIST_BOX(ns->launcher_list), row);
     };
 
-    auto has_widget_kw = [&]() {
-        static constexpr const char *kKws[] = {
-            "微件", "小组件", "widget", "捏一个", "捏个",
-            "倒计时", "番茄钟", "网速", "投递盒", "桌面时钟", "桌面便签", "待办清单"
-        };
-        for (const char *kw : kKws) {
-            if (q.find(kw) != std::string::npos) return true;
-        }
-        return false;
-    };
-    const bool show_widget_row = explicit_widget || (!q.empty() && has_widget_kw());
-    if (show_widget_row) {
-        std::string wdesc = explicit_widget ? widget_query : raw_trimmed;
-        append_action_row(
-            wdesc.empty() ? "✦ 捏出桌面常驻微件（GPU监控 / 15分钟倒计时 / 网速 / 磁盘 / 待办清单 / 文件打包）"
-                          : ("✦ 捏出桌面常驻微件: " + wdesc),
-            "实时生成玻璃态桌面小组件，钉在壁纸上（直接拖拽移动 · 右上角 × 融化移除）",
-            wdesc.empty() ? "widget:add:system_hud" : ("widget:forge:" + wdesc),
-            "钉到桌面 ↵",
-            "",
-            "settings");
-    }
-
-    const bool show_ai_rows = !explicit_widget && !ai_query.empty() && (explicit_ai || matches.empty());
-    if (show_ai_rows) {
-        append_action_row(
-            "✦ 生成 AI 瞬态操作卡: " + ai_query,
-            "通过 DeepSeek / 内建技能实时编译诊断、查找或整理卡片",
-            "intent:ask:" + ai_query,
-            "问 AI ↵",
-            "",
-            "settings");
-    }
-
     for (const auto &m : matches) {
         const auto *e = m.entry;
         append_action_row(e->title, e->subtitle, e->cmd, "打开 ↵", e->icon_path, e->kind);
     }
 
-    if (show_ai_rows) {
-        append_action_row(
-            "↗ 转交 Task Inbox（外部强力 Agent）: " + ai_query,
-            "打包当前桌面上下文给 Antigravity / DeepSeekHarness / Codex",
-            "intent:handoff:" + ai_query,
-            "转交 ↵",
-            "",
-            "settings");
-    }
-
-    const bool has_rows = show_widget_row || show_ai_rows || !matches.empty();
+    const bool has_rows = !matches.empty();
     if (ns->launcher_scroll) {
         gtk_widget_set_visible(ns->launcher_scroll, has_rows ? TRUE : FALSE);
         if (GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(ns->launcher_scroll))) {

@@ -1483,22 +1483,21 @@
         <div class="perms-group">
           <div class="set-head">
             <div>
-              <h3>内置意图引擎与瞬态界面 (DeepSeek API)</h3>
-              <p class="muted-hint">由外部大模型 API 驱动，在 Alt+Space 与文件批处理中按需编译一次性 Ephemeral Surface，绝不强制挂载本地小模型</p>
+              <h3>按需微 AI 模型配置 (DeepSeek / OpenAI 兼容 API)</h3>
+              <p class="muted-hint">供语音输入润色、截图 OCR 翻译/解释报错、剪贴板 AI (Alt+Shift+A) 与终端报错诊断 (Ctrl+Shift+D) 按需调用，零常驻开销</p>
             </div>
             <div class="footer-actions wrap">
               <span class="status-chip" id="ai-engine-status-chip">未启用</span>
-              <button type="button" class="btn small ghost" data-cmd="guide:open">亮点引导与演示</button>
-              <button type="button" class="btn small" id="btn-ai-surface-demo">测试瞬态卡片预览</button>
+              <button type="button" class="btn small" id="btn-ai-surface-demo">打开剪贴板 AI (Alt+Shift+A)</button>
             </div>
           </div>
           <div class="perf-row-list">
             <div class="perf-row">
               <div class="perf-row-info">
-                <strong>启用 Alt+Space 自然语言意图路由</strong>
-                <span class="muted-hint">在启动器输入 <code class="mono">? 问题</code> 或无匹配项时直达瞬态卡片；凭据以 0600 隔离保存，对诊断报告完全脱敏</span>
+                <strong>启用按需微 AI 能力</strong>
+                <span class="muted-hint">凭据以 0600 隔离保存，离线 OCR 与本地系统功能无需配置 API Key 亦可照常使用</span>
               </div>
-              <button type="button" class="sp-switch" id="sw-ai-engine-enabled" role="switch" aria-checked="false" aria-label="启用 AI 意图引擎"><span class="sp-switch-thumb"></span></button>
+              <button type="button" class="sp-switch" id="sw-ai-engine-enabled" role="switch" aria-checked="false" aria-label="启用按需微 AI"><span class="sp-switch-thumb"></span></button>
             </div>
           </div>
           <div class="ai-engine-grid">

@@ -3,9 +3,11 @@
 #include "common.hpp"
 
 #include <curl/curl.h>
+#include <sys/stat.h>
 
 #include <algorithm>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <sstream>
@@ -150,6 +152,112 @@ LlmClientConfig load_llm_client_config() {
         }
     }
     return cfg;
+}
+
+AiEngineConfig load_ai_engine_config() {
+    AiEngineConfig cfg;
+    auto read_kv = [](const std::string &p, auto cb) {
+        std::ifstream ifs(p);
+        std::string line;
+        while (std::getline(ifs, line)) {
+            auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            cb(trim_copy(line.substr(0, eq)), trim_copy(line.substr(eq + 1)));
+        }
+    };
+    read_kv(resolve_conf_file("SPINEL_AI_CONF_PATH", "ai_engine.conf"),
+            [&](const std::string &k, const std::string &v) {
+                if (k == "enabled") cfg.enabled = (v == "true" || v == "1");
+                else if (k == "preset" && !v.empty()) cfg.preset = v;
+                else if (k == "api_base" && !v.empty()) cfg.api_base = v;
+                else if (k == "model" && !v.empty()) cfg.model = v;
+                else if (k == "timeout_ms") {
+                    long long t = std::strtoll(v.c_str(), nullptr, 10);
+                    if (t >= 3000 && t <= 120000) cfg.timeout_ms = static_cast<int>(t);
+                }
+            });
+    read_kv(resolve_conf_file("SPINEL_AI_SECRET_PATH", "ai_secret.conf"),
+            [&](const std::string &k, const std::string &v) {
+                if (k == "api_key" && !v.empty()) cfg.api_key = v;
+            });
+    if (cfg.api_key.empty()) {
+        if (const char *ek = std::getenv("DEEPSEEK_API_KEY"); ek && *ek) {
+            cfg.api_key = trim_copy(ek);
+        }
+    }
+    return cfg;
+}
+
+bool save_ai_engine_config(const AiEngineConfig &cfg, bool write_api_key, std::string &error_out) {
+    if (!is_valid_http_url(cfg.api_base)) {
+        error_out = "API Base URL 无效（公网须使用 https://，本地服务允许 http://localhost 或局域网地址）";
+        return false;
+    }
+    std::string conf_path = resolve_conf_file("SPINEL_AI_CONF_PATH", "ai_engine.conf");
+    std::string secret_path = resolve_conf_file("SPINEL_AI_SECRET_PATH", "ai_secret.conf");
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(conf_path).parent_path(), ec);
+
+    {
+        std::ofstream ofs(conf_path, std::ios::trunc);
+        if (!ofs.is_open()) {
+            error_out = "无法写入 " + conf_path;
+            return false;
+        }
+        ofs << "enabled=" << (cfg.enabled ? "true" : "false") << "\n"
+            << "preset=" << cfg.preset << "\n"
+            << "api_base=" << cfg.api_base << "\n"
+            << "model=" << cfg.model << "\n"
+            << "timeout_ms=" << std::clamp(cfg.timeout_ms, 3000, 120000) << "\n";
+    }
+    if (write_api_key) {
+        std::filesystem::create_directories(std::filesystem::path(secret_path).parent_path(), ec);
+        std::ofstream sofs(secret_path, std::ios::trunc);
+        if (!sofs.is_open()) {
+            error_out = "无法写入密钥文件 " + secret_path;
+            return false;
+        }
+        sofs << "api_key=" << trim_copy(cfg.api_key) << "\n";
+        sofs.close();
+        ::chmod(secret_path.c_str(), 0600);
+    }
+    return true;
+}
+
+std::string serialize_ai_engine_state_json(const AiEngineConfig &cfg) {
+    bool has_key = !trim_copy(cfg.api_key).empty();
+    std::string masked;
+    if (has_key) {
+        std::string k = trim_copy(cfg.api_key);
+        masked = (k.size() > 8) ? (k.substr(0, 4) + "••••" + k.substr(k.size() - 4)) : "••••";
+    }
+    std::ostringstream oss;
+    oss << "{"
+        << "\"enabled\":" << (cfg.enabled ? "true" : "false") << ","
+        << "\"preset\":\"" << json_escape(cfg.preset) << "\","
+        << "\"api_base\":\"" << json_escape(cfg.api_base) << "\","
+        << "\"model\":\"" << json_escape(cfg.model) << "\","
+        << "\"timeout_ms\":" << cfg.timeout_ms << ","
+        << "\"has_api_key\":" << (has_key ? "true" : "false") << ","
+        << "\"api_key_masked\":\"" << json_escape(masked) << "\","
+        << "\"skills\":[]"
+        << "}";
+    return oss.str();
+}
+
+bool test_ai_engine_connection(const AiEngineConfig &cfg, std::string &msg_out) {
+    LlmClientConfig lcfg;
+    lcfg.api_base = cfg.api_base;
+    lcfg.model = cfg.model;
+    lcfg.api_key = cfg.api_key;
+    lcfg.timeout_ms = std::clamp(cfg.timeout_ms, 5000, 30000);
+    std::string content, err;
+    if (!call_openai_chat_simple(lcfg, "Reply with OK.", "ping", 32, content, err)) {
+        msg_out = err;
+        return false;
+    }
+    msg_out = "模型连接测试成功 (" + cfg.model + ")";
+    return true;
 }
 
 bool call_openai_chat_simple(const LlmClientConfig &cfg,

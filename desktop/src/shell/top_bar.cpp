@@ -853,16 +853,6 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
     ns->net_pop_ifaces_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
     gtk_box_append(GTK_BOX(net_pop_box), ns->net_pop_ifaces_box);
 
-    GtkWidget *np_pin_btn = gtk_button_new_with_label("固定桌面网速微件");
-    gtk_widget_add_css_class(np_pin_btn, "spinel-ctx-item");
-    g_signal_connect(np_pin_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
-        auto *n = static_cast<NativeShellState *>(d);
-        if (!n) return;
-        trigger_cmd(n->app_state, "widget:add:net_speed");
-        if (n->net_speed_popover) gtk_popover_popdown(GTK_POPOVER(n->net_speed_popover));
-    }), ns);
-    gtk_box_append(GTK_BOX(net_pop_box), np_pin_btn);
-
     gtk_popover_set_child(GTK_POPOVER(net_pop), net_pop_box);
     ns->net_speed_popover = net_pop;
     g_signal_connect(net_pop, "show", G_CALLBACK(+[](GtkWidget *, gpointer d) {

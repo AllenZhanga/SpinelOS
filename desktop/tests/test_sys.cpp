@@ -1,7 +1,6 @@
 #include "test_harness.hpp"
 #include "ai/agent_tracker.hpp"
 #include "ai/llm_http.hpp"
-#include "desktop_widgets_model.hpp"
 #include "files_appimage.hpp"
 #include "files_network.hpp"
 #include "ime/control.hpp"
@@ -399,6 +398,10 @@ void test_ipc_router() {
     EXPECT(dispatch_ipc_command(&dummy, "system:record:area", mock_actions, &reply));
     EXPECT(dispatch_ipc_command(&dummy, "system:record:gif", mock_actions, &reply));
     EXPECT(dispatch_ipc_command(&dummy, "system:record:stop", mock_actions, &reply));
+    static bool quick_ai_opened = false;
+    mock_actions.open_quick_ai = +[](AppState *) { quick_ai_opened = true; };
+    EXPECT(dispatch_ipc_command(&dummy, "ai:quick-action", mock_actions, &reply));
+    EXPECT(quick_ai_opened);
     EXPECT(dispatch_ipc_command(&dummy, "settings:open:locale", mock_actions, &reply));
     EXPECT(last_tab == "locale");
     EXPECT(dispatch_ipc_command(&dummy, "settings:locale-get", mock_actions, &reply));
@@ -690,33 +693,8 @@ void test_login_and_ssh_validators() {
     EXPECT(dispatch_ipc_command(&dummy, "settings:ssh-set\nenable=true", mock_actions));
 }
 
-void test_desktop_widgets_and_island_mood() {
-    using namespace spinel::widgets;
-
-    std::vector<std::string> argv;
-    EXPECT(is_safe_widget_watch_command("nvidia-smi --query-gpu=temperature.gpu --format=csv,noheader", argv));
-    EXPECT(is_safe_widget_watch_command("df -hT", argv));
-    EXPECT(is_safe_widget_watch_command("docker ps", argv));
-    EXPECT(is_safe_widget_watch_command("docker ps -f status=running", argv));
-    EXPECT(is_safe_widget_watch_command("docker stats --no-stream", argv));
-    EXPECT(is_safe_widget_watch_command("journalctl -n 5 --no-pager", argv));
-    EXPECT(is_safe_widget_watch_command("uptime", argv));
-    EXPECT(is_safe_widget_watch_command("ps -eo pid,comm,%cpu,%mem --sort=-%cpu", argv));
-    EXPECT(is_safe_widget_watch_command("nmcli dev status", argv));
-    EXPECT(is_safe_widget_watch_command("systemctl --failed --no-legend --no-pager", argv));
-    EXPECT(!is_safe_widget_watch_command("docker rm foo", argv));
-    EXPECT(!is_safe_widget_watch_command("docker stats", argv));
-    EXPECT(!is_safe_widget_watch_command("journalctl -f", argv));
-    EXPECT(!is_safe_widget_watch_command("journalctl --follow", argv));
-    EXPECT(!is_safe_widget_watch_command("nvidia-smi -l 1", argv));
-    EXPECT(!is_safe_widget_watch_command("nvidia-smi --loop=10", argv));
-    EXPECT(!is_safe_widget_watch_command("nvidia-smi dmon", argv));
-    EXPECT(!is_safe_widget_watch_command("nmcli dev disconnect wlan0", argv));
-    EXPECT(!is_safe_widget_watch_command("systemctl restart foo", argv));
-    EXPECT(!is_safe_widget_watch_command("df -h; id", argv));
-    EXPECT(!is_safe_widget_watch_command("sh -c ls", argv));
-
-    // Shared proxy-aware LLM HTTP helper config & URL normalization
+void test_llm_config_and_island_mood() {
+    // Shared proxy-aware LLM HTTP helper config, save/load & URL normalization
     EXPECT(spinel::ai::build_openai_completions_url("https://api.deepseek.com") ==
            "https://api.deepseek.com/v1/chat/completions");
     EXPECT(spinel::ai::build_openai_completions_url("https://api.example.com/v1/") ==
@@ -729,86 +707,39 @@ void test_desktop_widgets_and_island_mood() {
         fs::create_directories(llm_dir, lec);
         fs::path conf_f = llm_dir / "ai_engine.conf";
         fs::path sec_f = llm_dir / "ai_secret.conf";
-        EXPECT(write_text_file(conf_f.string(), "api_base=https://custom.local/v1\nmodel=custom-m\ntimeout_ms=9000\n"));
-        EXPECT(write_text_file(sec_f.string(), "api_key=sk-test-123\n"));
         setenv("SPINEL_AI_CONF_PATH", conf_f.c_str(), 1);
         setenv("SPINEL_AI_SECRET_PATH", sec_f.c_str(), 1);
+
+        spinel::ai::AiEngineConfig save_cfg;
+        save_cfg.enabled = true;
+        save_cfg.preset = "deepseek";
+        save_cfg.api_base = "https://custom.local/v1";
+        save_cfg.model = "custom-m";
+        save_cfg.api_key = "sk-test-1234567890";
+        save_cfg.timeout_ms = 9000;
+        std::string save_err;
+        EXPECT(spinel::ai::save_ai_engine_config(save_cfg, true, save_err));
+
+        auto loaded = spinel::ai::load_ai_engine_config();
+        EXPECT(loaded.api_base == "https://custom.local/v1");
+        EXPECT(loaded.model == "custom-m");
+        EXPECT(loaded.timeout_ms == 9000);
+        EXPECT(loaded.api_key == "sk-test-1234567890");
+        std::string state_js = spinel::ai::serialize_ai_engine_state_json(loaded);
+        EXPECT(state_js.find("\"has_api_key\":true") != std::string::npos);
+        EXPECT(state_js.find("sk-test-1234567890") == std::string::npos);
+
         auto cfg = spinel::ai::load_llm_client_config();
         EXPECT(cfg.api_base == "https://custom.local/v1");
         EXPECT(cfg.model == "custom-m");
         EXPECT(cfg.timeout_ms == 9000);
-        EXPECT(cfg.api_key == "sk-test-123");
+        EXPECT(cfg.api_key == "sk-test-1234567890");
         unsetenv("SPINEL_AI_CONF_PATH");
         unsetenv("SPINEL_AI_SECRET_PATH");
         fs::remove_all(llm_dir, lec);
     }
 
-    auto hud = forge_widget_from_natural_language("给我捏一个 GPU 温度监控");
-    EXPECT(hud.kind == "system_hud");
-    auto timer = forge_widget_from_natural_language("15分钟番茄倒计时");
-    EXPECT(timer.kind == "clock_countdown" && timer.duration_sec == 15 * 60);
-    auto drop = forge_widget_from_natural_language("PNG 转 WebP 投递盒");
-    EXPECT(drop.kind == "drop_tool");
-    auto radar = forge_widget_from_natural_language("AI 任务雷达");
-    EXPECT(radar.kind == "agent_radar");
-    auto note = forge_widget_from_natural_language("今天记得买牛奶");
-    EXPECT(note.kind == "sticky_note" && note.content == "今天记得买牛奶");
-
-    // Expanded widget kinds, duration parsing, command intents, and drop modes
-    auto net_w = forge_widget_from_natural_language("桌面实时网速");
-    EXPECT(net_w.kind == "net_speed");
-    auto clk_w = forge_widget_from_natural_language("桌面时钟");
-    EXPECT(clk_w.kind == "live_clock");
-    auto chk_w = forge_widget_from_natural_language("待办清单：买牛奶、写周报");
-    EXPECT(chk_w.kind == "checklist" &&
-           chk_w.content.find("[ ] 买牛奶") != std::string::npos &&
-           chk_w.content.find("[ ] 写周报") != std::string::npos);
-
-    auto t_sec = forge_widget_from_natural_language("30秒倒计时");
-    EXPECT(t_sec.kind == "clock_countdown" && t_sec.duration_sec == 30);
-    auto t_half = forge_widget_from_natural_language("半小时专注");
-    EXPECT(t_half.kind == "clock_countdown" && t_half.duration_sec == 1800);
-    auto t_comp = forge_widget_from_natural_language("1小时30分倒计时");
-    EXPECT(t_comp.kind == "clock_countdown" && t_comp.duration_sec == 5400);
-    auto t_cn = forge_widget_from_natural_language("十分钟提醒");
-    EXPECT(t_cn.kind == "clock_countdown" && t_cn.duration_sec == 600);
-
-    auto w_disk = forge_widget_from_natural_language("磁盘空间监控");
-    EXPECT(w_disk.kind == "command_watch" && w_disk.command == "df -hT");
-    auto w_port = forge_widget_from_natural_language("查看监听端口");
-    EXPECT(w_port.kind == "command_watch" && w_port.command == "ss -tln");
-    auto w_docker = forge_widget_from_natural_language("Docker 容器状态");
-    EXPECT(w_docker.kind == "command_watch" && w_docker.command.rfind("docker ps", 0) == 0);
-    auto w_ps = forge_widget_from_natural_language("最占CPU的进程");
-    EXPECT(w_ps.kind == "command_watch" && w_ps.command == "ps -eo pid,comm,%cpu,%mem --sort=-%cpu");
-    auto w_nv = forge_widget_from_natural_language("nvidia-smi 显存占用");
-    EXPECT(w_nv.kind == "command_watch" && w_nv.command.rfind("nvidia-smi", 0) == 0);
-    auto w_direct = forge_widget_from_natural_language("uptime");
-    EXPECT(w_direct.kind == "command_watch" && w_direct.command == "uptime");
-
-    auto d_zip = forge_widget_from_natural_language("文件打包 zip 投递盒");
-    EXPECT(d_zip.kind == "drop_tool" && d_zip.content == "zip");
-    auto d_sha = forge_widget_from_natural_language("文件 SHA256 校验盒");
-    EXPECT(d_sha.kind == "drop_tool" && d_sha.content == "sha256");
-    auto d_png = forge_widget_from_natural_language("图片转 PNG");
-    EXPECT(d_png.kind == "drop_tool" && d_png.content == "png");
-
-    fs::path tmp_w = fs::temp_directory_path() / ("spinel-widgets-test-" + std::to_string(getpid()) + ".json");
-    EXPECT(upsert_desktop_widget(hud, tmp_w.string()));
-    EXPECT(upsert_desktop_widget(timer, tmp_w.string()));
-    EXPECT(upsert_desktop_widget(clk_w, tmp_w.string()));
-    EXPECT(upsert_desktop_widget(net_w, tmp_w.string()));
-    EXPECT(upsert_desktop_widget(chk_w, tmp_w.string()));
-    auto loaded = load_desktop_widgets(tmp_w.string());
-    EXPECT(loaded.size() == 5);
-    EXPECT(remove_desktop_widget(hud.id, tmp_w.string()));
-    EXPECT(load_desktop_widgets(tmp_w.string()).size() == 4);
-    EXPECT(clear_desktop_widgets(tmp_w.string()));
-    EXPECT(load_desktop_widgets(tmp_w.string()).empty());
-    std::error_code ec;
-    fs::remove(tmp_w, ec);
-
-    // Cyber-Copilot Dynamic Island mood classification
+    // Dynamic Island mood classification
     EXPECT(spinel::ai::determine_island_companion_mood("alert", "code", "", false, false, false) == "alert");
     EXPECT(spinel::ai::determine_island_companion_mood("idle", "code", "", false, true, false) == "alert");
     EXPECT(spinel::ai::determine_island_companion_mood("idle", "code", "", false, false, true) == "celebrate");
@@ -1327,7 +1258,7 @@ void run_sys_tests() {
     test_dock_quit_and_store_helpers();
     test_temp_memory_cleanup();
     test_login_and_ssh_validators();
-    test_desktop_widgets_and_island_mood();
+    test_llm_config_and_island_mood();
     test_display_persistence_and_restore();
     test_net_traffic_sampler();
     test_phone_drop_engine();

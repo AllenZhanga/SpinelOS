@@ -374,7 +374,7 @@
   });
 
   document.getElementById("btn-ai-surface-demo")?.addEventListener("click", () => {
-    sendCommand("ai:surface-demo");
+    sendCommand("ai:quick-action");
   });
 
   let permsSysState = {
