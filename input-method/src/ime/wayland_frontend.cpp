@@ -1,7 +1,10 @@
 #include "wayland_internal.hpp"
 #include <poll.h>
+#include <spawn.h>
 #include <sys/wait.h>
 #include <thread>
+
+extern char **environ;
 
 namespace spinel::ime::wayland_detail {
 
@@ -137,30 +140,52 @@ void Seat::launch_magic_ai_async(const std::string &mode, const std::string &que
     if (seat_ai_gen) seat_ai_gen->store(gen);
     Seat *seat_ptr = this;
     std::thread([seat_alive, seat_ai_gen, seat_ptr, mode, query, gen]() {
+        int in_pipe[2]{-1, -1};
         int pipefd[2]{-1, -1};
         std::vector<std::string> lines;
         std::string err_hint;
-        if (::pipe2(pipefd, O_CLOEXEC) != 0) {
+        if (::pipe2(in_pipe, O_CLOEXEC) != 0) {
+            err_hint = "创建 AI 输入管道失败";
+        } else if (::pipe2(pipefd, O_CLOEXEC) != 0) {
+            ::close(in_pipe[0]);
+            ::close(in_pipe[1]);
             err_hint = "创建 AI 管道失败";
         } else {
-            pid_t pid = ::fork();
-            if (pid == 0) {
-                ::signal(SIGCHLD, SIG_DFL);
-                ::signal(SIGPIPE, SIG_DFL);
-                ::close(pipefd[0]);
-                ::dup2(pipefd[1], STDOUT_FILENO);
-                ::dup2(pipefd[1], STDERR_FILENO);
-                if (pipefd[1] > STDERR_FILENO) ::close(pipefd[1]);
-                const char *bin = (::access("/usr/local/bin/spinel-agent-ctl", X_OK) == 0)
-                    ? "/usr/local/bin/spinel-agent-ctl"
-                    : "spinel-agent-ctl";
-                ::execlp(bin, "spinel-agent-ctl", "ime-magic",
-                         "--mode", mode.c_str(), "--query", query.c_str(), nullptr);
-                _exit(127);
-            }
+            posix_spawn_file_actions_t actions{};
+            posix_spawn_file_actions_init(&actions);
+            posix_spawn_file_actions_adddup2(&actions, in_pipe[0], STDIN_FILENO);
+            posix_spawn_file_actions_adddup2(&actions, pipefd[1], STDOUT_FILENO);
+            posix_spawn_file_actions_adddup2(&actions, pipefd[1], STDERR_FILENO);
+
+            const char *bin = (::access("/usr/local/bin/spinel-agent-ctl", X_OK) == 0)
+                ? "/usr/local/bin/spinel-agent-ctl"
+                : "spinel-agent-ctl";
+            char *const spawn_argv[] = {
+                const_cast<char *>("spinel-agent-ctl"),
+                const_cast<char *>("ime-magic"),
+                const_cast<char *>("--mode"),
+                const_cast<char *>(mode.c_str()),
+                const_cast<char *>("--query-stdin"),
+                nullptr
+            };
+            pid_t pid = -1;
+            const int sp_rc = ::posix_spawnp(&pid, bin, &actions, nullptr, spawn_argv, environ);
+            posix_spawn_file_actions_destroy(&actions);
+            ::close(in_pipe[0]);
             ::close(pipefd[1]);
-            std::string raw;
-            if (pid > 0) {
+
+            if (sp_rc == 0 && pid > 0) {
+                std::size_t woff = 0;
+                const std::size_t wlen = std::min<std::size_t>(query.size(), 16384);
+                while (woff < wlen) {
+                    ssize_t wn = ::write(in_pipe[1], query.data() + woff, wlen - woff);
+                    if (wn > 0) woff += static_cast<std::size_t>(wn);
+                    else if (wn < 0 && errno == EINTR) continue;
+                    else break;
+                }
+                ::close(in_pipe[1]);
+
+                std::string raw;
                 const auto deadline = g_get_monotonic_time() + 9000000;
                 char buf[1024];
                 while (g_get_monotonic_time() < deadline && raw.size() < 16384) {
@@ -183,21 +208,23 @@ void Seat::launch_magic_ai_async(const std::string &mode, const std::string &que
                     if (raw.empty()) err_hint = "请求 Spinel AI 超时";
                 }
                 if (!seat_alive->load() || (seat_ai_gen && seat_ai_gen->load() != gen)) return;
+
+                std::size_t pos = 0;
+                while (pos < raw.size()) {
+                    std::size_t nl = raw.find('\n', pos);
+                    std::string ln = (nl == std::string::npos) ? raw.substr(pos) : raw.substr(pos, nl - pos);
+                    if (!ln.empty() && ln.back() == '\r') ln.pop_back();
+                    if (!ln.empty()) {
+                        if (ln.rfind("ERR:", 0) == 0) err_hint = ln.substr(4);
+                        else lines.push_back(ln);
+                    }
+                    if (nl == std::string::npos) break;
+                    pos = nl + 1;
+                }
             } else {
+                ::close(in_pipe[1]);
                 ::close(pipefd[0]);
                 err_hint = "无法启动 spinel-agent-ctl";
-            }
-            std::size_t pos = 0;
-            while (pos < raw.size()) {
-                std::size_t nl = raw.find('\n', pos);
-                std::string ln = (nl == std::string::npos) ? raw.substr(pos) : raw.substr(pos, nl - pos);
-                if (!ln.empty() && ln.back() == '\r') ln.pop_back();
-                if (!ln.empty()) {
-                    if (ln.rfind("ERR:", 0) == 0) err_hint = ln.substr(4);
-                    else lines.push_back(ln);
-                }
-                if (nl == std::string::npos) break;
-                pos = nl + 1;
             }
         }
 
@@ -313,7 +340,8 @@ void Seat::release_grab(bool preserve_passthrough) {
     if (keyboard && virtual_ready) {
         const auto now = static_cast<std::uint32_t>(g_get_monotonic_time() / 1000);
         for (const auto code : emulated_down) zwp_virtual_keyboard_v1_key(keyboard, now, code, WL_KEYBOARD_KEY_STATE_RELEASED);
-        zwp_virtual_keyboard_v1_modifiers(keyboard, 0, 0, 0, 0);
+        // Release depressed/latched modifiers while preserving locked state (CapsLock/NumLock) and layout group.
+        zwp_virtual_keyboard_v1_modifiers(keyboard, 0, 0, last_modifiers[2], last_modifiers[3]);
     }
     emulated_down.clear();
     down.clear();

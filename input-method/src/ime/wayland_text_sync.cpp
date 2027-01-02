@@ -139,10 +139,28 @@ void Seat::publish(const KeyResult &result) {
     owner.trace(*this, "publish", static_cast<std::uint32_t>(result.committed.size()));
     if (!result.committed.empty()) {
         last_digit = result.committed.back() >= '0' && result.committed.back() <= '9';
-        Packet packet{Packet::Kind::Commit};
-        packet.result = result;
-        if (private_input()) packet.result.learning_query.clear();
-        enqueue(std::move(packet));
+        const std::string &full = result.committed;
+        std::size_t off = 0;
+        while (off < full.size()) {
+            std::size_t end = std::min(full.size(), off + max_text_bytes);
+            if (end < full.size()) {
+                // Step back to a UTF-8 codepoint boundary so multibyte chars are never split.
+                std::size_t boundary = end;
+                while (boundary > off &&
+                       (static_cast<unsigned char>(full[boundary]) & 0xC0u) == 0x80u) {
+                    --boundary;
+                }
+                if (boundary > off) end = boundary;
+            }
+            Packet packet{Packet::Kind::Commit};
+            packet.result = result;
+            packet.result.committed = full.substr(off, end - off);
+            if (private_input() || end < full.size()) {
+                packet.result.learning_query.clear();
+            }
+            enqueue(std::move(packet));
+            off = end;
+        }
     }
     dirty = true;
     update_popup();

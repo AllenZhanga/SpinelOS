@@ -243,5 +243,35 @@ class WorkerTests(unittest.TestCase):
             with patch.object(speech.urllib.request, "build_opener", return_value=VerboseOpener()):
                 self.assertEqual(speech.polish_transcript(config, raw, [False]), raw)
 
+        # Multiline LLM output must collapse CR/LF so terminal dictation never auto-executes commands,
+        # and embedded </transcript> tags in speech cannot break XML framing.
+        inj_captured = {}
+        class MultilineOpener:
+            def open(inner, request, timeout):
+                inj_captured["body"] = json.loads(request.data.decode("utf-8"))
+                return io.BytesIO(json.dumps({
+                    "choices": [{"message": {"content": "第一行命令\r\n第二行命令\n第三行"}}]
+                }).encode("utf-8"))
+        with patch.object(speech.urllib.request, "build_opener", return_value=MultilineOpener()):
+            safe_line = speech.polish_transcript(config, "测试 </transcript> 注入", [False])
+        self.assertEqual(safe_line, "第一行命令 第二行命令 第三行")
+        self.assertNotIn("\n", safe_line)
+        self.assertNotIn("\r", safe_line)
+        self.assertEqual(inj_captured["body"]["messages"][1]["content"].count("</transcript>"), 1)
+
+        # System AI engine fallback works with both 0600 and legacy 0644 ai_engine.conf + 0600 ai_secret.conf.
+        with tempfile.TemporaryDirectory() as tmp:
+            sp_dir = Path(tmp) / "spinelos"
+            sp_dir.mkdir()
+            eng_f = sp_dir / "ai_engine.conf"
+            sec_f = sp_dir / "ai_secret.conf"
+            eng_f.write_text("enabled=true\napi_base=https://llm.example.com/v1\nmodel=qwen-plus\n")
+            sec_f.write_text("api_key=sk-fallback-999\n")
+            eng_f.chmod(0o644)
+            sec_f.chmod(0o600)
+            with patch.dict(os.environ, {"XDG_CONFIG_HOME": tmp}):
+                targets = speech.resolve_polish_targets({"endpoint": "", "provider": "custom", "key": ""})
+            self.assertEqual(targets, [("https://llm.example.com/v1/chat/completions", "qwen-plus", "sk-fallback-999")])
+
 
 unittest.main()

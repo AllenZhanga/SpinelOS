@@ -880,6 +880,9 @@ void test_magic_commands() {
     for (char c : std::string("en hello")) magic.handle_char(c);
     auto ai_act = magic.handle_tab();
     EXPECT(ai_act.consumed && ai_act.trigger_ai && ai_act.ai_mode == "en" && ai_act.ai_query == "hello");
+    // Repeated Tab while loading must be consumed without re-triggering async subprocesses.
+    auto repeat_tab = magic.handle_tab();
+    EXPECT(repeat_tab.consumed && !repeat_tab.trigger_ai && repeat_tab.ai_generation == 0);
     magic.apply_async_ai_results(ai_act.ai_generation - 1, {"stale"});
     EXPECT(magic.loading_ai());
     magic.apply_async_ai_results(ai_act.ai_generation, {"Hello there!", "Hi!"});
@@ -1045,6 +1048,27 @@ void test_lexicon_import() {
     Dictionary sdict;
     std::ifstream sifs(scel_out);
     EXPECT(sdict.load(sifs).ok && Decoder(sdict).decode("ceshi")[0].text == "测试");
+
+    // 2b. Modern Sougou .scel (0x45 header -> 0x26c4 word table offset)
+    const auto scel45_src = root / "sougou45.scel";
+    const auto scel45_out = root / "sougou45.tsv";
+    std::vector<std::uint8_t> scel45(0x26c4, 0);
+    std::copy(scel.begin(), scel.begin() + 0x2628, scel45.begin());
+    scel45[4] = 0x45;
+    append_u16(scel45, 1);
+    append_u16(scel45, 4);
+    append_u16(scel45, 0);
+    append_u16(scel45, 1);
+    append_u16(scel45, 4);
+    append_utf16(scel45, {0x6d4b, 0x8bd5});
+    append_u16(scel45, 2);
+    append_u16(scel45, 888);
+    {
+        std::ofstream ofs(scel45_src, std::ios::binary);
+        ofs.write(reinterpret_cast<const char *>(scel45.data()), static_cast<std::streamsize>(scel45.size()));
+    }
+    auto s45res = import_lexicon_file(scel45_src, scel45_out, "auto");
+    EXPECT(s45res.ok && s45res.format == "scel" && s45res.imported == 1);
 
     // 3. Reject malformed .scel
     const auto bad_scel = root / "bad.scel";

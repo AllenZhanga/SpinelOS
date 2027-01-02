@@ -198,7 +198,12 @@ LexiconImportResult parse_scel(const std::vector<std::uint8_t> &buf,
                                PackCollector &collector) {
     LexiconImportResult res;
     res.format = "scel";
-    if (!is_scel_header(buf) || buf.size() <= 0x2628) {
+    if (!is_scel_header(buf)) {
+        res.error = "无效的搜狗细胞词库 (.scel) 文件头";
+        return res;
+    }
+    const std::size_t primary_word_start = (buf[4] == 0x45) ? 0x26c4 : 0x2628;
+    if (buf.size() <= 0x2628) {
         res.error = "无效的搜狗细胞词库 (.scel) 文件头";
         return res;
     }
@@ -208,7 +213,7 @@ LexiconImportResult parse_scel(const std::vector<std::uint8_t> &buf,
     sanitize_title(res.title, source);
 
     constexpr std::size_t py_start = 0x1540;
-    constexpr std::size_t word_start = 0x2628;
+    const std::size_t py_limit = std::min<std::size_t>(primary_word_start, buf.size());
     if (py_start + 4 > buf.size() ||
         buf[py_start] != 0x9d || buf[py_start + 1] != 0x01 ||
         buf[py_start + 2] != 0x00 || buf[py_start + 3] != 0x00) {
@@ -218,11 +223,11 @@ LexiconImportResult parse_scel(const std::vector<std::uint8_t> &buf,
 
     std::unordered_map<std::uint16_t, std::string> py_table;
     std::size_t pos = py_start + 4;
-    while (pos + 4 <= word_start) {
+    while (pos + 4 <= py_limit) {
         const std::uint16_t idx = read_le16(buf.data() + pos);
         const std::uint16_t len = read_le16(buf.data() + pos + 2);
         pos += 4;
-        if (len == 0 || pos + len > word_start) break;
+        if (len == 0 || pos + len > py_limit) break;
         std::string syl = to_lower_ascii(decode_utf16le(buf.data() + pos, len, true));
         pos += len;
         // Replace UTF-8 ü with v if present
@@ -243,6 +248,7 @@ LexiconImportResult parse_scel(const std::vector<std::uint8_t> &buf,
         return res;
     }
 
+    const std::size_t word_start = (primary_word_start < buf.size()) ? primary_word_start : 0x2628;
     pos = word_start;
     while (pos + 4 <= buf.size()) {
         const std::uint16_t same_count = read_le16(buf.data() + pos);

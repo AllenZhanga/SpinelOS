@@ -58,7 +58,16 @@ Bytes record_bytes(std::string_view query, std::string_view text, std::uint32_t 
 
 }  // namespace
 
-UserDictionary::~UserDictionary() { if (lock_fd_ >= 0) close(lock_fd_); }
+UserDictionary::~UserDictionary() {
+    if (pending_sync_ && !path_.empty()) {
+        const int fd = ::open(path_.c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        if (fd >= 0) {
+            (void)::fdatasync(fd);
+            ::close(fd);
+        }
+    }
+    if (lock_fd_ >= 0) close(lock_fd_);
+}
 
 void UserDictionary::swap(UserDictionary &other) {
     words_.swap(other.words_);
@@ -70,6 +79,8 @@ void UserDictionary::swap(UserDictionary &other) {
     std::swap(device_, other.device_);
     std::swap(inode_, other.inode_);
     std::swap(lock_fd_, other.lock_fd_);
+    std::swap(last_sync_, other.last_sync_);
+    std::swap(pending_sync_, other.pending_sync_);
 }
 
 bool UserDictionary::identify_file(std::string &error) {
@@ -225,7 +236,19 @@ bool UserDictionary::change(std::string_view raw, std::string_view text, bool re
             if (count <= 0) { ok = false; break; }
             offset += static_cast<std::size_t>(count);
         }
-        if (ok) ok = fdatasync(fd) == 0;
+        if (ok) {
+            const auto now = std::chrono::steady_clock::now();
+            if (last_sync_ == std::chrono::steady_clock::time_point{} ||
+                now - last_sync_ >= std::chrono::seconds(5)) {
+                ok = fdatasync(fd) == 0;
+                if (ok) {
+                    last_sync_ = now;
+                    pending_sync_ = false;
+                }
+            } else {
+                pending_sync_ = true;
+            }
+        }
         if (!ok) {
             error = std::strerror(errno);
             if (ftruncate(fd, static_cast<off_t>(bytes_)) != 0) error += "; cannot truncate incomplete record";
@@ -259,6 +282,8 @@ bool UserDictionary::compact(std::string &error) {
     }
     if (!atomic_write(path_, data, error)) return false;
     bytes_ = data.size();
+    last_sync_ = std::chrono::steady_clock::now();
+    pending_sync_ = false;
     compact_after_ = std::max<std::size_t>(4 * 1024 * 1024, bytes_ * 2);
     return identify_file(error);
 }
@@ -268,6 +293,8 @@ bool UserDictionary::clear(std::string &error) {
         const auto header = file_header(sequence_);
         if (!atomic_write(path_, header, error)) return false;
         bytes_ = header.size();
+        last_sync_ = std::chrono::steady_clock::now();
+        pending_sync_ = false;
         if (!identify_file(error)) return false;
     }
     words_.clear();

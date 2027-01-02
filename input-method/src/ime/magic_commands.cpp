@@ -645,6 +645,7 @@ MagicAction MagicSession::handle_enter() {
 
 MagicAction MagicSession::handle_tab() {
     if (!active_) return {};
+    if (loading_ai_) return make_consumed();
     std::string cmd, arg;
     parse_command(cmd, arg);
     if ((cmd == "en" || cmd == "zh" || cmd == "cmd" || cmd == "ai") && !arg.empty()) {

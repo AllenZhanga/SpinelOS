@@ -556,11 +556,24 @@ int main(int argc, char **argv) {
 
     if (sub == "ime-magic") {
         std::string mode = "en", query;
+        bool query_from_stdin = false;
         for (int i = 2; i < argc; ++i) {
             std::string a = argv[i];
             if (a == "--mode" && i + 1 < argc) mode = argv[++i];
             else if (a == "--query" && i + 1 < argc) query = argv[++i];
+            else if (a == "--query-stdin") query_from_stdin = true;
             else if (query.empty() && !a.empty() && a[0] != '-') query = a;
+        }
+        if (query_from_stdin) {
+            query.clear();
+            char buf[2048];
+            while (query.size() < 16384) {
+                std::cin.read(buf, static_cast<std::streamsize>(
+                    std::min<std::size_t>(sizeof(buf), 16384 - query.size())));
+                std::streamsize got = std::cin.gcount();
+                if (got <= 0) break;
+                query.append(buf, static_cast<std::size_t>(got));
+            }
         }
         if (trim_copy(query).empty()) {
             std::cout << "ERR:请输入查询内容\n";

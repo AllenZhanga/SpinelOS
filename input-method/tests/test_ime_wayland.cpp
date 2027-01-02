@@ -13,6 +13,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstring>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <linux/input-event-codes.h>
@@ -511,7 +512,33 @@ int main(int argc,char **argv) {
         app.input_commit();until(app,injector,[&] { return app.preedit.empty(); },"external cursor reset did not clear composition");
         injector.type("shurufa");injector.tap(KEY_SPACE);
         until(app,injector,[&] { return app.committed=="输入法"; },"input failed after external reset");
+        app.committed.clear();
         std::cout<<"PASS external reset and subsequent input\n";
+
+        {
+            const char *home_env = std::getenv("HOME");
+            const char *xdg_state = std::getenv("XDG_STATE_HOME");
+            const auto clip_dir = xdg_state && *xdg_state
+                ? (std::filesystem::path(xdg_state) / "spinelos")
+                : (std::filesystem::path(home_env ? home_env : runtime) / ".local" / "state" / "spinelos");
+            std::filesystem::create_directories(clip_dir);
+            std::string huge_clip;
+            while (huge_clip.size() < 5400) huge_clip += "超长剪贴板UTF8分包验证Alpha123";
+            {
+                std::ofstream clip_out(clip_dir / "clipboard_history.tsv", std::ios::trunc);
+                clip_out << "1700000000\t" << huge_clip << "\n";
+            }
+            injector.tap(KEY_SLASH);
+            injector.type("clip");
+            until(app,injector,[&] { return app.preedit=="✦ /clip"; },"magic /clip preedit did not appear");
+            injector.tap(KEY_ENTER);
+            until(app,injector,[&] { return app.committed==huge_clip; },">4000-byte commit wedged Wayland output queue");
+            app.committed.clear();
+            injector.type("shurufa");injector.tap(KEY_SPACE);
+            until(app,injector,[&] { return app.committed=="输入法"; },"keyboard froze after >4000-byte commit");
+            app.committed.clear();
+            std::cout<<"PASS >4000-byte UTF-8 chunked commit without queue freeze\n";
+        }
 
         service.stop(SIGKILL);pump(app,injector,50);app.raw_keys.clear();injector.type("abc");
         until(app,injector,[&] { return app.raw_keys.size()==6; },"service exit left keyboard grabbed");

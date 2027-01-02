@@ -63,12 +63,24 @@ class SpeechError(Exception):
     pass
 
 
+_STDOUT_LOCK = threading.Lock()
+
+
+def sanitize_single_line_text(value):
+    """Collapse embedded CR/LF so dictation never triggers Enter in terminals or chat boxes."""
+    if not value:
+        return ""
+    parts = [part.strip() for part in value.replace("\r", "\n").split("\n") if part.strip()]
+    return " ".join(parts)
+
+
 def emit_protocol(kind, value):
-    if kind in ("TEXT", "PARTIAL"):
-        encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
-        print(f"{kind}:{encoded}", flush=True)
-    else:
-        print(f"{kind}:{value}", flush=True)
+    with _STDOUT_LOCK:
+        if kind in ("TEXT", "PARTIAL"):
+            encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
+            print(f"{kind}:{encoded}", flush=True)
+        else:
+            print(f"{kind}:{value}", flush=True)
 
 
 def private_read(path, limit=4096):
@@ -81,6 +93,22 @@ def private_read(path, limit=4096):
         data = os.read(fd, limit + 1)
         if len(data) > limit:
             raise SpeechError("语音配置过大")
+        return data.decode("utf-8")
+    finally:
+        os.close(fd)
+
+
+def owner_config_read(path, limit=4096):
+    """Read non-secret user config file owned by current UID and not group/world-writable."""
+    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o022 or info.st_nlink != 1 or info.st_size > limit):
+            raise SpeechError("配置文件权限不安全")
+        data = os.read(fd, limit + 1)
+        if len(data) > limit:
+            raise SpeechError("配置文件过大")
         return data.decode("utf-8")
     finally:
         os.close(fd)
@@ -378,7 +406,7 @@ def transcribe(config, pcm, canceled):
         text = json.loads(raw).get("text")
         if not isinstance(text, str) or "\x00" in text:
             raise SpeechError("语音服务未返回有效文字")
-        text = text.strip()
+        text = sanitize_single_line_text(text)
         if len(text.encode("utf-8")) > MAX_TEXT:
             raise SpeechError("识别结果过长，请分段输入")
         return "" if canceled[0] else text
@@ -428,7 +456,7 @@ def resolve_polish_targets(config):
         eng_path = cfg_dir / "ai_engine.conf"
         sec_path = cfg_dir / "ai_secret.conf"
         if eng_path.is_file() and sec_path.is_file():
-            eng = dict(line.split("=", 1) for line in private_read(eng_path).splitlines()
+            eng = dict(line.split("=", 1) for line in owner_config_read(eng_path).splitlines()
                        if line and not line.startswith("#") and "=" in line)
             sec = dict(line.split("=", 1) for line in private_read(sec_path).splitlines()
                        if line and not line.startswith("#") and "=" in line)
@@ -446,7 +474,7 @@ def resolve_polish_targets(config):
 
 
 def polish_transcript(config, raw_text, canceled):
-    cleaned = (raw_text or "").strip()
+    cleaned = sanitize_single_line_text(raw_text or "")
     if canceled[0] or not config.get("polish", True) or len(cleaned) <= 2:
         return cleaned
 
@@ -454,7 +482,8 @@ def polish_transcript(config, raw_text, canceled):
     if not targets:
         return cleaned
 
-    user_content = f"<transcript>\n{cleaned}\n</transcript>"
+    safe_inner = cleaned.replace("</transcript>", "").replace("<transcript>", "")
+    user_content = f"<transcript>\n{safe_inner}\n</transcript>"
     for chat_url, model, key in targets:
         if canceled[0]:
             return ""
@@ -488,6 +517,7 @@ def polish_transcript(config, raw_text, canceled):
             polished = content.strip()
             if polished.startswith("<transcript>") and polished.endswith("</transcript>"):
                 polished = polished[len("<transcript>"):-len("</transcript>")].strip()
+            polished = sanitize_single_line_text(polished)
             if not polished:
                 continue
             if len(polished.encode("utf-8")) > MAX_TEXT:

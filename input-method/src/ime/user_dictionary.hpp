@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -43,6 +44,8 @@ private:
     std::uint64_t sequence_ = 0;
     std::uint64_t device_ = 0, inode_ = 0;
     int lock_fd_ = -1;
+    std::chrono::steady_clock::time_point last_sync_{};
+    bool pending_sync_ = false;
 };
 
 }  // namespace spinel::ime
