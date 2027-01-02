@@ -884,6 +884,11 @@ apply_stage_and_restart() {
   else
     emit_ota_prog 96 "正在热重启桌面外壳与输入法服务..."
   fi
+  if [[ -d /usr/share/fonts/noto-cjk ]] && command -v fc-list >/dev/null 2>&1 && command -v fc-cache >/dev/null 2>&1; then
+    if [[ "${MODE}" == "full" ]] || [[ -z "$(fc-list :lang=zh 2>/dev/null | head -n 1)" ]]; then
+      fc-cache -rf >/dev/null 2>&1 || true
+    fi
+  fi
   write_upgrade_state "committed" "${prev_ver}" "${ver}" "${MODE}" "${pre_snap}" "${post_snap}"
   trap - ERR
 

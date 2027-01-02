@@ -100,6 +100,13 @@ if [ "${IS_VM}" -eq 1 ]; then
   esac
 fi
 
+# Self-heal incomplete fontconfig cache if noto-cjk is present but unindexed
+if [ -d /usr/share/fonts/noto-cjk ] && command -v fc-list >/dev/null 2>&1 && command -v fc-cache >/dev/null 2>&1; then
+  if [ -z "$(fc-list :lang=zh 2>/dev/null | head -n 1)" ]; then
+    fc-cache -rf >/dev/null 2>&1 || true
+  fi
+fi
+
 # Propagate desktop env (including DBUS_SESSION_BUS_ADDRESS & XDG_CURRENT_DESKTOP) to systemd user services
 if command -v systemctl >/dev/null 2>&1; then
   systemctl --user import-environment DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GSK_RENDERER TERMINAL 2>/dev/null || true

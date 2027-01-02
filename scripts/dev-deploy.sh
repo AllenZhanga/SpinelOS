@@ -105,6 +105,11 @@ if [ "$MODE" != "ui" ]; then
     fi
   done
   sudo gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+  if [ -d /usr/share/fonts/noto-cjk ] && command -v fc-list >/dev/null 2>&1 && command -v fc-cache >/dev/null 2>&1; then
+    if [ "$MODE" = "full" ] || [ -z "$(fc-list :lang=zh 2>/dev/null | head -n 1)" ]; then
+      sudo fc-cache -rf >/dev/null 2>&1 || true
+    fi
+  fi
   for dfile in "${SPINEL_DESKTOP_FILES[@]}"; do
     if [ -f "/tmp/spinel-dev/${dfile}" ]; then
       sudo install -Dm644 "/tmp/spinel-dev/${dfile}" "/usr/share/applications/${dfile}"

@@ -55,6 +55,21 @@ When = PostTransaction
 Exec = /bin/sh -c 'if [ -f /usr/share/pixmaps/spinelos.png ]; then cp -f /usr/share/pixmaps/spinelos.png /usr/share/pixmaps/archlinux-logo.png; fi'
 EOF
 fi
+mkdir -p "${PROFILE_DIR}/airootfs/usr/share/libalpm/hooks"
+cat > "${PROFILE_DIR}/airootfs/usr/share/libalpm/hooks/99-spinelos-fonts.hook" <<'EOF'
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Path
+Target = usr/share/fonts/*
+Target = etc/fonts/conf.d/*
+
+[Action]
+Description = Rebuilding complete SpinelOS fontconfig cache (CJK + Emoji)...
+When = PostTransaction
+Exec = /bin/sh -c 'if [ -x /usr/bin/fc-cache ]; then /usr/bin/fc-cache -rf; fi'
+EOF
 mkdir -p "${PROFILE_DIR}/airootfs/usr/share/doc/spinelos"
 cat > "${PROFILE_DIR}/airootfs/usr/share/doc/spinelos/NOTICE-THIRD-PARTY.txt" <<'EOF'
 Spinel OS — Third-Party Software & Open-Source License Notice

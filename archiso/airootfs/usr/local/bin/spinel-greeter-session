@@ -49,6 +49,13 @@ elif [ "${IS_VM}" -eq 1 ]; then
   esac
 fi
 
+# Self-heal incomplete fontconfig cache if noto-cjk is present but unindexed
+if [ -d /usr/share/fonts/noto-cjk ] && command -v fc-list >/dev/null 2>&1 && command -v fc-cache >/dev/null 2>&1; then
+  if [ -z "$(fc-list :lang=zh 2>/dev/null | head -n 1)" ]; then
+    fc-cache -rf >/dev/null 2>&1 || true
+  fi
+fi
+
 LABWC_ARGS=(-C /etc/spinelos/greeter-labwc -S /usr/local/bin/spinel-greeter)
 LOG_FILE="${XDG_RUNTIME_DIR}/spinel-greeter.log"
 run_greeter_labwc() {

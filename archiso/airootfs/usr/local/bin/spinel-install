@@ -444,6 +444,9 @@ USERNAME=$2
 ln -sf "/usr/share/zoneinfo/${TIMEZONE}" /etc/localtime
 hwclock --systohc 2>/dev/null || true
 locale-gen
+if command -v fc-cache >/dev/null 2>&1; then
+  fc-cache -rf || true
+fi
 
 if id -u "${USERNAME}" >/dev/null 2>&1; then
   usermod -aG wheel,video,audio,input,render "${USERNAME}"
