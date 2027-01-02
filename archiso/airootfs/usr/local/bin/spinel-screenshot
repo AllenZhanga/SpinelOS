@@ -7,12 +7,17 @@ DELAY=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     area|full) MODE="$1" ;;
+    record) exec spinel-record toggle area ;;
+    record-gif) exec spinel-record toggle area --gif ;;
+    pin)
+      [[ -n "${2:-}" && -f "${2:-}" ]] || { echo 'Usage: spinel-screenshot pin <image.png>' >&2; exit 2; }
+      exec spinel-screenshot-editor --pin "$2" ;;
     --annotate|-e) ANNOTATE=1 ;;
     --raw) ANNOTATE=0 ;;
     --delay)
       [[ ${2:-} =~ ^([0-9]|10)$ ]] || { echo 'Screenshot delay must be 0–10 seconds.' >&2; exit 2; }
       DELAY="$2"; shift ;;
-    --help|-h) echo 'Usage: spinel-screenshot [area|full] [--annotate|--raw] [--delay 0–10]'; exit 0 ;;
+    --help|-h) echo 'Usage: spinel-screenshot [area|full|record|record-gif|pin FILE] [--annotate|--raw] [--delay 0–10]'; exit 0 ;;
     *) echo "Unknown screenshot option: $1" >&2; exit 2 ;;
   esac
   shift

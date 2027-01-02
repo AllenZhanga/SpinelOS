@@ -39,6 +39,12 @@
     <keybind key="C-S-4">
       <action name="Execute" command="spinel-screenshot area" />
     </keybind>
+    <keybind key="C-S-5">
+      <action name="Execute" command="spinel-record toggle area" />
+    </keybind>
+    <keybind key="C-S-6">
+      <action name="Execute" command="spinel-record toggle area --gif" />
+    </keybind>
     <keybind key="W-l">
       <action name="Execute" command="spinel-lock" />
     </keybind>
@@ -129,5 +135,10 @@
       <action name="ToggleOmnipresent" />
     </windowRule>
     <windowRule title="Spinel 平行沙箱" serverDecoration="no" skipTaskbar="yes" skipWindowSwitcher="yes" />
+    <windowRule title="Spinel 贴图" serverDecoration="no" skipTaskbar="yes" skipWindowSwitcher="yes" matchOnce="true">
+      <action name="ToggleAlwaysOnTop" />
+      <action name="ToggleOmnipresent" />
+    </windowRule>
+    <windowRule title="Spinel 贴图" serverDecoration="no" skipTaskbar="yes" skipWindowSwitcher="yes" />
   </windowRules>
 </labwc_config>

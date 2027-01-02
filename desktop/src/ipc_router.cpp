@@ -1155,6 +1155,26 @@ bool dispatch_ipc_command(AppState *state,
                 return G_SOURCE_REMOVE;
             }, shot_arg);
         }},
+        {"system:record:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
+            std::string mode = arg_or_param(r, "system:record:", {"mode"});
+            native_shell_set_cc_visible(s, false);
+            auto *rec_mode = new std::string(mode);
+            g_timeout_add(180, [](gpointer d) -> gboolean {
+                std::unique_ptr<std::string> m(static_cast<std::string *>(d));
+                if (has_executable("spinel-record")) {
+                    if (*m == "stop") {
+                        spawn_argv_detached({"spinel-record", "stop"});
+                    } else if (*m == "gif") {
+                        spawn_argv_detached({"spinel-record", "toggle", "area", "--gif"});
+                    } else if (*m == "full") {
+                        spawn_argv_detached({"spinel-record", "toggle", "full"});
+                    } else {
+                        spawn_argv_detached({"spinel-record", "toggle", "area"});
+                    }
+                }
+                return G_SOURCE_REMOVE;
+            }, rec_mode);
+        }},
         {"system:power-profile:", +[](AppState *s, const IpcRequest &r, const IpcHostActions &) {
             set_power_profile(s, arg_or_param(r, "system:power-profile:", {"profile", "value"}));
         }},

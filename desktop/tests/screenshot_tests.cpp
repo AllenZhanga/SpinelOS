@@ -1,4 +1,5 @@
 #include "screenshot/document.hpp"
+#include "screenshot/ocr.hpp"
 #include <glib.h>
 #include <algorithm>
 #include <cmath>
@@ -103,7 +104,16 @@ int main(int argc, char **argv) {
     CHECK(crop.width()==91 && crop.height()==51);
     CHECK(crop.crop({-10,-20},{1000,1000}));
     CHECK(crop.width()==91 && crop.height()==51);
+
+    // Offline OCR language selection & CJK text cleanup
+    CHECK(select_tesseract_langs("List of available languages in \"/usr/share/tessdata/\" (3):\nchi_sim\neng\nosd\n") == "chi_sim+eng");
+    CHECK(select_tesseract_langs("List of available languages:\nchi_sim\n") == "chi_sim");
+    CHECK(select_tesseract_langs("List of available languages:\neng\nosd\n") == "eng");
+    CHECK(select_tesseract_langs("") == "");
+    CHECK(clean_ocr_text("你 好 世 界\r\nHello World  2026\f\n") == "你好世界\nHello World  2026");
+    CHECK(clean_ocr_text("  缩 进 测 试 与 English words\n\n\n第 二 段\n") == "  缩进测试与 English words\n\n第二段");
+
     fs::remove_all(root);
-    if (!failures) std::cout << "PASS arrows, reverse rectangles, Unicode text, composite pixelation, history, PNG export and scaled coordinates\n";
+    if (!failures) std::cout << "PASS arrows, reverse rectangles, Unicode text, composite pixelation, history, PNG export, scaled coordinates and offline OCR cleanup\n";
     return failures ? 1 : 0;
 }

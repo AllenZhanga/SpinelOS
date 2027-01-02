@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+STATE_FILE="${XDG_RUNTIME_DIR:-/tmp}/spinel-record.state"
+OUT_DIR="${HOME}/Videos/Recordings"
+
+notify_rec() {
+  if command -v notify-send >/dev/null 2>&1; then
+    notify-send -a "SpinelOS 录屏" -t 4500 "$1" "$2" 2>/dev/null || true
+  fi
+}
+
+read_state_var() {
+  local key="$1"
+  [[ -f "$STATE_FILE" ]] || return 1
+  awk -F= -v k="$key" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$STATE_FILE"
+}
+
+is_recording_active() {
+  [[ -f "$STATE_FILE" ]] || return 1
+  local pid
+  pid="$(read_state_var pid || true)"
+  [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null
+}
+
+convert_mp4_to_gif() {
+  local src="$1"
+  local dst="${2:-${src%.mp4}.gif}"
+  if ! command -v ffmpeg >/dev/null 2>&1; then
+    notify_rec "GIF 转换失败" "未安装 ffmpeg，已保留 MP4 文件：$(basename "$src")"
+    return 1
+  fi
+  local pal
+  pal="$(mktemp "${TMPDIR:-/tmp}/spinel-gif-pal.XXXXXX.png")"
+  trap 'rm -f -- "$pal"' RETURN
+  ffmpeg -y -v error -i "$src" \
+    -vf "fps=15,scale='min(960,iw)':-1:flags=lanczos,palettegen=stats_mode=diff" \
+    "$pal"
+  ffmpeg -y -v error -i "$src" -i "$pal" \
+    -lavfi "fps=15,scale='min(960,iw)':-1:flags=lanczos [x]; [x][1:v] paletteuse=dither=bayer:bayer_scale=3" \
+    "$dst"
+  rm -f -- "$pal"
+  printf '%s\n' "$dst"
+}
+
+stop_recording() {
+  if ! is_recording_active; then
+    rm -f -- "$STATE_FILE"
+    return 0
+  fi
+  local pid file fmt
+  pid="$(read_state_var pid || true)"
+  file="$(read_state_var file || true)"
+  fmt="$(read_state_var format || echo mp4)"
+
+  kill -INT "$pid" 2>/dev/null || true
+  for _ in $(seq 1 50); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -TERM "$pid" 2>/dev/null || true
+    sleep 0.3
+  fi
+  rm -f -- "$STATE_FILE"
+
+  if [[ -z "$file" || ! -s "$file" ]]; then
+    notify_rec "录屏已停止" "未生成有效的视频文件。"
+    return 1
+  fi
+
+  local final_file="$file"
+  if [[ "$fmt" == "gif" ]]; then
+    notify_rec "录屏已停止" "正在导出高质量 GIF，请稍候…"
+    local gif_out="${file%.mp4}.gif"
+    if convert_mp4_to_gif "$file" "$gif_out" >/dev/null; then
+      final_file="$gif_out"
+    fi
+  fi
+
+  if command -v wl-copy >/dev/null 2>&1; then
+    printf 'file://%s\n' "$final_file" | wl-copy --type text/uri-list 2>/dev/null || true
+  fi
+  notify_rec "录屏已保存（已复制路径）" "$(basename "$final_file") → ${OUT_DIR}"
+}
+
+start_recording() {
+  local mode="${1:-area}"
+  local fmt="${2:-mp4}"
+
+  if is_recording_active; then
+    notify_rec "正在录屏中" "请先点击顶栏红点停止当前录制。"
+    return 0
+  fi
+  rm -f -- "$STATE_FILE"
+
+  if ! command -v wf-recorder >/dev/null 2>&1; then
+    notify_rec "缺少录屏组件 wf-recorder" "请先运行 sudo pacman -S wf-recorder，或执行一次系统完整更新。"
+    return 1
+  fi
+
+  local geom=""
+  if [[ "$mode" == "area" ]]; then
+    if ! command -v slurp >/dev/null 2>&1; then
+      notify_rec "缺少选区工具 slurp" "请先安装 slurp。"
+      return 1
+    fi
+    if ! geom="$(slurp -b '#0f172a66' -c '#38bdf8ee' -w 2)"; then
+      # User pressed Escape to cancel selection
+      return 0
+    fi
+    [[ -n "$geom" ]] || return 0
+  fi
+
+  mkdir -p "$OUT_DIR"
+  local ts out_file
+  ts="$(date +%Y-%m-%d_%H-%M-%S)"
+  out_file="${OUT_DIR}/SpinelOS_Rec_${ts}.mp4"
+
+  local rec_args=(-f "$out_file")
+  if [[ -n "$geom" ]]; then
+    rec_args+=(-g "$geom")
+  fi
+
+  nohup wf-recorder "${rec_args[@]}" >/dev/null 2>&1 &
+  local pid=$!
+  sleep 0.25
+  if ! kill -0 "$pid" 2>/dev/null; then
+    notify_rec "录屏启动失败" "wf-recorder 无法启动，请检查 Wayland 会话与显卡编码环境。"
+    return 1
+  fi
+
+  local started
+  started="$(date +%s)"
+  {
+    printf 'pid=%s\n' "$pid"
+    printf 'started=%s\n' "$started"
+    printf 'file=%s\n' "$out_file"
+    printf 'format=%s\n' "$fmt"
+  } > "$STATE_FILE"
+
+  if [[ "$fmt" == "gif" ]]; then
+    notify_rec "开始区域录制 (GIF)" "点击顶栏红点或再按 Ctrl+Shift+6 停止并导出 GIF"
+  else
+    notify_rec "开始录制屏幕 (MP4)" "点击顶栏红点或再按 Ctrl+Shift+5 停止录制"
+  fi
+}
+
+ACTION="${1:-toggle}"
+shift || true
+
+MODE="area"
+FMT="mp4"
+EXTRA_ARG1=""
+EXTRA_ARG2=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    area|full) MODE="$1" ;;
+    --gif) FMT="gif" ;;
+    --mp4) FMT="mp4" ;;
+    --help|-h)
+      echo "Usage: spinel-record [toggle|start|stop|status|to-gif] [area|full] [--gif|--mp4]"
+      exit 0 ;;
+    *)
+      if [[ -z "$EXTRA_ARG1" ]]; then EXTRA_ARG1="$1"
+      elif [[ -z "$EXTRA_ARG2" ]]; then EXTRA_ARG2="$1"
+      else echo "Unknown option: $1" >&2; exit 2
+      fi ;;
+  esac
+  shift
+done
+
+case "$ACTION" in
+  toggle)
+    if is_recording_active; then
+      stop_recording
+    else
+      start_recording "$MODE" "$FMT"
+    fi ;;
+  start)
+    start_recording "$MODE" "$FMT" ;;
+  stop)
+    stop_recording ;;
+  status)
+    if is_recording_active; then
+      cat "$STATE_FILE"
+      exit 0
+    fi
+    exit 1 ;;
+  to-gif)
+    [[ -n "$EXTRA_ARG1" && -f "$EXTRA_ARG1" ]] || { echo "Usage: spinel-record to-gif <input.mp4> [output.gif]" >&2; exit 2; }
+    convert_mp4_to_gif "$EXTRA_ARG1" "$EXTRA_ARG2" ;;
+  *)
+    echo "Unknown action: $ACTION" >&2
+    exit 2 ;;
+esac

@@ -100,6 +100,8 @@ struct NativeShellState {
     GtkWidget *bar_tray_sep = nullptr;
     GtkWidget *bar_sandbox_btn = nullptr;
     GtkWidget *bar_sandbox_lbl = nullptr;
+    GtkWidget *bar_rec_btn = nullptr;
+    GtkWidget *bar_rec_lbl = nullptr;
     GtkWidget *bar_ai_btn = nullptr;
     GtkWidget *bar_ai_dot_da = nullptr;
     GtkWidget *bar_ai_lbl = nullptr;

@@ -1,12 +1,19 @@
 #include "screenshot/document.hpp"
+#include "screenshot/ocr.hpp"
+#include "screenshot/pin.hpp"
 #include "screenshot/selection.hpp"
 #include "common.hpp"
 #include "spinel_dialog.hpp"
 #include <gtk/gtk.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <memory>
 #include <sstream>
+#include <thread>
+#include <unistd.h>
 
 using namespace spinel::shot;
 namespace {
@@ -19,11 +26,14 @@ struct Editor {
     GtkWidget *colors = nullptr, *width = nullptr, *font = nullptr, *blocks = nullptr;
     GtkWidget *width_box = nullptr, *font_box = nullptr, *blocks_box = nullptr;
     GtkWidget *popover = nullptr, *entry = nullptr;
+    GtkWidget *ocr_btn = nullptr, *pin_btn = nullptr;
     Tool tool = Tool::Arrow;
     Mark pending;
     Point drag_start, text_at;
     bool drawing = false, saved = false, closing = false, asking = false;
     bool light = true;
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
+    std::atomic<bool> ocr_busy{false};
 };
 constexpr int icon_size = 24, control_height = 34, tool_gap = 8, group_gap = 18;
 constexpr int bar_vertical = 14, bar_horizontal = 24;
@@ -70,6 +80,83 @@ void finish(Editor *e) {
     e->saved = e->closing = true;
     gtk_window_close(e->window);
 }
+void pin_to_screen(Editor *e) {
+    if (gtk_widget_get_visible(e->popover)) { status(e, "请先确认或取消文字标注。"); return; }
+    if (e->drawing) { status(e, "请先完成当前标注。"); return; }
+    const char *rt = std::getenv("XDG_RUNTIME_DIR");
+    std::string base = (rt && *rt) ? std::string(rt) : "/tmp";
+    std::string tmpl = base + "/spinel-pin-XXXXXX";
+    std::vector<char> buf(tmpl.begin(), tmpl.end());
+    buf.push_back('\0');
+    int fd = ::mkstemp(buf.data());
+    if (fd < 0) { spinel_show_alert(e->window, "贴图失败", "无法创建临时文件。"); return; }
+    ::close(fd);
+    std::string pin_png = std::string(buf.data()) + ".png";
+    ::unlink(buf.data());
+    std::string error;
+    if (!e->document.save(pin_png, error)) {
+        ::unlink(pin_png.c_str());
+        spinel_show_alert(e->window, "贴图失败", error);
+        return;
+    }
+    std::error_code ec;
+    std::filesystem::path self_exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+    std::string bin = (!ec && std::filesystem::exists(self_exe, ec))
+        ? self_exe.string()
+        : (has_executable("spinel-screenshot-editor") ? "spinel-screenshot-editor" : "/usr/local/bin/spinel-screenshot-editor");
+    spawn_argv_detached({bin, "--pin", "--temp", pin_png});
+    e->closing = true;
+    gtk_window_close(e->window);
+}
+void run_editor_ocr(Editor *e) {
+    if (!e || e->ocr_busy.exchange(true)) return;
+    if (gtk_widget_get_visible(e->popover)) { e->ocr_busy.store(false); status(e, "请先确认或取消文字标注。"); return; }
+    if (e->drawing) { e->ocr_busy.store(false); status(e, "请先完成当前标注。"); return; }
+    char tmpl[] = "/tmp/spinel-shot-ocr-XXXXXX";
+    int fd = ::mkstemp(tmpl);
+    if (fd < 0) { e->ocr_busy.store(false); return; }
+    ::close(fd);
+    std::string tmp_png = std::string(tmpl) + ".png";
+    ::unlink(tmpl);
+    std::string save_err;
+    if (!e->document.save(tmp_png, save_err)) {
+        ::unlink(tmp_png.c_str());
+        e->ocr_busy.store(false);
+        spinel_show_alert(e->window, "离线文字识别失败", save_err);
+        return;
+    }
+    if (e->ocr_btn) gtk_widget_set_sensitive(e->ocr_btn, FALSE);
+    status(e, "正在离线识别文字 (OCR)...");
+    auto alive = e->alive;
+    std::thread([e, alive, tmp_png]() {
+        std::string text, err;
+        bool ok = run_local_ocr(tmp_png, text, err);
+        ::unlink(tmp_png.c_str());
+        struct Done {
+            Editor *e = nullptr;
+            std::shared_ptr<std::atomic<bool>> alive;
+            bool ok = false;
+            std::string text;
+            std::string err;
+        };
+        auto *msg = new Done{e, alive, ok, std::move(text), std::move(err)};
+        g_idle_add(+[](gpointer d) -> gboolean {
+            std::unique_ptr<Done> m(static_cast<Done *>(d));
+            if (!m->alive || !m->alive->load() || !m->e) return G_SOURCE_REMOVE;
+            m->e->ocr_busy.store(false);
+            if (m->e->ocr_btn) gtk_widget_set_sensitive(m->e->ocr_btn, TRUE);
+            if (m->ok) {
+                bool copied = copy_ocr_text_to_clipboard(m->text);
+                status(m->e, copied ? "✓ 文字已识别并复制到剪贴板" : "✓ 文字已识别");
+                show_ocr_result_dialog(m->e->window, m->text, copied);
+            } else {
+                status(m->e, m->err.c_str());
+                spinel_show_alert(m->e->window, "离线文字识别失败", m->err);
+            }
+            return G_SOURCE_REMOVE;
+        }, msg);
+    }).detach();
+}
 gboolean close_request(GtkWindow *, gpointer data) {
     auto *e = static_cast<Editor *>(data);
     if (!e->closing && (e->document.can_undo() || gtk_widget_get_visible(e->popover))) {
@@ -84,6 +171,7 @@ gboolean close_request(GtkWindow *, gpointer data) {
         return TRUE;
     }
     if (e->popover) { gtk_widget_unparent(e->popover); e->popover = nullptr; }
+    if (e->alive) e->alive->store(false);
     return FALSE;
 }
 void commit_text(Editor *e) {
@@ -261,12 +349,19 @@ void activate(GtkApplication *app, gpointer data) {
     gtk_label_set_xalign(GTK_LABEL(e->status), 0); gtk_widget_set_hexpand(e->status, TRUE);
     gtk_box_append(GTK_BOX(footer), e->status);
     auto *cancel = action("取消", nullptr, "取消截图");
+    e->ocr_btn = action("提取文字", nullptr, "离线 OCR 识别图片中的文字并复制 (Ctrl+O)");
+    e->pin_btn = action("贴图置顶", nullptr, "将当前截图钉在屏幕上悬浮对照 (Ctrl+P)");
     auto *save = action("完成", nullptr, "保存标注后的截图 (Ctrl+S)");
     gtk_widget_add_css_class(save, "suggested-action");
     g_signal_connect(cancel, "clicked", G_CALLBACK((+[](GtkButton *, gpointer d) { gtk_window_close(static_cast<Editor *>(d)->window); })), e);
+    g_signal_connect(e->ocr_btn, "clicked", G_CALLBACK((+[](GtkButton *, gpointer d) { run_editor_ocr(static_cast<Editor *>(d)); })), e);
+    g_signal_connect(e->pin_btn, "clicked", G_CALLBACK((+[](GtkButton *, gpointer d) { pin_to_screen(static_cast<Editor *>(d)); })), e);
     g_signal_connect(save, "clicked", G_CALLBACK((+[](GtkButton *, gpointer d) { finish(static_cast<Editor *>(d)); })), e);
     auto *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, tool_gap);
-    gtk_box_append(GTK_BOX(actions), cancel); gtk_box_append(GTK_BOX(actions), save);
+    gtk_box_append(GTK_BOX(actions), cancel);
+    gtk_box_append(GTK_BOX(actions), e->ocr_btn);
+    gtk_box_append(GTK_BOX(actions), e->pin_btn);
+    gtk_box_append(GTK_BOX(actions), save);
     gtk_box_append(GTK_BOX(footer), actions);
     e->popover = gtk_popover_new(); gtk_widget_set_parent(e->popover, e->canvas);
     auto *text_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
@@ -320,6 +415,8 @@ void activate(GtkApplication *app, gpointer data) {
         if ((mods & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SUPER_MASK)) != GDK_CONTROL_MASK) return FALSE;
         key = gdk_keyval_to_lower(key);
         if (key == GDK_KEY_s) { finish(e); return TRUE; }
+        if (key == GDK_KEY_p) { pin_to_screen(e); return TRUE; }
+        if (key == GDK_KEY_o) { run_editor_ocr(e); return TRUE; }
         if (GTK_IS_EDITABLE(gtk_window_get_focus(e->window))) return FALSE;
         if (key == GDK_KEY_z || key == GDK_KEY_y) { history(e, key == GDK_KEY_y || (mods & GDK_SHIFT_MASK)); return TRUE; }
         return FALSE;
@@ -361,6 +458,11 @@ int main(int argc, char **argv) {
     if (argc == 4 && std::string(argv[1]) == "--select-area") {
         ensure_display_env();
         return select_frozen_area(argv[2], argv[3]);
+    }
+    if (argc >= 3 && std::string(argv[1]) == "--pin") {
+        bool del_tmp = (argc == 4 && std::string(argv[2]) == "--temp");
+        const char *img_path = del_tmp ? argv[3] : argv[2];
+        return run_pin_window(img_path, del_tmp);
     }
     if (argc == 2 && std::string(argv[1]) == "--licenses") {
         g_autoptr(GBytes) license = g_resources_lookup_data("/org/spinelos/screenshot/LICENSE", G_RESOURCE_LOOKUP_FLAGS_NONE, nullptr);

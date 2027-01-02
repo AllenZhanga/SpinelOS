@@ -227,9 +227,44 @@ void refresh_net_popover(NativeShellState *ns) {
     }
 }
 
+void sync_recording_pill(NativeShellState *ns) {
+    if (!ns || !ns->bar_rec_btn || !ns->bar_rec_lbl) return;
+    const char *rt = std::getenv("XDG_RUNTIME_DIR");
+    std::string state_path = (rt && *rt) ? (std::string(rt) + "/spinel-record.state") : "/tmp/spinel-record.state";
+    std::string content;
+    if (!read_file_noexcept(state_path, content, 2048) || content.empty()) {
+        gtk_widget_set_visible(ns->bar_rec_btn, FALSE);
+        return;
+    }
+    pid_t pid = 0;
+    long long started = 0;
+    std::string fmt = "mp4";
+    for (const auto &line : split_lines(content)) {
+        auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = trim_copy(line.substr(0, eq));
+        std::string v = trim_copy(line.substr(eq + 1));
+        if (k == "pid") pid = static_cast<pid_t>(std::strtol(v.c_str(), nullptr, 10));
+        else if (k == "started") started = std::strtoll(v.c_str(), nullptr, 10);
+        else if (k == "format") fmt = v;
+    }
+    if (pid <= 1 || ::kill(pid, 0) != 0) {
+        gtk_widget_set_visible(ns->bar_rec_btn, FALSE);
+        return;
+    }
+    long long now_s = static_cast<long long>(std::time(nullptr));
+    long long elapsed = std::max<long long>(0, now_s - started);
+    char buf[32]{};
+    std::snprintf(buf, sizeof(buf), "%s%02lld:%02lld",
+                  fmt == "gif" ? "GIF " : "", elapsed / 60, elapsed % 60);
+    gtk_label_set_text(GTK_LABEL(ns->bar_rec_lbl), buf);
+    gtk_widget_set_visible(ns->bar_rec_btn, TRUE);
+}
+
 gboolean on_net_speed_tick(gpointer user_data) {
     auto *ns = static_cast<NativeShellState *>(user_data);
     if (!ns || !ns->bar_net_rx_lbl || !ns->bar_net_tx_lbl) return G_SOURCE_REMOVE;
+    sync_recording_pill(ns);
 
     const int64_t now_ms = g_get_monotonic_time() / 1000;
     ns->last_net_snap = ns->net_sampler.sample_host(now_ms);
@@ -1296,10 +1331,30 @@ void build_native_top_bar(GtkApplication *app, NativeShellState *ns) {
     gtk_widget_set_visible(sandbox_btn, FALSE);
     ns->bar_sandbox_btn = sandbox_btn;
 
+    GtkWidget *rec_btn = gtk_button_new();
+    gtk_button_set_has_frame(GTK_BUTTON(rec_btn), FALSE);
+    gtk_widget_add_css_class(rec_btn, "spinel-bar-icon-btn");
+    gtk_widget_add_css_class(rec_btn, "spinel-bar-rec-pill");
+    gtk_widget_set_tooltip_text(rec_btn, "正在录屏（点击立即停止并保存）");
+    GtkWidget *rec_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    GtkWidget *rec_dot = gtk_label_new("●");
+    gtk_widget_add_css_class(rec_dot, "spinel-rec-dot");
+    ns->bar_rec_lbl = gtk_label_new("00:00");
+    gtk_widget_add_css_class(ns->bar_rec_lbl, "spinel-bar-ime");
+    gtk_box_append(GTK_BOX(rec_row), rec_dot);
+    gtk_box_append(GTK_BOX(rec_row), ns->bar_rec_lbl);
+    gtk_button_set_child(GTK_BUTTON(rec_btn), rec_row);
+    g_signal_connect(rec_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer) {
+        spawn_argv_detached({"spinel-record", "stop"});
+    }), nullptr);
+    gtk_widget_set_visible(rec_btn, FALSE);
+    ns->bar_rec_btn = rec_btn;
+
     GtkWidget *ai_pill = sb ? nullptr : build_agent_island_widget(ns);
 
     GtkWidget *pills_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     gtk_widget_set_valign(pills_box, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(pills_box), ns->bar_rec_btn);
     gtk_box_append(GTK_BOX(pills_box), ns->bar_sandbox_btn);
     gtk_box_append(GTK_BOX(pills_box), ns->bar_net_speed_btn);
     gtk_box_append(GTK_BOX(pills_box), mem_btn);

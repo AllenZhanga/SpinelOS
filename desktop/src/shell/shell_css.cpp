@@ -383,6 +383,16 @@ void apply_native_css(NativeShellState *ns) {
         "  background-color: " + std::string(cc_chip_bg) + ";\n"
         "  border-radius: 999px;\n"
         "  padding: 1px 8px;\n"
+        "}\n"
+        ".spinel-bar-rec-pill {\n"
+        "  background-color: rgba(239, 68, 68, 0.22);\n"
+        "  border: 1px solid rgba(239, 68, 68, 0.45);\n"
+        "  border-radius: 999px;\n"
+        "  padding: 1px 8px;\n"
+        "}\n"
+        ".spinel-rec-dot {\n"
+        "  color: #ef4444;\n"
+        "  font-size: 10px;\n"
         "}\n" +
         agent_island_css(ns) +
         desktop_widgets_css(ns) +
