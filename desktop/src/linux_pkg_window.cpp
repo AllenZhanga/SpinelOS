@@ -1,6 +1,8 @@
 #include "linux_pkg_window.hpp"
 #include "common.hpp"
 #include "file_associations.hpp"
+#include "files_appimage.hpp"
+#include "files_appimage_dialog.hpp"
 #include "files_theme.hpp"
 #include "spinel_dialog.hpp"
 #include "app_management.hpp"
@@ -297,10 +299,84 @@ void on_repair_entry(GtkButton *, gpointer data) {
     }, &error)) set_manager_busy(ms, false, error ? error->message : "无法启动入口修复。");
 }
 
-void populate_manager_rows(ManagerState *ms, const std::vector<InstalledPkg> &pkgs) {
+void populate_manager_rows(ManagerState *ms,
+                           const std::vector<InstalledPkg> &pkgs,
+                           const std::vector<spinel::files::ManagedAppImage> &appimages) {
     if (!ms || !ms->list) return;
     gtk_list_box_remove_all(ms->list);
-    gtk_widget_set_visible(GTK_WIDGET(ms->list), !pkgs.empty());
+    gtk_widget_set_visible(GTK_WIDGET(ms->list), !pkgs.empty() || !appimages.empty());
+    for (const auto &ai : appimages) {
+        GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+        gtk_widget_add_css_class(row, "windows-app-row");
+
+        GtkWidget *icon = gtk_image_new_from_icon_name("application-x-executable");
+        std::error_code iec;
+        if (!ai.icon_path.empty() && fs::is_regular_file(ai.icon_path, iec)) {
+            gtk_image_set_from_file(GTK_IMAGE(icon), ai.icon_path.c_str());
+        }
+        gtk_image_set_pixel_size(GTK_IMAGE(icon), 28);
+        gtk_box_append(GTK_BOX(row), icon);
+
+        GtkWidget *col = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+        gtk_widget_set_hexpand(col, TRUE);
+        std::string title_txt = ai.name + "  [AppImage]";
+        GtkWidget *name_lbl = gtk_label_new(title_txt.c_str());
+        gtk_widget_add_css_class(name_lbl, "windows-app-name");
+        gtk_label_set_xalign(GTK_LABEL(name_lbl), 0.0f);
+        gtk_label_set_ellipsize(GTK_LABEL(name_lbl), PANGO_ELLIPSIZE_END);
+
+        GtkWidget *sub_lbl = gtk_label_new(ai.appimage_path.c_str());
+        gtk_widget_add_css_class(sub_lbl, "sf-muted");
+        gtk_label_set_xalign(GTK_LABEL(sub_lbl), 0.0f);
+        gtk_label_set_ellipsize(GTK_LABEL(sub_lbl), PANGO_ELLIPSIZE_MIDDLE);
+
+        gtk_box_append(GTK_BOX(col), name_lbl);
+        gtk_box_append(GTK_BOX(col), sub_lbl);
+        gtk_box_append(GTK_BOX(row), col);
+
+        struct AppImgRowCtx {
+            ManagerState *ms;
+            spinel::files::ManagedAppImage app;
+        };
+        auto *actx = new AppImgRowCtx{ms, ai};
+        g_object_set_data_full(G_OBJECT(row), "appimg-ctx", actx, +[](gpointer d) {
+            delete static_cast<AppImgRowCtx *>(d);
+        });
+
+        auto *open_btn = icon_button("system-run-symbolic", "打开 AppImage 应用");
+        g_signal_connect(open_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
+            auto *c = static_cast<AppImgRowCtx *>(d);
+            if (!c || c->app.appimage_path.empty()) return;
+            spinel::files::run_appimage_once(c->ms ? c->ms->status : nullptr, c->app.appimage_path);
+        }), actx);
+        gtk_box_append(GTK_BOX(row), open_btn);
+
+        auto *rm_btn = icon_button("user-trash-symbolic", "卸载托管 AppImage 与桌面入口", true);
+        g_signal_connect(rm_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer d) {
+            auto *c = static_cast<AppImgRowCtx *>(d);
+            if (!c || !c->ms || !c->ms->window) return;
+            ManagerState *state = c->ms;
+            spinel::files::ManagedAppImage app = c->app;
+            spinel_show_confirm(
+                state->window,
+                "卸载 AppImage 应用 " + app.name + "？",
+                "将移除托管的 AppImage 本体与桌面快捷方式，不删除应用在主目录中产生的个人数据。",
+                "卸载",
+                SpinelDialogTone::Danger,
+                [state, app](bool ok) {
+                    if (!ok) return;
+                    std::string err;
+                    if (!spinel::files::uninstall_managed_appimage(app, err)) {
+                        spinel_show_alert(state->window, "卸载失败", err);
+                        return;
+                    }
+                    spinel::files::notify_shell_desktop_apps_changed();
+                    refresh_manager_list(state);
+                });
+        }), actx);
+        gtk_box_append(GTK_BOX(row), rm_btn);
+        gtk_list_box_append(ms->list, row);
+    }
     for (const auto &p : pkgs) {
         const auto paths = container_desktop_paths(p.distro, p.desktops,
             {fs::path(g_get_user_data_dir()) / "applications", fs::path(home_dir()) / ".local/share/applications"});
@@ -378,11 +454,16 @@ void populate_manager_rows(ManagerState *ms, const std::vector<InstalledPkg> &pk
 void refresh_manager_list(ManagerState *ms) {
     if (!ms || ms->busy) return;
     auto pkgs = query_installed_pkgs();
-    populate_manager_rows(ms, pkgs);
-    if (pkgs.empty()) {
-        set_manager_busy(ms, false, "暂无通过容器安装的 .deb / .rpm 软件。在文件管理器双击安装包即可自动安装。");
+    auto appimages = spinel::files::list_managed_appimages();
+    populate_manager_rows(ms, pkgs, appimages);
+    if (pkgs.empty() && appimages.empty()) {
+        set_manager_busy(ms, false, "暂无已安装的 .deb / .rpm 或托管 AppImage 软件。在文件管理器双击安装包即可安装。");
     } else {
-        set_manager_busy(ms, false, std::to_string(pkgs.size()) + " 个容器兼容软件包");
+        std::ostringstream oss;
+        if (!appimages.empty()) oss << appimages.size() << " 个托管 AppImage";
+        if (!appimages.empty() && !pkgs.empty()) oss << " · ";
+        if (!pkgs.empty()) oss << pkgs.size() << " 个容器兼容软件包";
+        set_manager_busy(ms, false, oss.str());
     }
 }
 
@@ -533,7 +614,7 @@ void show_linux_pkg_install_window(GtkApplication *app, const fs::path &pkg_path
 
 void show_linux_pkgs_window(GtkApplication *app) {
     auto *window = GTK_WINDOW(gtk_application_window_new(app));
-    gtk_window_set_title(window, "已安装的 .deb / .rpm 应用");
+    gtk_window_set_title(window, "已安装的 Linux / AppImage 应用");
     gtk_window_set_default_size(window, 620, 380);
     gtk_widget_add_css_class(GTK_WIDGET(window), "sf-win");
 

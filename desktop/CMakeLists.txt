@@ -375,7 +375,7 @@ add_custom_command(OUTPUT "${SHOT_RESOURCE_SOURCE}"
     DEPENDS "${SHOT_RESOURCE_DIR}/screenshot.gresource.xml" "${SHOT_RESOURCE_DIR}/screenshot/LICENSE" ${SHOT_RESOURCE_ICONS}
     VERBATIM)
 add_executable(spinel-screenshot-editor
-    src/spinel_screenshot_editor.cpp src/screenshot/document.cpp src/screenshot/selection.cpp src/spinel_dialog.cpp
+    src/spinel_screenshot_editor.cpp src/screenshot/document.cpp src/screenshot/selection.cpp src/screenshot/ocr.cpp src/screenshot/pin.cpp src/spinel_dialog.cpp
     "${SHOT_RESOURCE_SOURCE}")
 target_link_libraries(spinel-screenshot-editor PRIVATE PkgConfig::GTK4 PkgConfig::PANGOCAIRO PkgConfig::LAYER_SHELL)
 target_compile_options(spinel-screenshot-editor PRIVATE -Wall -Wextra)
@@ -402,7 +402,11 @@ add_executable(spinel-files
     src/spinel_files.cpp
     src/file_associations.cpp
     src/files_app_registry.cpp
+    src/files_appimage.cpp
+    src/files_appimage_dialog.cpp
     src/files_clipboard.cpp
+    src/files_network.cpp
+    src/files_network_dialog.cpp
     src/files_open_with.cpp
     src/files_quick_look.cpp
     src/files_theme.cpp

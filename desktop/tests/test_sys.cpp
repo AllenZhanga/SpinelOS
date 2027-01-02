@@ -2,6 +2,8 @@
 #include "ai/agent_tracker.hpp"
 #include "ai/llm_http.hpp"
 #include "desktop_widgets_model.hpp"
+#include "files_appimage.hpp"
+#include "files_network.hpp"
 #include "ime/control.hpp"
 #include "net_traffic.hpp"
 #include "phone_drop.hpp"
@@ -394,6 +396,9 @@ void test_ipc_router() {
         ClockFormatConfig loaded = load_clock_format_config();
         EXPECT(!loaded.use_24h && loaded.show_seconds);
     }
+    EXPECT(dispatch_ipc_command(&dummy, "system:record:area", mock_actions, &reply));
+    EXPECT(dispatch_ipc_command(&dummy, "system:record:gif", mock_actions, &reply));
+    EXPECT(dispatch_ipc_command(&dummy, "system:record:stop", mock_actions, &reply));
     EXPECT(dispatch_ipc_command(&dummy, "settings:open:locale", mock_actions, &reply));
     EXPECT(last_tab == "locale");
     EXPECT(dispatch_ipc_command(&dummy, "settings:locale-get", mock_actions, &reply));
@@ -1235,6 +1240,84 @@ void test_ime_dict_manager_and_ipc() {
     }
 }
 
+void test_files_network_and_appimage() {
+    using namespace spinel::files;
+
+    // 1. Network URI validation, normalization & label derivation
+    EXPECT(is_supported_network_uri("smb://192.168.1.10/media"));
+    EXPECT(is_supported_network_uri("sftp://allen@10.0.0.8:2222/home/allen"));
+    EXPECT(is_supported_network_uri("ssh://dev@server.lan/srv"));
+    EXPECT(!is_supported_network_uri(""));
+    EXPECT(!is_supported_network_uri("http://example.com"));
+    EXPECT(!is_supported_network_uri("smb://bad host/share"));
+    EXPECT(!is_supported_network_uri("smb://192.168.1.10/share\nrm -rf /"));
+    EXPECT(normalize_network_uri("  SSH://dev@server.lan/srv/ ") == "sftp://dev@server.lan/srv");
+    EXPECT(normalize_network_uri("SMB://192.168.1.10/Media/") == "smb://192.168.1.10/Media");
+    EXPECT(derive_network_label("smb://192.168.1.10/Media") == "Media @ 192.168.1.10");
+    EXPECT(derive_network_label("sftp://allen@10.0.0.8/home") == "10.0.0.8 (SFTP)");
+
+    // 2. GVFS mount folder parser & bookmark persistence
+    fs::path tmp_root = fs::temp_directory_path() / ("spinel-files-net-test-" + std::to_string(::getpid()));
+    std::error_code ec;
+    fs::remove_all(tmp_root, ec);
+    fs::create_directories(tmp_root / "gvfs/smb-share:server=192.168.1.50,share=nas_docs", ec);
+    fs::create_directories(tmp_root / "gvfs/sftp:host=10.1.2.3,user=ops,port=2222", ec);
+    fs::create_directories(tmp_root / "gvfs/not-a-valid-entry", ec);
+
+    auto mounts = scan_active_gvfs_mounts(tmp_root / "gvfs");
+    EXPECT(mounts.size() == 2);
+    bool found_smb = false;
+    bool found_sftp = false;
+    for (const auto &m : mounts) {
+        if (m.protocol == "smb") {
+            found_smb = (m.uri == "smb://192.168.1.50/nas_docs" && m.label == "nas_docs @ 192.168.1.50");
+        } else if (m.protocol == "sftp") {
+            found_sftp = (m.uri == "sftp://ops@10.1.2.3:2222" && m.label == "ops@10.1.2.3 (SFTP)");
+        }
+    }
+    EXPECT(found_smb && found_sftp);
+
+    fs::path bm_file = tmp_root / "network_bookmarks.tsv";
+    EXPECT(upsert_network_bookmark("家庭 NAS", "smb://192.168.1.50/nas_docs", bm_file));
+    EXPECT(upsert_network_bookmark("生产机", "ssh://ops@10.1.2.3/var/log", bm_file));
+    auto bms = load_network_bookmarks(bm_file);
+    EXPECT(bms.size() == 2);
+    EXPECT(bms[0].label == "家庭 NAS" && bms[0].uri == "smb://192.168.1.50/nas_docs");
+    EXPECT(bms[1].label == "生产机" && bms[1].uri == "sftp://ops@10.1.2.3/var/log");
+    EXPECT(remove_network_bookmark("smb://192.168.1.50/nas_docs", bm_file));
+    bms = load_network_bookmarks(bm_file);
+    EXPECT(bms.size() == 1 && bms[0].uri == "sftp://ops@10.1.2.3/var/log");
+
+    // 3. AppImage identification, desktop generation, listing & uninstall
+    EXPECT(is_appimage_file("/tmp/Obsidian-1.7.7-x86_64.AppImage"));
+    EXPECT(is_appimage_file("/tmp/tool.appimage"));
+    EXPECT(!is_appimage_file("/tmp/app.deb"));
+    EXPECT(derive_appimage_id("/tmp/Obsidian-1.7.7-x86_64.AppImage") == "obsidian");
+    EXPECT(derive_appimage_display_name("/tmp/Obsidian-1.7.7-x86_64.AppImage") == "Obsidian");
+
+    fs::path fake_apps = tmp_root / "applications";
+    fs::create_directories(fake_apps, ec);
+    fs::path desk = fake_apps / "spinel-appimage-obsidian.desktop";
+    std::string desk_content = build_appimage_desktop_entry(
+        "Obsidian", tmp_root / "obsidian.AppImage", "application-x-executable", "Office;", "obsidian");
+    {
+        std::ofstream ofs(desk);
+        ofs << desk_content;
+    }
+    auto parsed = parse_appimage_desktop_file(desk);
+    EXPECT(parsed.has_value());
+    EXPECT(parsed->id == "obsidian" && parsed->name == "Obsidian");
+    EXPECT(parsed->appimage_path == tmp_root / "obsidian.AppImage");
+    auto listed = list_managed_appimages(fake_apps);
+    EXPECT(listed.size() == 1 && listed[0].id == "obsidian");
+
+    std::string rm_err;
+    EXPECT(uninstall_managed_appimage(*parsed, rm_err));
+    EXPECT(!fs::exists(desk, ec));
+
+    fs::remove_all(tmp_root, ec);
+}
+
 }  // namespace
 
 void run_sys_tests() {
@@ -1250,6 +1333,7 @@ void run_sys_tests() {
     test_phone_drop_engine();
     test_dock_input_region_geometry();
     test_ime_dict_manager_and_ipc();
+    test_files_network_and_appimage();
 }
 
 void run_native_ime_controls() {

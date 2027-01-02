@@ -1,6 +1,8 @@
 #include "files_open_with.hpp"
 #include "common.hpp"
 #include "file_associations.hpp"
+#include "files_appimage.hpp"
+#include "files_appimage_dialog.hpp"
 #include "files_windows_actions.hpp"
 #include "linux_pkg_window.hpp"
 #include "spinel_dialog.hpp"
@@ -277,6 +279,14 @@ void open_files_item_action(GtkApplication *app,
     }
     if (type->linux_pkg && !choose_app) {
         show_linux_pkg_install_window(app, path);
+        return;
+    }
+    if (is_appimage_file(path) && !choose_app) {
+        if (is_in_managed_appimages_dir(path)) {
+            run_appimage_once(status_label, path);
+        } else {
+            show_appimage_open_dialog(parent, status_label, path);
+        }
         return;
     }
     g_autoptr(GAppInfo) app_info = g_app_info_get_default_for_type(type->content_type.c_str(), false);

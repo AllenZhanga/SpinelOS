@@ -111,7 +111,19 @@ void update_theme(FilesThemeBinding &binding) {
         << "progressbar.sf-drive-prog trough { min-height: 7px; border-radius: 4px; background: rgba(128, 128, 128, 0.20); }\n"
         << "progressbar.sf-drive-prog progress { min-height: 7px; border-radius: 4px; background: " << accent << "; }\n"
         << "progressbar.sf-drive-prog.is-warn progress { background: #f59e0b; }\n"
-        << "progressbar.sf-drive-prog.is-full progress { background: #ef4444; }\n";
+        << "progressbar.sf-drive-prog.is-full progress { background: #ef4444; }\n"
+        << ".sf-tabbar { background: " << bar_bg << "; border-bottom: 1px solid " << border << "; padding: 4px 10px; }\n"
+        << ".sf-tab { background: transparent; color: " << muted << "; border: 1px solid transparent; border-radius: 8px; padding: 2px 4px 2px 10px; min-height: 26px; }\n"
+        << ".sf-tab:hover { background: " << hover_bg << "; color: " << fg << "; }\n"
+        << ".sf-tab.is-active { background: " << card_bg << "; color: " << fg << "; border-color: " << border << "; font-weight: 600; }\n"
+        << ".sf-tab-btn { background: transparent; border: none; padding: 2px 4px; color: inherit; min-height: 22px; }\n"
+        << ".sf-tab-close { background: transparent; border: none; border-radius: 6px; padding: 1px 4px; min-width: 20px; min-height: 20px; color: " << muted << "; }\n"
+        << ".sf-tab-close:hover { background: rgba(244, 63, 94, 0.16); color: " << danger << "; }\n"
+        << ".sf-split-pane { border-left: 1px solid " << border << "; background: " << win_bg << "; }\n"
+        << ".sf-split-header { background: " << bar_bg << "; border-bottom: 1px solid " << border << "; padding: 5px 8px; }\n"
+        << ".sf-split-path { font-size: 12px; font-weight: 600; color: " << fg << "; }\n"
+        << "paned.sf-paned > separator { min-width: 3px; background: " << border << "; }\n"
+        << "paned.sf-paned > separator:hover { background: " << accent << "; }\n";
 
     gtk_css_provider_load_from_string(binding.css, css.str().c_str());
 }
