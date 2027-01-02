@@ -60,6 +60,10 @@ swaylock
 swayidle
 grim
 slurp
+wf-recorder
+tesseract
+tesseract-data-chi_sim
+tesseract-data-eng
 brightnessctl
 power-profiles-daemon
 zram-generator
@@ -85,6 +89,7 @@ ffmpeg
 file-roller
 7zip
 gvfs
+gvfs-smb
 mousepad
 ristretto
 papers

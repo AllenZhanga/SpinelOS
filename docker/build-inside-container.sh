@@ -290,6 +290,7 @@ file_permissions["/usr/local/bin/spinel-windows"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-pkg"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-install"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-screenshot"]="0:0:0755"
+file_permissions["/usr/local/bin/spinel-record"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-screenshot-editor"]="0:0:0755"
 file_permissions["/usr/local/bin/spinel-lock"]="0:0:0755"
 EOF
