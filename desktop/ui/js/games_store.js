@@ -717,14 +717,18 @@
           if (search && search.value) search.value = "";
           renderStoreApps();
         }
-        if (!targetApp.installed) {
-          requestStoreOp("install", {
-            id: targetApp.id,
-            name: targetApp.name,
-            backend: targetApp.backend,
-            pkg: targetApp.pkg
-          });
-        }
+        // Highlight and scroll to the targeted store card without silently triggering installation.
+        requestAnimationFrame(() => {
+          const cards = document.querySelectorAll("#store-apps-grid .store-card");
+          for (const card of cards) {
+            if (card.dataset && card.dataset.appId === targetApp.id) {
+              card.scrollIntoView({ behavior: "smooth", block: "center" });
+              card.classList.add("focused");
+              setTimeout(() => card.classList.remove("focused"), 2400);
+              break;
+            }
+          }
+        });
       }
     }
   };

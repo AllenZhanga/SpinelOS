@@ -2,7 +2,11 @@
 set -euo pipefail
 
 if ! command -v swaylock >/dev/null 2>&1; then
-  exit 0
+  echo "[spinel-lock] swaylock is not installed; cannot lock screen." >&2
+  if command -v notify-send >/dev/null 2>&1; then
+    notify-send -u critical "锁屏失败" "未找到 swaylock 组件，屏幕未能锁定。" || true
+  fi
+  exit 1
 fi
 
 # Prevent duplicate swaylock instances

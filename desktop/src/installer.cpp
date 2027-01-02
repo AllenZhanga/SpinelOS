@@ -96,6 +96,16 @@ bool is_valid_username(const std::string &s) {
         unsigned char c = static_cast<unsigned char>(ch);
         if (!std::islower(c) && !std::isdigit(c) && c != '_' && c != '-') return false;
     }
+    static const char *const kReserved[] = {
+        "root", "daemon", "bin", "sys", "sync", "games", "man", "lp", "mail", "news",
+        "uucp", "proxy", "www-data", "backup", "list", "irc", "nobody", "dbus", "http",
+        "ftp", "polkitd", "greeter", "avahi", "colord", "geoclue", "gdm", "lightdm",
+        "sddm", "sshd", "tss", "rtkit", "pipewire", "flatpak", "nm-openvpn", "spinel-relay"
+    };
+    for (const char *r : kReserved) {
+        if (s == r) return false;
+    }
+    if (s.rfind("systemd-", 0) == 0) return false;
     return true;
 }
 
@@ -204,6 +214,10 @@ void push_installer_env(AppState *state) {
 
 void start_disk_install(AppState *state, const std::string &payload) {
     if (!state) return;
+    if (!is_live_iso_env()) {
+        fail_installer_start(state, "当前运行在已安装的硬盘系统中，仅 Live ISO 环境允许执行系统安装。");
+        return;
+    }
     if (state->install_running.exchange(true)) {
         emit_installer_line(state, "[WARN] 安装任务正在进行中，请勿重复启动。");
         return;

@@ -48,6 +48,15 @@ done
 mkdir -p "$payload/usr/local/share/spinel-shell/ui" "$payload/etc/spinelos"
 cp -a "$repo/desktop/ui/." "$payload/usr/local/share/spinel-shell/ui/"
 install -Dm644 "$repo/scripts/manifest.env" "$payload/etc/spinelos/manifest.env"
+for rel in \
+  etc/systemd/timesyncd.conf.d/50-spinelos-ntp.conf \
+  etc/pacman.d/hooks/99-spinelos-fonts.hook \
+  etc/fonts/conf.d/75-spinel-fonts.conf \
+  etc/xdg/labwc/menu.xml; do
+  if [[ -f "$repo/archiso/airootfs/$rel" ]]; then
+    install -Dm644 "$repo/archiso/airootfs/$rel" "$payload/$rel"
+  fi
+done
 bash "$repo/scripts/source-version.sh" "$repo" > "$payload/etc/spinelos/version"
 if [[ $stage_only == true ]]; then
   trap - EXIT

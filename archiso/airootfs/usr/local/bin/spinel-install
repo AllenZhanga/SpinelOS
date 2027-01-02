@@ -99,7 +99,7 @@ if [[ -n "$BOOTMNT_SRC" ]]; then
   PK="$(lsblk -no PKNAME "$BOOTMNT_SRC" 2>/dev/null | head -n1 || true)"
   [[ -n "$PK" ]] && BOOTMNT_DISK="/dev/${PK}"
 fi
-ACTIVE_ROOT_SRC="$(findmnt -n -o SOURCE / 2>/dev/null || true)"
+ACTIVE_ROOT_SRC="$(findmnt -n -o SOURCE / 2>/dev/null | sed 's/\[.*\]//' || true)"
 
 IS_UEFI=false
 if [[ -d /sys/firmware/efi/efivars ]]; then
@@ -262,6 +262,11 @@ else
     echo "[ERROR] Refusing to install onto active boot/root device ($ROOT_PART)." >&2
     exit 1
   fi
+  ROOT_MOUNTPOINTS="$(lsblk --raw --noheadings --output MOUNTPOINTS -- "$ROOT_PART" 2>/dev/null | tr -d '[:space:]' || true)"
+  if [[ -n "$ROOT_MOUNTPOINTS" ]]; then
+    echo "[ERROR] 目标根分区正在被挂载或占用（$ROOT_PART -> $ROOT_MOUNTPOINTS），请先卸载后再安装。" >&2
+    exit 1
+  fi
   check_min_bytes "$ROOT_PART"
 
   if [[ "$IS_UEFI" == "true" ]]; then
@@ -346,6 +351,9 @@ if [[ -f "$SFS_PATH" ]]; then
     /usr/share/applications/mimeapps.list \
     /etc/systemd/system-preset/00-spinel-network.preset \
     /etc/systemd/timesyncd.conf.d/50-spinelos-ntp.conf \
+    /etc/fonts/conf.d/75-spinel-fonts.conf \
+    /etc/pacman.d/hooks/99-spinelos-fonts.hook \
+    /etc/polkit-1/rules.d/49-spinelos-udisks.rules \
     /etc/containers/registries.conf.d/10-spinel-mirrors.conf \
     /etc/greetd/config.toml \
     /etc/pam.d/greetd \
